@@ -5,7 +5,7 @@ using System.Text.RegularExpressions;
 namespace EnCn.LiveTranslator.App;
 
 /// <summary>Reads a creator's own SDK --empty templates as UTF-8 data. No engine, script runner or archive reader.</summary>
-internal static class CreatorRenPy
+internal static partial class CreatorRenPy
 {
     private static readonly UTF8Encoding Utf8 = new(false, true);
     private const string Id = @"[A-Za-z_][A-Za-z0-9_]*";
@@ -244,7 +244,12 @@ internal static class CreatorRenPy
             if (c == '\0') return null;
             decoded.Append(c);
         }
-        var text = decoded.ToString();
+        return await TranslateCheckedAsync(decoded.ToString(), translate, token, escape:true).ConfigureAwait(false);
+    }
+
+    private static async Task<string?> TranslateCheckedAsync(string text, Func<string,CancellationToken,Task<string>> translate,
+        CancellationToken token, bool escape)
+    {
         var protectedText = RenPyTextProtector.Protect(text, renPySyntax: true);
         if (protectedText.Tokens.Count > 128 || !RenPyTextProtector.HasSameRenPyInterpolations(text, text)
             || protectedText.Text.IndexOfAny(['[', '{']) >= 0 || string.IsNullOrWhiteSpace(text)) return null;
@@ -254,6 +259,7 @@ internal static class CreatorRenPy
         var restored = RenPyTextProtector.Restore(proposal, protectedText);
         if (restored is null || !RenPyTextProtector.Protect(restored, renPySyntax: true).Tokens.Values
             .SequenceEqual(protectedText.Tokens.Values)) return null;
+        if (!escape) return restored.Any(c=>char.IsControl(c) && c is not ('\n' or '\t')) ? null : restored;
         var output = new StringBuilder();
         foreach (var c in restored)
         {

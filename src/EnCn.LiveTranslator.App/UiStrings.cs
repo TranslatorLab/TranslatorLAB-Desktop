@@ -63,6 +63,9 @@ internal static class UiStrings
 
     private static readonly Dictionary<string, (string Traditional, string English)> Entries = new(StringComparer.Ordinal)
     {
+        ["选择包含 game 的 Ren’Py 项目目录。请在同版本副本中验证 ZIP。"] = ("選擇含有 game 的 Ren’Py 專案資料夾。請在相同版本的副本中測試 ZIP。", "Choose the Ren’Py project folder containing game. Check the ZIP on a copy of the same version."),
+        ["现在可以直接从 Ren’Py 项目制作独立语言包。"] = ("現在可以直接從 Ren’Py 專案製作獨立語言包。", "You can now create a standalone language pack directly from a Ren’Py project."),
+        ["游戏中按 Ctrl + Shift + L，可在已安装的 TranslatorLAB 语言和原文之间切换。"] = ("遊戲中按 Ctrl + Shift + L，即可在已安裝的 TranslatorLAB 語言與原文之間切換。", "Press Ctrl + Shift + L in the game to switch between the installed TranslatorLAB languages and the original."),
         ["开发者 · 制作语言包"] = ("開發者 · 製作語言包", "Developer · Create language pack"),
         ["翻译并导出"] = ("翻譯並匯出", "Translate and export"),
         ["选择你有权翻译的项目，输出到项目之外。请先在副本验证。"] = ("選擇你有權翻譯的專案，將結果匯出至專案以外的位置。請先在副本中驗證。", "Select a project you have permission to translate. Export outside the project and test on a copy first."),

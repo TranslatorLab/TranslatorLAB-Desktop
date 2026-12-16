@@ -5,14 +5,14 @@ using System.Text.RegularExpressions;
 
 namespace EnCn.LiveTranslator.App;
 
-internal enum CreatorFormat { RenPy, RpgMaker, Csv }
+internal enum CreatorFormat { RenPy, RpgMaker, Csv, RenPyProject }
 
 internal static class CreatorExport
 {
     private static string Digest(string text) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
 
     internal static async Task<int> RunAsync(CreatorFormat format, string input, string destination,
-        AppSettings settings, string modelId, ITranslationProvider provider, IProgress<int>? progress, CancellationToken token)
+        AppSettings settings, string modelId, ITranslationProvider provider, IProgress<int>? progress, CancellationToken token, string? fontDirectory = null)
     {
         token.ThrowIfCancellationRequested();
         input = Path.GetFullPath(input);
@@ -48,7 +48,7 @@ internal static class CreatorExport
             var id=Digest(text);
             if (!cache.TryGetValue(id,out var value))
             {
-                var prefix=format==CreatorFormat.RenPy ? Regex.Match(text,@"__RPT[0-9]*_(?=[0-9]{4}__)").Value : "";
+                var prefix=format is CreatorFormat.RenPy or CreatorFormat.RenPyProject ? Regex.Match(text,@"__RPT[0-9]*_(?=[0-9]{4}__)").Value : "";
                 var request=new TranslationRequestItem("creator","dialogue",text,ProtectedPlaceholderPrefix:prefix);
                 var output=await provider.TranslateAsync([request],settings,null,ct).ConfigureAwait(false);
                 if (!output.TryGetValue(request.Id,out value) || string.IsNullOrWhiteSpace(value))
@@ -65,6 +65,7 @@ internal static class CreatorExport
         {
             int count=await (format switch
             {
+                CreatorFormat.RenPyProject => CreatorRenPy.ProjectAsync(input,temp,settings.SourceLanguage,settings.TargetLanguage,Translate,token,fontDirectory),
                 CreatorFormat.RenPy => CreatorRenPy.ExportAsync(input,temp,Translate,token),
                 CreatorFormat.RpgMaker => CreatorRpgMaker.ExportAsync(input,temp,Translate,token),
                 CreatorFormat.Csv => CreatorCsv.ExportAsync(input,temp,settings.SourceLanguage,settings.TargetLanguage,Translate,token),

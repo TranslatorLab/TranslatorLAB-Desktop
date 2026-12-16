@@ -2072,9 +2072,9 @@ internal sealed class GameTextCatalogScanner
     }
 
     // Read data only: the primitive RPA index reader never resolves pickle globals.
-    // A null payload is a compiled-only marker, never a source reconstructed from pickle strings.
+    // A null payload is a compiled-only marker unless the creator requests raw compiled bytes.
     internal static IReadOnlyDictionary<string, byte[]?> ReadRenPySourceArchiveFiles(
-        string archivePath, Func<string, bool> include, CancellationToken cancellationToken)
+        string archivePath, Func<string, bool> include, CancellationToken cancellationToken, bool includeCompiled = false)
     {
         using var stream = new FileStream(archivePath, FileMode.Open, FileAccess.Read,
             FileShare.ReadWrite | FileShare.Delete, 128 * 1024, FileOptions.RandomAccess);
@@ -2096,7 +2096,7 @@ internal sealed class GameTextCatalogScanner
             cancellationToken.ThrowIfCancellationRequested();
             if (!include(item.Key)) continue;
             byte[]? bytes = null;
-            if (item.Key.EndsWith(".rpy", StringComparison.OrdinalIgnoreCase))
+            if (item.Key.EndsWith(".rpy", StringComparison.OrdinalIgnoreCase) || (includeCompiled && item.Key.EndsWith(".rpyc", StringComparison.OrdinalIgnoreCase)))
             {
                 bytes = ReadRpaEntry(stream, item.Value, key)
                     ?? throw new InvalidDataException("无法安全读取来源语言层：RPA 脚本范围无效。");
@@ -2406,6 +2406,18 @@ internal sealed class GameTextCatalogScanner
                 "rpyc",
                 ClassifyCatalogFailure(exception));
         }
+    }
+
+    internal IReadOnlyList<string> CreatorDialogue(byte[] bytes, string source, CancellationToken token)
+    {
+        foreach(var (slot,payload) in ReadRpc2Payloads(bytes,source))
+        {
+            if(slot is not (1 or null or 2))continue;
+            using var compressed=new MemoryStream(payload,false);
+            var dialogue=RenPyCompiledDialogue.Read(ReadZlib(compressed,MaximumTextFileBytes),token);
+            if(dialogue.Count!=0)return dialogue;
+        }
+        return Array.Empty<string>();
     }
 
     private void ScanRenPyCompiledBytes(

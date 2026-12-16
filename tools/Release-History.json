@@ -1,5 +1,23 @@
 [
   {
+    "Version": "1.4.88",
+    "Date": "2026-12-17",
+    "Text": {
+      "zh-Hans": [
+        "现在可以直接从 Ren’Py 项目制作独立语言包。",
+        "游戏中按 Ctrl + Shift + L，可在已安装的 TranslatorLAB 语言和原文之间切换。"
+      ],
+      "zh-Hant": [
+        "現在可以直接從 Ren’Py 專案製作獨立語言包。",
+        "遊戲中按 Ctrl + Shift + L，即可在已安裝的 TranslatorLAB 語言與原文之間切換。"
+      ],
+      "en": [
+        "You can now create a standalone language pack directly from a Ren’Py project.",
+        "Press Ctrl + Shift + L in the game to switch between the installed TranslatorLAB languages and the original."
+      ]
+    }
+  },
+  {
     "Version": "1.4.87",
     "Date": "2026-12-17",
     "Text": {

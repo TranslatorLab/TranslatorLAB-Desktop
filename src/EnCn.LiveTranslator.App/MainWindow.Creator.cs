@@ -28,9 +28,10 @@ public partial class MainWindow
             body.Children.Add(new TextBlock{Text=UiText("选择你有权翻译的项目，输出到项目之外。请先在副本验证。"),TextWrapping=TextWrapping.Wrap});
             string[] hints=["选择 SDK 生成的 game/tl/语言 目录。保留现有译文，输出可合并的 ZIP。",
                 "选择含 data 或 www/data 的项目。只在游戏副本中合并 ZIP，避免覆盖原版。",
-                "选择 CSV 文件。将生成的表格导入编辑器后重新构建游戏。"];
-            var format=Add("Format",["Ren’Py · .rpy","RPG Maker MV / MZ","Unity / Godot · CSV"],0);
-            var hint=new TextBlock{Text=UiText(hints[0]),TextWrapping=TextWrapping.Wrap};
+                "选择 CSV 文件。将生成的表格导入编辑器后重新构建游戏。",
+                "选择包含 game 的 Ren’Py 项目目录。请在同版本副本中验证 ZIP。"];
+            var format=Add("Format",["Ren’Py · SDK / tl","RPG Maker MV / MZ","Unity / Godot · CSV","Ren’Py · game / .rpy · .rpyc · .rpa"],3);
+            var hint=new TextBlock{Text=UiText(hints[3]),TextWrapping=TextWrapping.Wrap};
             body.Children.Add(hint);
             format.SelectionChanged+=(_,_)=>{if(format.SelectedIndex>=0)hint.Text=UiText(hints[format.SelectedIndex]);};
             var langs=HyLanguageCatalog.Languages.ToArray();
@@ -100,7 +101,7 @@ public partial class MainWindow
             }
             finally {done=true;progress.Hide();await shown;}
             if(!_closingRequested && !_windowClosed)
-                await UpdateDialog(title,UiText("导出完成。请检查包内报告和未翻译内容。")+"\n"+string.Format(UiText("已处理 {0:N0} 条"),count)+"\n"+zip).ShowAsync();
+                await UpdateDialog(title,UiText("导出完成。请检查包内报告和未翻译内容。")+(kind==CreatorFormat.RenPyProject?"\n"+UiText("游戏中按 Ctrl + Shift + L，可在已安装的 TranslatorLAB 语言和原文之间切换。"):"")+"\n"+string.Format(UiText("已处理 {0:N0} 条"),count)+"\n"+zip).ShowAsync();
         }
         catch(OperationCanceledException) when(stop.IsCancellationRequested) {}
         catch(Exception ex)
