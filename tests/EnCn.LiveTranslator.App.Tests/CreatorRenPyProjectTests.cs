@@ -52,6 +52,17 @@ public sealed class CreatorRenPyProjectTests : IDisposable, ITextAdapter
             screen controls():
                 textbutton _("Options") action ShowMenu("Private menu")
                 text "Preferences" style "private_style"
+                id "window"
+                style_prefix "navigation"
+                variant "small"
+                textbutton "Deutsch" action Language("german")
+            style button:
+                font "special.ttf"
+            testcase intro:
+                click "Invisible test step"
+            testsuite global:
+                before testcase:
+                    assert "internal assertion"
             """;
         File.WriteAllText(script,content);
         foreach(var dir in new[]{"tl/old","saves","cache"})

@@ -97,7 +97,7 @@ internal static partial class CreatorRenPy
             }
             files++;
             using var reader=new StringReader(Utf8.GetString(content).TrimStart('\uFEFF'));
-            int block=-1,n=0;
+            int block=-1,screen=-1,n=0;
             string? triple=null;
             while(reader.ReadLine() is { } raw)
             {
@@ -114,7 +114,12 @@ internal static partial class CreatorRenPy
                 int indent=raw.Length-line.Length;
                 if(block>=0 && indent>block)continue;
                 block=-1;
-                if(PythonBlock.IsMatch(line) || line.StartsWith("translate ",StringComparison.Ordinal))
+                if(indent<=screen)screen=-1;
+                if(line.StartsWith("screen ",StringComparison.Ordinal))
+                { screen=indent; continue; }
+                if(PythonBlock.IsMatch(line) || line.StartsWith("translate ",StringComparison.Ordinal) ||
+                    line.StartsWith("testcase ",StringComparison.Ordinal) || line.StartsWith("testsuite ",StringComparison.Ordinal) ||
+                    line.StartsWith("style ",StringComparison.Ordinal))
                 { block=indent; continue; }
                 if(line.Contains("\"\"\"") || line.Contains("'''"))
                 {
@@ -126,6 +131,11 @@ internal static partial class CreatorRenPy
                 if(line[0]=='$'){skipped++;continue;}
                 var m=ProjectLine.Match(line);
                 if(!m.Success)continue;
+                // Screen language has properties that resemble character dialogue.
+                // Only display statements qualify, and language names stay native.
+                if(screen>=0 && !m.Groups["screen"].Success)continue;
+                if(m.Groups["screen"].Value=="textbutton" &&
+                    Regex.IsMatch(m.Groups["tail"].Value,@"\bLanguage\s*\(",RegexOptions.CultureInvariant))continue;
                 var actor=m.Groups["actor"].Value;
                 if(Statements.Contains(actor.Split('.')[0]) && actor!="extend")continue;
                 var tail=m.Groups["tail"].Value;
