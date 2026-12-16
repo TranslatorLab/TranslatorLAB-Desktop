@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="popup.css"><title>本地网页翻译</title></head>
+<body>
+  <header><span class="mark">译</span><div><h1>本地网页翻译</h1><p id="language-pair">HY-MT2 / 自动识别 → 简体中文</p></div></header>
+  <section class="status" aria-live="polite"><span id="dot"></span><div><strong id="state">正在读取状态</strong><p id="detail">按需加载，空闲释放</p></div></section>
+  <p id="site" class="site"></p>
+  <button id="start" class="primary">翻译此页</button>
+  <div class="row"><button id="restore">恢复此页原文</button><button id="release">停止全部并释放模型</button></div>
+  <label class="check"><input type="checkbox" id="automatic"><span id="automatic-label">此网站自动翻译</span></label>
+  <p id="file-access" class="hint" hidden>本地游戏需要开启 Edge 扩展详情中的“允许访问文件 URL”，然后刷新游戏页面。</p>
+  <p class="hint">仅为你启用的网站或本地游戏自动运行。后台标签页暂停提交，剧情变化和滚动时继续翻译可见内容。</p>
+  <details><summary>语言、模型与显存设置</summary>
+    <label>来源语言<select id="source-language" aria-label="来源语言"></select></label>
+    <label>目标语言<select id="target-language" aria-label="目标语言"></select></label>
+    <p class="hint">纯汉字日语请指定“日语”。保存会恢复页面原文并清除页面译文，之后点击“翻译此页”使用新语言。</p>
+    <label>本地模型<select id="model" disabled aria-label="唯一翻译模型 HY-MT2"><option value="hy-mt2">腾讯 HY-MT2 1.8B · 多语言</option></select></label>
+    <label>运算设备<select id="device"><option value="auto">自动 · 优先 NVIDIA GPU</option><option value="cuda">NVIDIA GPU</option><option value="cpu">CPU · 不加载到显存</option></select></label>
+    <label>空闲后释放<select id="idle"><option value="30">30 秒</option><option value="60">60 秒（默认）</option><option value="120">2 分钟</option><option value="300">5 分钟</option></select></label>
+    <button id="save">保存设置并停止当前翻译</button><button id="check" class="link">检测本机连接（不加载模型）</button>
+  </details>
+  <p id="error" role="alert"></p>
+  <footer>模型空闲驻留时仍占内存／显存；释放只影响浏览器模型。网页文本在本机处理，不发送给在线翻译服务。</footer>
+  <script type="module" src="popup.js"></script>
+</body></html>

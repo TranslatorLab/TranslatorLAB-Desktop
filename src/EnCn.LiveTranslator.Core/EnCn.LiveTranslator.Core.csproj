@@ -1,0 +1,33 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Version>1.4.86</Version>
+    <AssemblyVersion>1.4.86.0</AssemblyVersion>
+    <FileVersion>1.4.86.0</FileVersion>
+    <InformationalVersion>1.4.86-winui3</InformationalVersion>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="AssetsTools.NET" Version="3.0.5" />
+
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="..\EnCn.LiveTranslator.Shared\RuntimeTextTemplate.cs"
+             Link="Shared\RuntimeTextTemplate.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="..\..\bridge\godot\LiveBridge.gd" LogicalName="Godot.LiveBridge.gd" />
+    <EmbeddedResource Include="..\..\licenses\native-language\GPL-3.0.txt" LogicalName="NativeLanguage.GPL-3.0.txt" />
+    <EmbeddedResource Include="..\..\licenses\native-language\NOTICE.txt" LogicalName="NativeLanguage.NOTICE.txt" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- Retired services remain in source history; none ships in the HY-only assembly. -->
+    <Compile Remove="Azure*.cs;Codex*.cs;MicrosoftAccountQuotaMonitor.cs;MicrosoftTranslator*.cs;MicrosoftDynamicDictionary.cs;MicrosoftNameTerminology.cs;BaiduTranslationProvider.cs;GoogleCloudTranslationProvider.cs;GeminiTranslationProvider.cs;ConcurrentDraftRefinementProvider.cs;NetworkRouting.cs;OnlineProviderCredentialStore.cs" />
+  </ItemGroup>
+</Project>

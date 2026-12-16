@@ -1,0 +1,41 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="..\..\src\EnCn.LiveTranslator.UnityPlugin\UnityWireProtocol.cs" Link="Unity\UnityWireProtocol.cs" />
+    <Compile Include="..\..\src\EnCn.LiveTranslator.UnityPlugin\NetworkBridge.cs" Link="Unity\NetworkBridge.cs" />
+    <Compile Include="..\..\src\EnCn.LiveTranslator.UnityPlugin\UnityFontRouting.cs" Link="Unity\UnityFontRouting.cs" />
+    <Compile Include="..\..\src\EnCn.LiveTranslator.UnityPlugin\UnityComponentIdentity.cs" Link="Unity\UnityComponentIdentity.cs" />
+    <Compile Include="..\..\src\EnCn.LiveTranslator.UnityPlugin\UiToolkitTextAdapter.cs" Link="Unity\UiToolkitTextAdapter.cs" />
+    <Compile Include="..\..\src\EnCn.LiveTranslator.Shared\ResonanceScriptRoute.cs" Link="Unity\ResonanceScriptRoute.cs" />
+    <PackageReference Include="coverlet.collector" Version="6.0.0" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.8.0" />
+    <PackageReference Include="xunit" Version="2.5.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="2.5.3" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="Xunit" />
+    <EmbeddedResource Include="Fixtures\RenPyLanguageMenu-v1.4.11.rpy" LogicalName="RenPyLanguageMenu.v1.4.11" />
+    <EmbeddedResource Include="Fixtures\RenPyLanguageMenu-v1.4.12.rpy" LogicalName="RenPyLanguageMenu.v1.4.12" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\EnCn.LiveTranslator.Core\EnCn.LiveTranslator.Core.csproj" />
+    <ProjectReference Include="..\..\src\EnCn.LiveTranslator.BrowserHost\EnCn.LiveTranslator.BrowserHost.csproj" />
+    <Compile Include="..\..\src\EnCn.LiveTranslator.App\ProviderHealthPresentation.cs" Link="Ui\ProviderHealthPresentation.cs" />
+    <Compile Include="..\..\src\EnCn.LiveTranslator.App\UiStrings.cs" Link="Ui\UiStrings.cs" />
+    <Compile Include="..\..\src\EnCn.LiveTranslator.App\SessionCommandPresentation.cs" Link="Ui\SessionCommandPresentation.cs" />
+    <Compile Include="..\..\src\EnCn.LiveTranslator.App\OfflineProgressPresentation.cs" Link="Ui\OfflineProgressPresentation.cs" />
+  </ItemGroup>
+
+  <!-- Historical tests for removed cloud/auth/refinement features are not active in HY-only releases. -->
+  <ItemGroup><Compile Remove="Azure*.cs;Baidu*.cs;Codex*.cs;GeminiTranslationProviderTests.cs;GoogleCloudTranslationProviderTests.cs;MicrosoftAccountQuotaMonitorTests.cs;MicrosoftDynamicDictionaryTests.cs;MicrosoftQuotaFailureTests.cs;MicrosoftTranslatorProviderTests.cs;NetworkRoutingTests.cs;FastFirstRuntimeBufferTests.cs;FastFirstAcceptanceTests.cs;FastFirstPipelineCoreTests.cs;HybridBranchFailureIdentityTests.cs;RefinementAvailabilityTests.cs;TranslationQualityPipelineTests.cs;ServiceSelectionIntegrationTests.cs;TranslationRuntimeProviderTests.cs" /></ItemGroup>
+</Project>

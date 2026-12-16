@@ -1,0 +1,16 @@
+EN-CN Live Translator
+Copyright (C) 2026 EN-CN Live Translator contributors.
+
+The generated language selection and font support scripts are licensed under
+GNU GPL version 3 only (SPDX: GPL-3.0-only).
+See LANGUAGE-PACK-LICENSE.txt for the complete terms. There is no warranty.
+
+The bundled Noto Sans CJK font retains its own copyright and SIL OFL 1.1
+license, included beside the font. Where a game uses a separate source-language
+translation, generated fallback blocks may retain that layer's dialogue.
+Those game texts and third-party translations retain their original rights;
+they are not relicensed by the translator's GPL license. The complete game
+and its media assets are not included.
+
+This package uses Ren'Py's native translation framework and needs no
+translator application, API credentials or external translation service.

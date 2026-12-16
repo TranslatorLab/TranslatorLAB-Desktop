@@ -1,0 +1,426 @@
+using System.Globalization;
+using System.IO.Compression;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+
+namespace EnCn.LiveTranslator.App;
+
+internal sealed record RenPyNativePackageExportResult(
+    string Path, int TranslatedStrings, int ConflictingSources, int FileCount);
+
+/// <summary>Installs generated support files and exports a standalone, strict-allowlist language ZIP.</summary>
+internal sealed class RenPyNativePackageService
+{
+    private const string Owner = "en-cn-live-translator.native-language-support";
+    private const string FontName = "NotoSansCJKsc-Regular.otf";
+    private const string LicenseName = "OFL.txt";
+    private const int MaximumManifestBytes = 128 * 1024;
+    private static readonly UTF8Encoding Utf8 = new(false, true);
+    private static readonly JsonSerializerOptions JsonOptions = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase, WriteIndented = true };
+    private static readonly Regex LanguageNamePattern = new(@"\A[A-Za-z_][A-Za-z0-9_]{0,63}\z", RegexOptions.CultureInvariant);
+    private static readonly Regex HashPattern = new(@"\A[a-f0-9]{64}\z", RegexOptions.CultureInvariant);
+    private readonly string? _supportResourcesDirectory;
+
+    // A pending hash makes cancellation/crash recovery safe between replacing a
+    // generated file and committing its manifest. Both hashes authorize only exact bytes.
+    private sealed record FileHashes(string Sha256, string? PendingSha256 = null);
+    private sealed record SupportManifest(int SchemaVersion, string Owner, SortedDictionary<string, FileHashes> Files);
+    private sealed record PlannedFile(string RelativePath, string FullPath, byte[] Contents, string Hash, string? PreviousHash);
+
+    public RenPyNativePackageService(string? supportResourcesDirectory = null) =>
+        _supportResourcesDirectory = supportResourcesDirectory;
+
+    public async Task PrepareSupportAsync(
+        RenPyNativeTranslationStore store,
+        string targetLanguage,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(store);
+        ValidateTarget(store, targetLanguage);
+        var generated = await GetSupportFilesAsync(store, targetLanguage, cancellationToken).ConfigureAwait(false);
+        var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(store.GameDirectory));
+        ValidatePath(root);
+        if (!Directory.Exists(root)) throw new DirectoryNotFoundException("游戏的 game 目录不存在。");
+        var metadata = ResolveGamePath(root, "game/LiveTranslatorData");
+        EnsureDirectory(metadata);
+        var manifestPath = ResolveGamePath(root, "game/LiveTranslatorData/renpy-native-support.json");
+        var lockPath = ResolveGamePath(root, "game/LiveTranslatorData/.renpy-native-support.lock");
+        await using var writer = await AcquireWriterAsync(lockPath, cancellationToken).ConfigureAwait(false);
+        var (manifest, manifestHash) = await ReadManifestAsync(manifestPath, cancellationToken).ConfigureAwait(false);
+        // Clear only a previously owned fallback when the selected source layer
+        // disappeared; leaving its old compiled dialogue would shadow the game.
+        var fallbackPath = RenPySourceLanguageFallback.RelativePath(store.LanguageName);
+        if (manifest.Files.ContainsKey(fallbackPath) && !generated.ContainsKey(fallbackPath))
+            generated.Add(fallbackPath, RenPySourceLanguageFallback.Render(store.LanguageName, null));
+        var planned = new List<PlannedFile>();
+
+        // Complete collision checks before changing any language/font/menu file.
+        foreach (var pair in generated.OrderBy(pair => pair.Key, StringComparer.Ordinal))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var path = ResolveGamePath(root, pair.Key);
+            var currentHash = await ReadHashAsync(path, cancellationToken).ConfigureAwait(false);
+            var newHash = Hash(pair.Value);
+            if (currentHash is not null && currentHash != newHash
+                && (!manifest.Files.TryGetValue(pair.Key, out var recorded)
+                    || (currentHash != recorded.Sha256 && currentHash != recorded.PendingSha256)))
+                throw new IOException($"语言支持文件已被其他程序或人工修改，未覆盖：{pair.Key}");
+            planned.Add(new(pair.Key, path, pair.Value, newHash, currentHash));
+        }
+
+        var pending = new SortedDictionary<string, FileHashes>(manifest.Files, StringComparer.Ordinal);
+        foreach (var file in planned)
+            pending[file.RelativePath] = file.PreviousHash is not null && file.PreviousHash != file.Hash
+                ? new(file.PreviousHash, file.Hash) : new(file.Hash);
+        var pendingBytes = SerializeManifest(pending);
+        await WriteAtomicallyAsync(manifestPath, pendingBytes, manifestHash, cancellationToken).ConfigureAwait(false);
+        var pendingHash = Hash(pendingBytes);
+
+        foreach (var file in planned)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            ResolveGamePath(root, file.RelativePath);
+            if (file.PreviousHash == file.Hash) continue;
+            await WriteAtomicallyAsync(file.FullPath, file.Contents, file.PreviousHash, cancellationToken).ConfigureAwait(false);
+        }
+
+        foreach (var file in planned) pending[file.RelativePath] = new(file.Hash);
+        // Every committed file is already authorized by the pending manifest.
+        // If cancellation interrupts this final cleanup, a later run can safely finish it.
+        await WriteAtomicallyAsync(manifestPath, SerializeManifest(pending), pendingHash, cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task<RenPyNativePackageExportResult> ExportAsync(
+        TranslationCache cache,
+        string targetLanguage,
+        string destination,
+        bool overwrite = false,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(cache);
+        ArgumentException.ThrowIfNullOrWhiteSpace(destination);
+        cancellationToken.ThrowIfCancellationRequested();
+        var configured = cache.NativeStore ?? throw new InvalidOperationException("当前项目没有启用 Ren'Py 原生语言包。");
+        ValidateTarget(configured, targetLanguage);
+        var outputPath = Path.GetFullPath(destination);
+        if (!string.Equals(Path.GetExtension(outputPath), ".zip", StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("独立语言包的目标文件必须为 ZIP。", nameof(destination));
+        ValidatePath(outputPath);
+        var outputDirectory = Path.GetDirectoryName(outputPath)!;
+        if (!Directory.Exists(outputDirectory)) throw new DirectoryNotFoundException("请先选择存在的语言包保存目录。");
+        var previousHash = await ReadHashAsync(outputPath, cancellationToken).ConfigureAwait(false);
+        if (previousHash is not null && !overwrite) throw new IOException("目标 ZIP 已存在，请选择其他名称或明确确认替换。");
+
+        var support = await GetSupportFilesAsync(configured, targetLanguage, cancellationToken).ConfigureAwait(false);
+        var legalFiles = await GetLegalFilesAsync(cancellationToken).ConfigureAwait(false);
+        var store = await cache.SaveNativePackageAsync(cancellationToken).ConfigureAwait(false)
+            ?? throw new InvalidOperationException("当前项目没有启用 Ren'Py 原生语言包。");
+        ValidateTarget(store, targetLanguage);
+        var snapshot = await store.GetStandaloneSnapshotAsync(cancellationToken).ConfigureAwait(false);
+        var files = new SortedDictionary<string, byte[]>(StringComparer.Ordinal);
+        var nativePath = $"game/tl/{store.LanguageName}/live_translator/strings.rpy";
+        if (snapshot.Files.Count > 1) throw new InvalidDataException("原生语言包包含未列入白名单的译文文件。");
+        foreach (var file in snapshot.Files)
+        {
+            if (file.RelativePath != nativePath || file.Contents is null)
+                throw new InvalidDataException("原生语言包包含未列入白名单的译文文件。");
+            files.Add(file.RelativePath, file.Contents.ToArray());
+        }
+        foreach (var pair in support) files.Add(pair.Key, pair.Value);
+        foreach (var pair in legalFiles) files.Add(pair.Key, pair.Value);
+        var diagnostics = snapshot.Diagnostics;
+        files.Add("README.txt", Utf8.GetBytes(BuildReadme(store.LanguageName, targetLanguage, diagnostics)));
+        files.Add("SHA256SUMS.txt", Utf8.GetBytes(string.Concat(files.Select(pair => Hash(pair.Value) + "  " + pair.Key + "\n"))));
+
+        var temporary = Path.Combine(outputDirectory, ".en-cn-language-" + Guid.NewGuid().ToString("N") + ".tmp");
+        try
+        {
+            ValidatePath(temporary);
+            await using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None,
+                             81920, FileOptions.Asynchronous | FileOptions.WriteThrough))
+            {
+                using (var archive = new ZipArchive(stream, ZipArchiveMode.Create, leaveOpen: true, entryNameEncoding: Encoding.UTF8))
+                {
+                    foreach (var pair in files)
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        var entry = archive.CreateEntry(pair.Key, CompressionLevel.Optimal);
+                        await using var entryStream = entry.Open();
+                        await entryStream.WriteAsync(pair.Value, cancellationToken).ConfigureAwait(false);
+                    }
+                }
+                await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
+            }
+            cancellationToken.ThrowIfCancellationRequested();
+            ValidatePath(temporary);
+            ValidatePath(outputPath);
+            if (await ReadHashAsync(outputPath, cancellationToken).ConfigureAwait(false) != previousHash)
+                throw new IOException("目标 ZIP 在导出期间被其他程序修改，未覆盖。");
+            cancellationToken.ThrowIfCancellationRequested();
+            File.Move(temporary, outputPath, overwrite: previousHash is not null && overwrite);
+        }
+        finally { DeleteTemporary(temporary); }
+        return new(outputPath, diagnostics.RenderedStringCount, diagnostics.ConflictingSourceCount, files.Count);
+    }
+
+    private async Task<Dictionary<string, byte[]>> GetSupportFilesAsync(
+        RenPyNativeTranslationStore store, string targetLanguage, CancellationToken cancellationToken)
+    {
+        var languageName = store.LanguageName;
+        cancellationToken.ThrowIfCancellationRequested();
+        var directory = _supportResourcesDirectory is null
+            ? PackagePaths.ResolveResourceDirectory("fonts") : Path.GetFullPath(_supportResourcesDirectory);
+        ValidatePath(directory);
+        var font = await ReadResourceAsync(Path.Combine(directory, FontName), 64 * 1024 * 1024, cancellationToken).ConfigureAwait(false);
+        var license = await ReadResourceAsync(Path.Combine(directory, LicenseName), 256 * 1024, cancellationToken).ConfigureAwait(false);
+        byte[]? latinFont = null;
+        byte[]? latinLicense = null;
+        if (File.Exists(Path.Combine(directory, "NotoSans-Regular.ttf")))
+        {
+            latinFont = await ReadResourceAsync(Path.Combine(directory, "NotoSans-Regular.ttf"), 8 * 1024 * 1024, cancellationToken).ConfigureAwait(false);
+            latinLicense = await ReadResourceAsync(Path.Combine(directory, "NotoSans-OFL.txt"), 128 * 1024, cancellationToken).ConfigureAwait(false);
+        }
+        var label = NativeDisplayName(targetLanguage);
+        if (languageName.Contains("_from_", StringComparison.Ordinal))
+            label += " · " + (store.SourceLanguage == "auto" ? "自动识别" : HyLanguageCatalog.Find(store.SourceLanguage)?.Label ?? store.SourceLanguage);
+        var generated = RenPyLanguageSupport.GetFiles(languageName, label, font, license,
+            store.ResolveSourceLayer()?.LanguageName, latinFont, latinLicense);
+        var allowed = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "game/zz_live_translator_languages.rpy",
+            $"game/zz_live_translator_language_{languageName}.rpy",
+            $"game/tl/{languageName}/zz_live_translator_font.rpy",
+            $"game/fonts/live_translator/{FontName}",
+            $"game/fonts/live_translator/{LicenseName}",
+        };
+        if (latinFont is not null)
+        {
+            allowed.Add("game/fonts/live_translator/NotoSans-Regular.ttf");
+            allowed.Add("game/fonts/live_translator/NotoSans-OFL.txt");
+        }
+        if (generated.Count != allowed.Count || !allowed.SetEquals(generated.Keys)
+            || generated.Any(pair => pair.Value is null || pair.Value.Length == 0))
+            throw new InvalidDataException("语言支持生成器返回了未列入白名单的文件。");
+        var result = generated.ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal);
+        if (store.ResolveSourceLayer() is { } layer)
+            result.Add(RenPySourceLanguageFallback.RelativePath(languageName), RenPySourceLanguageFallback.Render(languageName, layer));
+        return result;
+    }
+
+    private static async Task<IReadOnlyDictionary<string, byte[]>> GetLegalFilesAsync(CancellationToken cancellationToken)
+    {
+        var files = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+        foreach (var (resource, path) in new[]
+                 {
+                     ("NativeLanguage.GPL-3.0.txt", "LANGUAGE-PACK-LICENSE.txt"),
+                     ("NativeLanguage.NOTICE.txt", "LANGUAGE-PACK-NOTICE.txt"),
+                 })
+        {
+            await using var stream = typeof(RenPyNativePackageService).Assembly.GetManifestResourceStream(resource)
+                ?? throw new InvalidDataException("独立语言包的源码许可证资源缺失，请重新安装完整软件包。");
+            if (stream.Length <= 0 || stream.Length > 1024 * 1024)
+                throw new InvalidDataException("独立语言包的源码许可证资源无效。");
+            var contents = new byte[checked((int)stream.Length)];
+            await stream.ReadExactlyAsync(contents, cancellationToken).ConfigureAwait(false);
+            files.Add(path, contents);
+        }
+        return files;
+    }
+
+    private static async Task<byte[]> ReadResourceAsync(string path, int maximumBytes, CancellationToken cancellationToken)
+    {
+        ValidatePath(path);
+        await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, FileOptions.Asynchronous);
+        if (stream.Length <= 0 || stream.Length > maximumBytes) throw new InvalidDataException("语言包字体或许可文件大小无效。");
+        var contents = new byte[checked((int)stream.Length)];
+        await stream.ReadExactlyAsync(contents, cancellationToken).ConfigureAwait(false);
+        return contents;
+    }
+
+    private static async Task<(SupportManifest Manifest, string? Hash)> ReadManifestAsync(string path, CancellationToken cancellationToken)
+    {
+        ValidatePath(path);
+        var attributes = Attributes(path);
+        if (attributes is null) return (new(1, Owner, new(StringComparer.Ordinal)), null);
+        if ((attributes & FileAttributes.Directory) != 0) throw new IOException("语言包管理信息被同名目录占用。");
+        var bytes = await ReadResourceAsync(path, MaximumManifestBytes, cancellationToken).ConfigureAwait(false);
+        SupportManifest? manifest;
+        try { manifest = JsonSerializer.Deserialize<SupportManifest>(bytes, JsonOptions); }
+        catch (JsonException error) { throw new InvalidDataException("语言包支持文件的管理信息无效，未覆盖现有文件。", error); }
+        if (manifest is null || manifest.SchemaVersion != 1 || manifest.Owner != Owner || manifest.Files is null || manifest.Files.Count > 256
+            || manifest.Files.Any(pair => !IsManagedSupportPath(pair.Key) || pair.Value is null
+                || !IsHash(pair.Value.Sha256) || (pair.Value.PendingSha256 is not null && !IsHash(pair.Value.PendingSha256))))
+            throw new InvalidDataException("语言包支持文件的管理信息无效，未覆盖现有文件。");
+        return (manifest, Hash(bytes));
+    }
+
+    private static byte[] SerializeManifest(SortedDictionary<string, FileHashes> files) =>
+        JsonSerializer.SerializeToUtf8Bytes(new SupportManifest(1, Owner, files), JsonOptions);
+
+    private static bool IsManagedSupportPath(string path)
+    {
+        if (path is "game/zz_live_translator_languages.rpy"
+            or "game/fonts/live_translator/NotoSansCJKsc-Regular.otf"
+            or "game/fonts/live_translator/OFL.txt"
+            or "game/fonts/live_translator/NotoSans-Regular.ttf"
+            or "game/fonts/live_translator/NotoSans-OFL.txt") return true;
+        const string registration = "game/zz_live_translator_language_";
+        if (path.StartsWith(registration, StringComparison.Ordinal) && path.EndsWith(".rpy", StringComparison.Ordinal))
+            return LanguageNamePattern.IsMatch(path[registration.Length..^4]);
+        var parts = path.Split('/');
+        return parts.Length == 4 && parts[0] == "game" && parts[1] == "tl"
+            && LanguageNamePattern.IsMatch(parts[2]) && parts[3] is "zz_live_translator_font.rpy" or "zz_live_translator_source_fallback.rpy";
+    }
+
+    private static async Task WriteAtomicallyAsync(string path, byte[] contents, string? expectedHash, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        ValidatePath(path);
+        EnsureDirectory(Path.GetDirectoryName(path)!);
+        if (await ReadHashAsync(path, cancellationToken).ConfigureAwait(false) != expectedHash)
+            throw new IOException("语言支持文件在准备期间发生变化，未覆盖。");
+        if (expectedHash == Hash(contents)) return;
+        var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            ValidatePath(temporary);
+            await using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None,
+                             81920, FileOptions.Asynchronous | FileOptions.WriteThrough))
+            {
+                await stream.WriteAsync(contents, cancellationToken).ConfigureAwait(false);
+                await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
+            }
+            cancellationToken.ThrowIfCancellationRequested();
+            ValidatePath(path);
+            ValidatePath(temporary);
+            if (await ReadHashAsync(path, cancellationToken).ConfigureAwait(false) != expectedHash)
+                throw new IOException("语言支持文件在准备期间发生变化，未覆盖。");
+            cancellationToken.ThrowIfCancellationRequested();
+            File.Move(temporary, path, overwrite: expectedHash is not null);
+        }
+        finally { DeleteTemporary(temporary); }
+    }
+
+    private static async Task<FileStream> AcquireWriterAsync(string path, CancellationToken cancellationToken)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            ValidatePath(path);
+            try { return new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None); }
+            catch (IOException) when (attempt < 50) { await Task.Delay(100, cancellationToken).ConfigureAwait(false); }
+        }
+    }
+
+    private static async Task<string?> ReadHashAsync(string path, CancellationToken cancellationToken)
+    {
+        ValidatePath(path);
+        var attributes = Attributes(path);
+        if (attributes is null) return null;
+        if ((attributes & FileAttributes.Directory) != 0) throw new IOException("文件位置被同名目录占用。");
+        await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, FileOptions.Asynchronous);
+        return Convert.ToHexString(await SHA256.HashDataAsync(stream, cancellationToken).ConfigureAwait(false)).ToLowerInvariant();
+    }
+
+    private static string ResolveGamePath(string root, string relative)
+    {
+        if (!relative.StartsWith("game/", StringComparison.Ordinal)) throw new InvalidDataException("语言包路径缺少 game 前缀。");
+        var parts = relative[5..].Split('/');
+        if (parts.Length == 0 || parts.Any(part => part is "" or "." or ".." || part.IndexOfAny(['\\', ':']) >= 0
+                || part.EndsWith(' ') || part.EndsWith('.')))
+            throw new InvalidDataException("语言包路径超出允许的游戏目录。");
+        var full = Path.GetFullPath(Path.Combine(root, Path.Combine(parts)));
+        if (!full.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("语言包路径超出允许的游戏目录。");
+        ValidatePath(full);
+        return full;
+    }
+
+    private static void EnsureDirectory(string path)
+    {
+        ValidatePath(path);
+        if (Directory.Exists(path)) return;
+        var parent = Path.GetDirectoryName(path);
+        if (parent is not null) EnsureDirectory(parent);
+        ValidatePath(path);
+        Directory.CreateDirectory(path);
+        ValidatePath(path);
+    }
+
+    private static void ValidatePath(string path)
+    {
+        for (var current = Path.GetFullPath(path); current is not null; current = Path.GetDirectoryName(current))
+        {
+            var attributes = Attributes(current);
+            if (attributes is not null && (attributes & FileAttributes.ReparsePoint) != 0)
+                throw new IOException("语言包路径不能经过符号链接或重解析点。");
+        }
+    }
+
+    private static FileAttributes? Attributes(string path)
+    {
+        try { return File.GetAttributes(path); }
+        catch (FileNotFoundException) { return null; }
+        catch (DirectoryNotFoundException) { return null; }
+    }
+
+    private static void DeleteTemporary(string path)
+    {
+        // Never follow a replaced parent junction while cleaning an interrupted write.
+        ValidatePath(path);
+        if (File.Exists(path)) File.Delete(path);
+    }
+
+    private static string Hash(byte[] contents) => Convert.ToHexString(SHA256.HashData(contents)).ToLowerInvariant();
+    private static bool IsHash(string? value) => value is not null && HashPattern.IsMatch(value);
+
+    private static void ValidateTarget(RenPyNativeTranslationStore store, string targetLanguage)
+    {
+        if (!string.Equals(store.TargetLanguage, targetLanguage, StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("所选目标语言与当前原生语言包不一致。", nameof(targetLanguage));
+    }
+
+    private static string DisplayName(string language) => language.ToLowerInvariant() switch
+    {
+        "zh" or "zh-cn" or "zh-hans" => "简体中文",
+        "zh-tw" or "zh-hk" or "zh-hant" => "繁體中文",
+        "en" => "English", "ja" => "日本語", "ko" => "한국어", "ru" => "Русский",
+        "de" => "Deutsch", "fr" => "Français", "es" => "Español", "it" => "Italiano", "pt" => "Português",
+        _ => HyLanguageCatalog.Find(language)?.EnglishName ?? language,
+    };
+
+    private static string NativeDisplayName(string language) => DisplayName(language) + (language.ToLowerInvariant() switch
+    {
+        "zh" or "zh-cn" or "zh-hans" => "（翻译器）",
+        "zh-tw" or "zh-hk" or "zh-hant" => "（翻譯器）",
+        _ => " (Live Translator)",
+    });
+
+    private static string BuildReadme(string languageName, string targetLanguage, RenPyNativeSaveDiagnostics diagnostics) => $"""
+        EN-CN Live Translator — 独立 Ren'Py 语言包 / Standalone Ren'Py language pack
+
+        目标语言 / Target language: {DisplayName(targetLanguage)} ({targetLanguage})
+        Ren'Py language identifier: {languageName}
+        已导出译文 / Exported translated strings: {diagnostics.RenderedStringCount.ToString(CultureInfo.InvariantCulture)}
+        同原文冲突未导出 / Conflicting sources left untranslated: {diagnostics.ConflictingSourceCount.ToString(CultureInfo.InvariantCulture)}
+        其他不可导出记录 / Other omitted records: {diagnostics.SkippedEntryCount.ToString(CultureInfo.InvariantCulture)}
+
+        完全退出游戏，将 ZIP 解压到另一台电脑上相同版本原版游戏的根目录，让包内 game 文件夹与原游戏 game 文件夹合并。
+        启动游戏后，从游戏自身设置页的语言控件选择以上语言；不再添加主页面悬浮入口。语言包使用 Ren'Py 自身加载和 Language() 切换，不需要运行翻译器、API、CLI 服务器或维护者账号。游戏若没有原生语言控件或使用尚未识别的自定义结构，语言仍由 Ren'Py 注册，但该控件需要适配；本包不另设独立菜单。
+        安装前请保留已有同名文件；若有第三方语言包或同名补丁，请勿直接覆盖，先备份并确认兼容性。
+        只包含本次已发现且可安全导出的译文，不代表整个游戏已全部翻译。尚未翻译、存在冲突或未被游戏标记为可翻译的文本可能继续显示原文。
+        如游戏采用单独的来源语言层，包内包含保留其对白的回退翻译块。未译内容沿用该来源语言。不会打包完整游戏、媒体资源、存档、账号、设置、日志、缓存 JSON 或 rpyc。字体及其 OFL 许可放在 game/fonts/live_translator 下。
+        附带的语言支持源码使用 GPL-3.0-only；完整许可与声明见 LANGUAGE-PACK-LICENSE.txt 和 LANGUAGE-PACK-NOTICE.txt。该许可不改变原游戏或字体的许可。
+        SHA256SUMS.txt 列出除校验文件自身外每个包内文件的 SHA256。
+
+        Exit the game completely, then extract this ZIP into the root of an original game of the same version on another computer, merging its game directory.
+        Start the game and select the target language in the game's own settings language control. No floating main-menu entry is added. Ren'Py loads the translations and switches with Language(); no translator process, API, CLI server or maintainer account is needed. Games without a native selector or with an unrecognized custom selector require control integration; registered languages do not create a second menu.
+        Preserve any existing files with the same names before installation. Back up and check compatibility with third-party language packs or other patches before replacing anything.
+        This exports only discovered strings with safe, unambiguous translations. It is not a claim of full-game coverage. Missing, conflicting or non-translatable game text can remain in the original language.
+        If the game uses a separate source-language layer, the package includes fallback translation blocks retaining its dialogue. Untranslated text uses that source language. No complete game, media assets, saves, accounts, settings, logs, cache JSON or compiled rpyc are included. The bundled font and its OFL license are under game/fonts/live_translator.
+        Included language-support source uses GPL-3.0-only; see LANGUAGE-PACK-LICENSE.txt and LANGUAGE-PACK-NOTICE.txt. This does not change the original game's or font's license.
+        SHA256SUMS.txt covers every entry except itself.
+        """;
+}

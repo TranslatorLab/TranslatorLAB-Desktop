@@ -1,0 +1,21 @@
+name: Game engine compatibility · 游戏兼容性
+description: Report an issue with a small, original example
+title: "[Engine] "
+body:
+  - type: input
+    id: engine
+    attributes:
+      label: Engine, engine version and TranslatorLAB version · 引擎及版本
+    validations:
+      required: true
+  - type: input
+    id: languages
+    attributes:
+      label: Language pair · 翻译方向
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps, expected and actual result · 重现步骤和预期结果
+      description: Use synthetic text. Please omit personal paths, full logs, credentials, game files and saves.
+    validations:
+      required: true

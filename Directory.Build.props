@@ -1,0 +1,19 @@
+<Project>
+  <PropertyGroup>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Deterministic>true</Deterministic>
+  </PropertyGroup>
+  <PropertyGroup Condition="$(MSBuildProjectName.StartsWith('EnCn.LiveTranslator.')) Or '$(MSBuildProjectName)' == 'TranslatorLab.Updater'">
+    <Product>TranslatorLAB</Product>
+    <Company>TranslatorLAB</Company>
+    <Copyright>Copyright (c) TranslatorLAB</Copyright>
+    <PathMap>$(MSBuildThisFileDirectory)=/_/</PathMap>
+    <DebugType Condition="'$(Configuration)' == 'Release'">none</DebugType>
+    <TranslatorLabNotice>true</TranslatorLabNotice>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(TranslatorLabNotice)' == 'true'">
+    <EmbeddedResource Include="$(MSBuildThisFileDirectory)NOTICE.txt" LogicalName="TranslatorLAB.NOTICE.txt" />
+  </ItemGroup>
+</Project>

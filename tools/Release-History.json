@@ -1,0 +1,98 @@
+[
+  {
+    "Version": "1.4.86",
+    "Date": "2026-12-17",
+    "Text": {
+      "zh-Hans": [
+        "在设置里查看审核过的模型，已有的模型无需重复下载。",
+        "可选用兼容的 API 翻译本次游戏，可能收费。普通启动仍在本机翻译。"
+      ],
+      "zh-Hant": [
+        "在設定裡查看審核過的模型，已有的模型無須重複下載。",
+        "可選用相容的 API 翻譯本次遊戲，可能收費。一般啟動仍在本機翻譯。"
+      ],
+      "en": [
+        "Browse reviewed models in settings. Existing models do not need another download.",
+        "Optionally use a compatible API for one game session. Charges may apply. Regular launches still translate locally."
+      ]
+    }
+  },
+  {
+    "Version": "1.4.85",
+    "Date": "2026-12-17",
+    "Text": {
+      "zh-Hans": [
+        "可以滚动浏览 38 种界面语言，选中后只下载需要的语言包。",
+        "已下载的语言包可离线使用。",
+        "只有识别出游戏菜单时才使用固定译法，避免把剧情中的 Save、Load 当作存档和读档。"
+      ],
+      "zh-Hant": [
+        "可捲動瀏覽 38 種介面語言，選取後只下載需要的語言包。",
+        "已下載的語言包可離線使用。",
+        "只有辨識出遊戲選單時才使用固定譯法，避免把劇情中的 Save、Load 當成存檔和讀檔。"
+      ],
+      "en": [
+        "Scroll through 38 interface languages and download only the pack you choose.",
+        "Downloaded language packs work offline.",
+        "Preset translations for Save and Load now apply only to recognized game menus, keeping story text separate."
+      ]
+    }
+  },
+  {
+    "Version": "1.4.84",
+    "Date": "2026-12-17",
+    "Text": {
+      "zh-Hans": [
+        "首次打开时，先选界面语言，再检查更新。选 Auto 会跟随 Windows，暂不支持的语言会显示英文。",
+        "顶部的 Language 菜单随时都能切换界面语言，不会改变游戏译文的语言。",
+        "启动时默认检查更新。有新版本会先提示你，也可以在设置中关闭自动检查。",
+        "在「帮助 → 更新公告」里可以用自己的界面语言翻看最近的更新。"
+      ],
+      "zh-Hant": [
+        "首次開啟時，先選介面語言，再檢查更新。選 Auto 會跟隨 Windows，尚未支援的語言會顯示英文。",
+        "隨時可從頂部的 Language 選單切換介面語言，不會改變遊戲譯文的語言。",
+        "啟動時預設檢查更新。有新版本會先提示你，也可以在設定中關閉自動檢查。",
+        "從「說明 → 更新公告」就能用自己的介面語言回顧最近的更新。"
+      ],
+      "en": [
+        "Choose your interface language before the first update check. Auto follows Windows and falls back to English.",
+        "Switch languages anytime from the Language menu. Your game translation language stays the same.",
+        "The app checks for updates at startup and lets you know when a new version is available. You can turn off these checks in settings.",
+        "Open Help → Update news to browse recent changes in your interface language."
+      ]
+    }
+  },
+  {
+    "Version": "1.4.83",
+    "Date": "2026-12-17",
+    "Text": {
+      "zh-Hans": [
+        "一眼就能看出模型是否已安装。下载时可以查看速度，暂停后还能继续。",
+        "可以添加兼容的 GGUF 模型。试译成功后才会切换，原来的模型仍保留。"
+      ],
+      "zh-Hant": [
+        "一眼就能看出模型是否已安裝。下載時可以查看速度，暫停後還能繼續。",
+        "可以加入相容的 GGUF 模型。試譯成功後才會切換，原來的模型仍會保留。"
+      ],
+      "en": [
+        "Check whether your model is installed, see download speed, and pause or resume a download.",
+        "Try a compatible GGUF model before switching. Your original model stays available."
+      ]
+    }
+  },
+  {
+    "Version": "1.4.82",
+    "Date": "2026-12-17",
+    "Text": {
+      "zh-Hans": [
+        "第一次翻译时自动下载约 1.13 GB 的 HY 模型，之后就能离线翻译。"
+      ],
+      "zh-Hant": [
+        "第一次翻譯時自動下載約 1.13 GB 的 HY 模型，之後就能離線翻譯。"
+      ],
+      "en": [
+        "The HY model downloads on first use (about 1.13 GB). After that, you can translate offline."
+      ]
+    }
+  }
+]

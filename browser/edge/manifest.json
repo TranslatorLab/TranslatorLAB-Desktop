@@ -1,0 +1,31 @@
+{
+  "manifest_version": 3,
+  "name": "边玩边译 · 本地网页翻译",
+  "version": "0.1.5",
+  "description": "使用本机 HY-MT2 翻译网页与本地 HTML 游戏，支持 38 种来源和 20 种目标语言，按需加载，空闲自动释放模型。",
+  "minimum_chrome_version": "120",
+  "permissions": [
+    "activeTab",
+    "scripting",
+    "storage",
+    "nativeMessaging"
+  ],
+  "optional_host_permissions": [
+    "https://*/*",
+    "http://*/*",
+    "file:///*"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "本地网页翻译"
+  },
+  "incognito": "not_allowed",
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'none'"
+  },
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAzEuhsqxtjIJcGxp9vc/zYFgfRIiuaDbt48sAqHCM0sxSiM/n1TWLH8aP0v1QZbTBMA+3EDohHeOVFQFirRdOyKRGUju/AbQFhiuh4OzobKQ0lVunQb24Lv6OQhK9ZhFTcDylF+2mdLDdYoj7Us1Sjvpqwpjev7ZFDpedITJbW1Hs0H6/xVNSBRU/0LozgO2eBQ6I+e5b3NooC0SvzNGPYR7u07qn1/hO5igQAf32f9H3WVdzBEP/8PTTs8vfkbDs5UcCcILoLxDPDu2q2bZDOM9qPy8GqkP4GCf5XKcfiZLUvpko24F6O5E54ba4et5PvFZdAanSiTMJNcH2rrYurwIDAQAB"
+}

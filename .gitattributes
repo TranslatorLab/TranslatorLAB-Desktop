@@ -1,0 +1,6 @@
+* text=auto eol=lf
+*.rpy -text
+*.png -text
+*.ico -text
+*.otf -text
+*.ttf -text

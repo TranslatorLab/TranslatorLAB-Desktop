@@ -1,0 +1,3 @@
+<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net8.0-windows</TargetFramework><OutputType>Exe</OutputType><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable><AssemblyName>EnCn.LiveTranslator.App.Tests</AssemblyName></PropertyGroup><ItemGroup><Reference Include="EnCn.LiveTranslator.Core"><HintPath>../copy/app/EnCn.LiveTranslator.Core.dll</HintPath></Reference></ItemGroup></Project>
+
+

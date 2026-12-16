@@ -1,0 +1,4784 @@
+using System.Buffers.Binary;
+using System.Globalization;
+using System.IO.Compression;
+using System.Numerics;
+using System.Reflection;
+using System.Reflection.Emit;
+using System.Reflection.Metadata;
+using System.Reflection.Metadata.Ecma335;
+using System.Reflection.PortableExecutable;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using System.Xml;
+using System.Xml.Linq;
+using AssetsTools.NET;
+using AssetsTools.NET.Extra;
+using EnCn.LiveTranslator.Shared;
+
+namespace EnCn.LiveTranslator.App;
+
+internal sealed record CatalogEntry(
+    string Kind,
+    string Text,
+    string Context,
+    string Source,
+    string Node);
+
+internal sealed record CatalogScanDiagnostic(
+    string Source,
+    string Kind,
+    string Reason,
+    string? Node = null,
+    long? SizeBytes = null);
+
+/// <summary>
+/// Builds a read-only, file-level catalog before a game is launched. Runtime
+/// bridges still own dynamic/AST-only coverage and may feed misses back through
+/// LiveTranslatorData/runtime-misses.tsv for the next catalog pass.
+/// </summary>
+internal sealed class GameTextCatalogScanner
+{
+    private const int CatalogSchemaVersion = 1;
+    private const int MaximumTextFileBytes = 64 * 1024 * 1024;
+    private const int MaximumCatalogTextChars = 64 * 1024;
+    private const int MaximumReportedDiagnostics = 128;
+    private const int MaximumDiagnosticSourceChars = 512;
+    private const int MaximumUnityObjectBytes = 4 * 1024 * 1024;
+    private const int MaximumRuntimeMissEncodedChars = 512 * 1024;
+    private const string CibelleAssemblySha256 =
+        "E15C925FC53A6496DD9555E935F73C4FBD2B2DA1194119517B931864A3A6E40F";
+
+    private static readonly (string Kind, string Text, string Context)[] CibelleDynamicTemplates =
+    [
+        ("ui", "HP: {0}", "CibelleStatusGraphic.OnHPChanged"),
+        ("ui", "HP: {0} / {1}", "CibelleStatusGraphic.OnHPChanged"),
+        ("ui", "SP: {0}", "CibelleStatusGraphic.OnSPChanged"),
+        ("ui", "SP: {0} / {1}", "CibelleStatusGraphic.OnSPChanged"),
+        ("notification", "Gained {0} essence.", "CibelleStats.GainEssence"),
+        ("notification", "Spent {0} essence.", "CibelleStats.SpendEssence"),
+        ("notification", "Gained {0} skill points!", "CibelleStats.AddSkillPoints"),
+        ("notification", "Acquired {0}!", "CibelleStats.AddEquipment"),
+        ("notification", "Acquired new spell: {0}!", "CibelleStats.AddSpell"),
+        ("notification", "Cibelle already knows {0}!", "CibelleStats.AddSpell"),
+        ("name", "{0} the Bandit", "RandomEnemyNames.GenerateRandomName"),
+        ("name", "{0} the {1} Bandit", "RandomEnemyNames.GenerateRandomName"),
+        ("name", "{0} the Roughman", "RandomEnemyNames.GenerateRandomName"),
+        ("name", "{0} the {1} Roughman", "RandomEnemyNames.GenerateRandomName"),
+        ("name", "{0} the Orc", "RandomEnemyNames.GenerateRandomName"),
+        ("name", "{0} the {1} Orc", "RandomEnemyNames.GenerateRandomName"),
+        ("name", "{0} the Old Man", "RandomEnemyNames.GenerateRandomName"),
+        ("name", "{0} the {1} Old Man", "RandomEnemyNames.GenerateRandomName"),
+        ("name", "{0} the Goblin", "RandomEnemyNames.GenerateRandomName"),
+        ("name", "{0} the {1} Goblin", "RandomEnemyNames.GenerateRandomName"),
+        ("ui", "Cibelle takes <color=#E45656>{0}</color> damage!", "CibelleStats.ReduceHP"),
+        ("ui", "{0} takes <color=#E45656>{1}</color> damage!", "EnStats.ReduceStam"),
+        ("ui", "{0} attacks Cibelle!", "EnemyAttack.Cast"),
+        ("ui", "{0} pulls on Cibelle's clothes!", "EnemyClothesPullSkill.Cast"),
+        ("ui", "{0} assumes a defensive stance!", "EnemyDefensiveStance.Cast"),
+        ("ui", "{0} kisses Cibelle!", "KissSkill.Cast"),
+        ("ui", "{0} forcibly kisses Cibelle!", "KissSkill.Cast"),
+        ("ui", "Cibelle detests the way {0} stares at her soft tits.", "BreastsStareSkill.Cast"),
+        ("ui", "Cibelle grimaces as {0} gazes at her big tits!", "BreastsStareSkill.Cast"),
+        ("ui", "Cibelle grimaces as {0} squeezes her tits!", "BreastGrabSkill.Cast"),
+        ("ui", "Cibelle turns her head in shame as {0} stares at her tits!", "BreastsStareSkill.Cast"),
+        ("ui", "Cibelle tries to turn her head away as {0} gives her a forceful kiss!", "KissSkill.Cast"),
+        ("ui", "Cibelle is disgusted at {0}'s revolting caresses!", "KissSkill.Cast"),
+        ("ui", "{0} grabs Cibelle roughly by the hair and forces her to her knees before him!", "IrrumatioSkill.Cast"),
+        ("ui", "{0} grabs Cibelle's hair roughly and pulls her head up towards his throbbing cock!", "IrrumatioSkill.Cast"),
+        ("ui", "Cibelle's eyes widen in horror as {0} grabs her hand and forces it onto his throbbing member!", "HandjobSkill.Cast"),
+        ("ui", "{0} moans, watching Cibelle's delicate hands slide up and down his length!", "HandjobSkill.Cast"),
+        ("ui", "{0}'s hips buck wildly as he paints Cibelle's large breasts white with his cum!", "PaizuriSkill.Cast"),
+        ("menu", "Select target for {0}.\n{1} Cancel", "BattleMenus.TargetSelection"),
+        ("description", "<color=#6A9DFF>SP Cost: {0}</color>", "ButtonStoreSpell.OnPointerEnter"),
+        ("description", "<color=#EAC47F>Cooldown: {0}</color>", "ButtonStoreSpell.OnPointerEnter"),
+        ("description", "Required Oral Heat: {0}", "HSkill.UpdateDescription"),
+        ("description", "Required Vaginal Heat: {0}", "HSkill.UpdateDescription"),
+        ("description", "Required Anal Heat: {0}", "HSkill.UpdateDescription"),
+        ("description", "<color={0}>Required Oral Heat: {1}</color>", "HSkill.UpdateDescription"),
+        ("description", "<color={0}>Required Vaginal Heat: {1}</color>", "HSkill.UpdateDescription"),
+        ("description", "<color={0}>Required Anal Heat: {1}</color>", "HSkill.UpdateDescription"),
+        ("description", "<color=#9C9C9C>Try to struggle out of a hold.\nSuccess chance: <color=#FFD839>{0}%</color></color>", "StruggleSkill.HeatRequirementMet"),
+        ("description", "{0}\n<color=#9C9C9C><size=26>({1} / {2})</size></color>", "ButtonStoreTech.Assign"),
+        ("ui", "Cibelle casts {0}!", "Spell.Cast"),
+        ("ui", "Cibelle uses her <color=#A6C8FF>{0}</color>!", "Tech.Cast"),
+        ("description", "An unrefined fire spell. Explodes after a set time, dealing damage.\nDamage: {0} - {1}.", "MinorFireball.ctor"),
+        ("description", "Evokes a burning holy Light, dealing <color=#9dd67e>{0} - {1}</color> damage, with a chance of inflicting Blind.", "SpellLight.Scale"),
+        ("description", "Cibelle concentrates inwardly, restoring <color=#A6C8FF>{0}</color> SP.", "SpellConcentrate.Scale"),
+        ("description", "A flash of disorienting light <color=#FFD839>Stuns</color> Cibelle's target for <color=#FFD839>{0}</color> turns.", "BedazzleTech.Scale"),
+        ("description", "Cibelle attempts to conflagrate her target, dealing <color=#E45656>{0} - {1}</color> damage.", "BlessedFireTech.Scale"),
+        ("description", "Cibelle attempts to arrest all heat in her target, dealing <color=#E45656>{0} - {1}</color> damage and slowing the target by <color=#9dd67e>{2}%</color> for <color=#FFD839>{3}</color> turns.", "BlessedIceTech.Scale"),
+        ("description", "Cibelle lays her hands upon her target, magically restoring <color=#67FF56>{0}</color> hit points.", "CureMinorWoundsTech.Scale"),
+        ("description", "Cibelle's constancy of faith allows her to dispel <color=#FFD839>all debuffs</color> on herself, or dispel <color=#FFD839>most buffs</color> on an enemy.", "CureTech.Scale"),
+        ("description", "Cibelle chases away lascivious thoughs, lowering her Heat Gauges by <color=#FFD839>{0}%</color>.", "EndureDesireTech.Scale"),
+        ("description", "A simple offensive technique.\nCauses a small explosion to occur on a target surface, dealing <color=#E45656>{0} - {1}</color> damage, and <color=#E45656>burning</color> for <color=#FFD839>{2}</color> turns.", "FaerieFireTech.Scale"),
+        ("description", "Cibelle aims a miniature explosion at her target, dealing <color=#E45656>{0} - {1}</color> damage.", "FirecrackerTech.Scale"),
+        ("description", "Cibelle hurls a bolt of flame at her target, dealing <color=#E45656>{0} - {1}</color> points of damage.", "FlameBoltTech.Scale"),
+        ("description", "A holy shield envelops Cibelle, nullifying the next <color=#A6C8FF>{0}</color> points of incoming damage.\nLasts for {1} turns.", "FortifyTech.Scale"),
+        ("description", "Divine wrath is called down upon Cibelle's enemy, dealing <color=#E45656>{0}</color> damage each turn for <color=#FFD839>{1}</color> turns.", "GodrayTech.Scale"),
+        ("description", "Mends the wounds of targeted creature, restoring <color=#67FF56>{0}</color> Hit Points.", "HealingTech.Scale"),
+        ("description", "Increases attack by <color=#E45656>{0}%</color>.", "InnerHeartTech.Scale"),
+        ("description", "Cibelle converts her very life force into magical energy, dealing <color=#E45656>{0}</color> damage to herself and restoring <color=#A6C8FF>{1}</color> SP.", "LifeTapTech.Scale"),
+        ("description", "Cibelle attempts to restore her garments, restoring <color=#FFD839>{0}%</color> of their maximum durability.", "MendTech.Scale"),
+        ("description", "Cibelle causes her target to become suddenly exhausted, slowing its <color=#9dd67e>Speed by 20%</color>.\nLasts for {0} turns.", "MinorFootsoreTech.ctor"),
+        ("description", "Cibelle infuses her target's limbs with magic, increasing their <color=#9dd67e>Speed</color> by <color=#9dd67e>{0}%</color>.\nLasts for {1} turns.", "MinorHasteTech.Scale"),
+        ("description", "Cibelle lays her hands upon her target, magically restoring <color=#67FF56>{0}</color> hit points per turn for <color=#FFD839>{1}</color> turns.", "RestorationTech.Scale"),
+        ("description", "A magical shield envelops Cibelle, nullifying the next <color=#A6C8FF>{0}</color> points of incoming damage.\nLasts for {1} turns.", "ShieldTech.Scale"),
+        ("description", "Cibelle infuses her target's limbs with magic, increasing their <color=#9dd67e>Speed</color> by <color=#9dd67e>{0}%</color>.\nLasts for {1} turns.", "SilkBootsTech.ctor"),
+        ("description", "A surge of magical power pushes Cibelle's target to their limit, increasing their <color=#A6C8FF>Spell Amplification</color> by <color=#67FF56>{0}%</color> and their <color=#A6C8FF>Attack Damage</color> by <color=#67FF56>{1}%</color>, while draining <color=#E45656>{2}%</color> of their <color=#67FF56>maximum HP</color> per turn.\nLasts for {3} turns.", "SpellsurgeTech.Scale"),
+        ("description", "Cibelle takes a deep breath, lowering her <color=#fb82ff>{0}</color> by <color=#FFD839>{1}</color>.", "SuppressDesireTech.Scale"),
+        ("description", "<color=#67FF56>Next Level:</color><color=#E45656>\nDamage: </color>{0} - {1}", "BlessedFireTech.NextLevelPreview"),
+        ("description", "<color=#67FF56>Next Level:</color><color=#E45656>\nDamage: </color>{0} - {1}<color=#9dd67e>\nSlow: </color>{2}%", "BlessedIceTech.NextLevelPreview"),
+        ("description", "<color=#67FF56>Next Level:</color><color=#FFD839>\nHeat Gauge reduction: </color>{0}%", "EndureDesireTech.NextLevelPreview"),
+        ("description", "<color=#67FF56>Next Level:</color><color=#E45656>\nDamage : </color>{0} - {1}", "FirecrackerTech.NextLevelPreview"),
+        ("description", "<color=#67FF56>Next Level:</color><color=#E45656>\nDamage: </color>{0} - {1}", "FlameBoltTech.NextLevelPreview"),
+        ("description", "<color=#67FF56>Next Level:</color><color=#A6C8FF>\nDamage Blocked: </color>{0}", "FortifyTech.NextLevelPreview"),
+        ("description", "<color=#67FF56>Next Level:</color>\nRestores <color=#FFD839>{0}%</color> of maximum durability.", "MendTech.NextLevelPreview"),
+        ("description", "<color=#67FF56>Next Level:</color><color=#9dd67e>\nSpeed increase: </color>{0}%", "MinorHasteTech.NextLevelPreview"),
+        ("description", "<color=#67FF56>Next Level:</color>\nHP Restoration per turn : <color=#67FF56>{0}</color>", "RestorationTech.NextLevelPreview"),
+        ("description", "{0}\n\n<color=#67FF56>Next Level:</color>\n{1}", "TreeSkill.UpdateDescription.LevelZero"),
+        ("description", "{0}\n\n<color=#FFD839>Current Level: {1}</color>\n{2}\n\n<color=#67FF56>Next Level:</color>\n{3}", "TreeSkill.UpdateDescription.MiddleLevel"),
+        ("description", "{0}\n\n<color=#FFD839>Current Level: {1}</color>\n{2}", "TreeSkill.UpdateDescription.MaxLevel"),
+        ("ui", "{0}\n<color={1}><size=26>({2} / {3})</size></color>", "HSkillTreeButton.Assign"),
+        ("description", "<color=#E45656>Attack Damage increase: </color>+{0}%\n<color=#9dd67e>Speed increase: </color>+{1}%", "TSKConsolidatedFire.UpdateDescription"),
+        ("description", "Pleasure Damage received: -{0}%\nHeat build up: -{1}%", "TSKConstancy.UpdateDescription"),
+        ("description", "<color=#A6C8FF>Essence gained: </color>+{0}%", "TSKEssenceDrainer.UpdateDescription"),
+        ("description", "<color=#9dd67e>Evasion: </color>+{0}%", "TSKFleetFooted.UpdateDescription"),
+        ("description", "<color=#A6C8FF>Spell Amplification: </color>+{0}%", "TSKInnerFire.UpdateDescription"),
+        ("description", "<color=#fb82ff>Pleasure Damage: </color>{0}", "TSKMasochism.UpdateDescription"),
+        ("description", "<color=#A6C8FF>Pleasure Res. per orgasm: </color>+{0}%", "TSKNeverTappedOut.UpdateDescription"),
+        ("description", "<color=#A6C8FF>Damage Reduction: </color>+{0}%", "TSKOrgasmicResistance.UpdateDescription"),
+        ("description", "<color=#fb82ff>Pleasure Damage: </color>+{0}%", "TSKPleasureAffinity.UpdateDescription"),
+        ("description", "<color=#fb82ff>Pleasure Resistance: </color>+{0}%", "TSKPleasureResistant.UpdateDescription.Current"),
+        ("description", "<color=#A6C8FF>Pleasure Resistance: </color>+{0}%", "TSKPleasureResistant.UpdateDescription.Next"),
+        ("description", "<color=#E45656>Critical Hit rate: </color>+{0}%", "TSKSurgicalBurn.UpdateDescription"),
+        ("description", "<color=#67FF56>HP Regeneration: </color> +{0}", "TSKVirtue.UpdateDescription"),
+        ("description", "Consolidated Fire\n[ <color=#A6C8FF>Passive </color>] Increases Cibelle's <color=#E45656>Attack Damage</color>, as well as her <color=#9dd67e>Speed</color>.", "TSKConsolidatedFire.UpdateDescription"),
+        ("description", "[ <color=#A6C8FF>Passive</color> ] Reduces <color=#fb82ff>Pleasure Damage</color> taken as well as <color=#fb82ff>Heat</color> build up.", "TSKConstancy.UpdateDescription"),
+        ("description", "Essence Drainer\n[ <color=#A6C8FF>Passive </color>] Increases the <color=#A6C8FF>Essence</color> gained by draining enemies sexually.", "TSKEssenceDrainer.UpdateDescription"),
+        ("description", "[ <color=#A6C8FF>Passive </color>] Increases Cibelle's <color=#9dd67e>Evasion</color>.", "TSKFleetFooted.UpdateDescription"),
+        ("description", "[ <color=#A6C8FF>Passive </color>] Increases Cibelle's <color=#A6C8FF>Spell Amplification</color>.", "TSKInnerFire.UpdateDescription"),
+        ("description", "[ <color=#A6C8FF>Passive </color>] Whenever Cibelle gets hit, she retaliates by dealing <color=#fb82ff>Pleasure Damage</color>.", "TSKMasochism.UpdateDescription"),
+        ("description", "Never Tapped Out\n[ <color=#A6C8FF>Passive </color>] Each successive orgasm increases Cibelle's <color=#A6C8FF>Pleasure Resistance</color>.\nThis bonus resets upon resting.", "TSKNeverTappedOut.UpdateDescription"),
+        ("description", "[ <color=#A6C8FF>Passive </color>] Reduces <color=#A6C8FF>Damage taken with each Orgasm</color>.", "TSKOrgasmicResistance.UpdateDescription"),
+        ("description", "[ <color=#A6C8FF>Passive </color>] Increases the <color=#fb82ff>Pleasure Damage</color> that Cibelle deals.", "TSKPleasureAffinity.UpdateDescription"),
+        ("description", "[ <color=#A6C8FF>Passive </color>] Increases Cibelle's <color=#A6C8FF>Pleasure Resistance</color>.", "TSKPleasureResistant.UpdateDescription"),
+        ("description", "Surgical Burn\n[ <color=#A6C8FF>Passive </color>] Increases Cibelle's <color=#E45656>Critical Hit</color> rate.", "TSKSurgicalBurn.UpdateDescription"),
+        ("description", "[ <color=#A6C8FF>Passive</color> ] Increases Cibelle's hit point regeneration.", "TSKVirtue.UpdateDescription"),
+        ("description", "Aggressive Suction\n[Passive] Raises damage dealt using <color=#A6C8FF>oral</color> skills.", "AggressiveSuction_TreeSkill.ctor"),
+        ("description", "Sucked Silly\n[Passive] Increases <color=#A6C8FF>essence</color> recieved after using <color=#A6C8FF>oral</color> skills.", "SuckedSilly_TreeSkill.ctor"),
+        ("description", "Endurance\n[ <color=#A6C8FF>Passive </color>] Once per battle, after fainting, Cibelle will resurrect and heal for half of her maximum Hit Points.", "TSKEndurance.ctor"),
+        ("description", "Glyph of Purity\n[ <color=#A6C8FF>Passive</color> ] Protects Cibelle from being sexually penetrated <color=#A6C8FF>once</color> per battle.", "TSKGlyphOfPurity.ctor"),
+        ("description", "[ <color=#A6C8FF>Passive </color>] Allows Cibelle's spells to <color=#E45656>Critically Hit</color>, with chance based on her <color=#9dd67e>AGI</color>.", "TSKLuckySpark.ctor"),
+        ("description", "Acquires the <color=#A6C8FF>Mend</color> skill.\n<color=#A6C8FF>Passive: </color> Increases the durability of Cibelle's clothes by <color=#FFD839>50%</color> for <color=#FFD839>3</color> turns.", "TSKMending.ctor"),
+        ("description", "Kiss\nAcquires the <color=#fb82ff>Kiss</color> skill.", "Kiss_TreeSkill.ctor"),
+        ("description", "Blessed Fire\nAcquires the <color=#E45656>Blessed Fire</color> skill.", "TSKBlessedFire.ctor"),
+        ("description", "Blessed Ice\nAcquires the <color=#A6C8FF>Blessed Ice</color> skill.", "TSKBlessedIce.ctor"),
+        ("description", "Cure\nAcquires the <color=#67FF56>Cure</color> skill.", "TSKCure.ctor"),
+        ("description", "Endure Desire\nAcquires the <color=#A6C8FF>Endure Desire</color> skill.", "TSKEndureDesire.ctor"),
+        ("description", "Firecracker\nAcquires the <color=#E45656>Firecracker</color> skill.", "TSKFirecracker.ctor"),
+        ("description", "Flame Bolt\nAcquires the <color=#E45656>Flame Bolt</color> skill.", "TSKFlameBolt.ctor"),
+        ("description", "Fortify\nAcquires the <color=#A6C8FF>Fortify</color> skill.", "TSKFortify.ctor"),
+        ("description", "Godray\nAcquires the <color=#FFD839>Godray</color> skill.", "TSKGodray.ctor"),
+        ("description", "Minor Haste\nAcquires the <color=#FFD839>Minor Haste</color> skill.", "TSKMinorHaste.ctor"),
+        ("description", "Restoration\nAcquires the <color=#67FF56>Restoration</color> skill.", "TSKRestoration.ctor"),
+    ];
+
+    private static readonly UTF8Encoding StrictUtf8 = new(false, true);
+    private readonly object _diagnosticGate = new();
+    private readonly HashSet<string> _reportedDiagnostics = new(StringComparer.Ordinal);
+    private readonly Action<CatalogScanDiagnostic>? _diagnosticSink;
+    private readonly string? _sourceLanguage;
+    private readonly RenPySourceLanguageLayer? _sourceLayer;
+    private readonly string? _runtimeData;
+    private long _skippedItemCount;
+
+    public GameTextCatalogScanner(Action<CatalogScanDiagnostic>? diagnosticSink = null,
+        string? sourceLanguage = null, RenPySourceLanguageLayer? sourceLayer = null, string? runtimeData = null)
+    {
+        _runtimeData = runtimeData;
+        _diagnosticSink = diagnosticSink;
+        _sourceLanguage = sourceLanguage ?? sourceLayer?.SourceLanguage;
+        _sourceLayer = sourceLayer;
+    }
+
+    public long SkippedItemCount => Interlocked.Read(ref _skippedItemCount);
+    private static readonly JsonSerializerOptions CatalogJsonOptions = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        PropertyNameCaseInsensitive = true,
+        WriteIndented = false,
+    };
+
+    private static readonly HashSet<string> OrdinaryTextExtensions = new(
+        [".txt", ".json", ".xml", ".csv", ".yaml", ".yml"],
+        StringComparer.OrdinalIgnoreCase);
+
+    private static readonly HashSet<string> IgnoredOrdinaryFileNames = new(
+        ["error.txt", "errors.txt", "log.txt", "stderr.txt", "stdout.txt", "traceback.txt"],
+        StringComparer.OrdinalIgnoreCase);
+
+    private static readonly HashSet<string> IgnoredDirectoryNames = new(
+        [
+            ".git", ".svn", "bin", "obj", "cache", "caches", "crash", "crashes",
+            "log", "logs", "save", "saves", "savedata", "mono", "monobleedingedge",
+            "lib", "renpy", "live-translator-data", "livetranslatordata",
+        ],
+        StringComparer.OrdinalIgnoreCase);
+
+    private static readonly HashSet<string> TechnicalFileExtensions = new(
+        [
+            ".anim", ".asset", ".assets", ".avi", ".bundle", ".bytes", ".controller",
+            ".cs", ".dll", ".exe", ".fbx", ".gif", ".jpeg", ".jpg", ".json",
+            ".mat", ".meta", ".mp3", ".mp4", ".ogg", ".otf", ".png", ".prefab",
+            ".shader", ".ttf", ".wav", ".webm", ".xml",
+        ],
+        StringComparer.OrdinalIgnoreCase);
+
+    private static readonly HashSet<string> RenPyVisibleLiteralFields = new(
+        [
+            "body", "caption", "comment", "content", "desc", "description", "detail",
+            "display_name", "label_text", "message", "name", "placeholder", "prompt",
+            "quote", "sender_name", "subject", "subtitle", "text", "thread_name", "title",
+            "tooltip",
+        ],
+        StringComparer.OrdinalIgnoreCase);
+
+    private static readonly HashSet<string> RenPyControlLiteralFields = new(
+        [
+            "action", "app", "audio", "author", "author_id", "callback", "channel",
+            "condition", "creator", "creator_id", "file", "font", "handle", "icon", "id",
+            "image", "key", "label", "mode", "node", "path", "pid", "screen", "sound",
+            "style", "thread_id", "tid", "type", "user_id", "username", "value", "variable",
+            "who",
+        ],
+        StringComparer.OrdinalIgnoreCase);
+
+    private static readonly HashSet<string> RpgNameDatabaseFiles = new(
+        ["Actors", "Armors", "Classes", "Enemies", "Items", "Quests", "Skills", "States", "Weapons"],
+        StringComparer.OrdinalIgnoreCase);
+
+    private static readonly HashSet<string> RpgVisibleArrayProperties = new(
+        [
+            "armorTypes", "elements", "equipTypes", "skillTypes", "terms",
+            "weaponTypes",
+        ],
+        StringComparer.OrdinalIgnoreCase);
+
+    private static readonly Regex GuidRegex = new(
+        @"^(?:[0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+
+    private static readonly Regex QualifiedIdentifierRegex = new(
+        @"^[A-Za-z_][A-Za-z0-9_`]*(?:\.[A-Za-z_][A-Za-z0-9_`]*)+$",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    private static readonly Regex BareIdentifierRegex = new(
+        @"^[A-Za-z_][A-Za-z0-9_]*$",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    private static readonly Regex RenPyCodeLineRegex = new(
+        @"(?m)^\s*(?:@[A-Za-z_][A-Za-z0-9_.]*|(?:async\s+)?def\s+[A-Za-z_]\w*\s*\(|class\s+[A-Za-z_]\w*|(?:if|elif|else|for|while|with|try|except|finally)\b.*:|(?:from|import|return|raise|yield|assert|del|global|nonlocal)\b|[A-Za-z_][A-Za-z0-9_.]*\s*(?:=|\+=|-=|\*=|/=))",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    private static readonly Regex RenPyExpressionRegex = new(
+        @"^[A-Za-z_][A-Za-z0-9_.]*(?:\s+(?:and|or|is|in|not)\s+|\s*(?:==|!=|<=|>=|<|>)\s*)",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    private static readonly Regex RenPySentenceEndingRegex = new(
+        @"\p{L}[.!?…。！？]+\)?\s*\z",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    private static readonly Regex RenPyCompositeAssignmentRegex = new(
+        @"(?m)^\s*(?:[A-Za-z_]\w*(?:\[[^\]\r\n]*\])+|[A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)+)\s*=",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    private static readonly Regex RenPyVisibleCollectionAssignmentRegex = new(
+        @"(?im)^\s*[A-Za-z_][A-Za-z0-9_]*(?:REPL(?:Y|IES)|COMMENTS?|MESSAGES?|POSTS?|ARTICLES?|FORUMS?|CAPTIONS?|DIALOGUES?|BODY(?:_LINES)?|CONTENTS?|VIDEOS?|FALLBACK)[A-Za-z0-9_]*\s*=",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    private static readonly Regex Base64BlobRegex = new(
+        @"^[A-Za-z0-9+/]{80,}={0,2}$",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    private static readonly Regex UnityBundleLevelRegex = new(
+        @"^level\d+(?:\.split\d+)?$",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+
+    private static readonly Regex UnityInternalUiIdentifierRegex = new(
+        @"^(?:Button|Param)[A-Z0-9_]",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    private static readonly Regex DiagnosticPrefixRegex = new(
+        @"^[:; ]*(?:INFO|DEBUG|ERROR|WARN)(?:\s*(?:/\s*ERROR)?\s*--|\s*:)",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+
+    private static readonly Regex RpgMapFileRegex = new(
+        @"^Map\d+$",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+
+    private static readonly Regex ObviousJavaScriptTextCallRegex = new(
+        @"(?ix)(?<![A-Za-z0-9_$])(?:\$gameMessage\s*\.\s*add|addText|drawText(?:Ex)?|showText|setText|setMessage|setTitle|setHelp|setTooltip)\s*\(\s*(?:""(?<double>(?:\\.|[^""\\])*)""|'(?<single>(?:\\.|[^'\\])*)'|`(?<tick>(?:\\.|[^`\\])*)`)",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    private static readonly IReadOnlyDictionary<ushort, OperandType> IlOperandTypes =
+        typeof(OpCodes)
+            .GetFields(BindingFlags.Public | BindingFlags.Static)
+            .Where(field => field.FieldType == typeof(OpCode))
+            .Select(field => (OpCode)field.GetValue(null)!)
+            .GroupBy(opCode => unchecked((ushort)opCode.Value))
+            .ToDictionary(group => group.Key, group => group.First().OperandType);
+
+    public Task<IReadOnlyList<CatalogEntry>> ScanAsync(
+        GameInfo game,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(game);
+        return Task.Run(
+            () => ScanCore(
+                Path.GetFullPath(game.RootDirectory),
+                Path.GetFullPath(game.DataDirectory),
+                game.Engine,
+                cancellationToken),
+            cancellationToken);
+    }
+
+    internal IReadOnlyList<CatalogEntry> ScanDirectory(
+        string gameRoot,
+        GameEngineKind engine,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(gameRoot))
+        {
+            throw new ArgumentException("Game root is required.", nameof(gameRoot));
+        }
+
+        var root = Path.GetFullPath(gameRoot);
+        if (!Directory.Exists(root))
+        {
+            throw new DirectoryNotFoundException(root);
+        }
+
+        return ScanCore(root, ResolveDataDirectory(root, engine), engine, cancellationToken);
+    }
+
+    public async Task SaveCatalogAsync(
+        string path,
+        IReadOnlyList<CatalogEntry> entries,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(entries);
+        var fullPath = Path.GetFullPath(path);
+        var directory = Path.GetDirectoryName(fullPath)
+            ?? throw new InvalidOperationException("Catalog path has no parent directory.");
+        Directory.CreateDirectory(directory);
+
+        var document = new CatalogDocument
+        {
+            Entries = NormalizeEntries(entries).ToList(),
+        };
+        var temporaryPath = Path.Combine(
+            directory,
+            $".{Path.GetFileName(fullPath)}.{Guid.NewGuid():N}.tmp");
+        try
+        {
+            await using (var stream = new FileStream(
+                             temporaryPath,
+                             FileMode.CreateNew,
+                             FileAccess.Write,
+                             FileShare.None,
+                             64 * 1024,
+                             FileOptions.Asynchronous | FileOptions.SequentialScan))
+            {
+                await JsonSerializer.SerializeAsync(
+                    stream,
+                    document,
+                    CatalogJsonOptions,
+                    cancellationToken);
+            }
+
+            File.Move(temporaryPath, fullPath, overwrite: true);
+            temporaryPath = string.Empty;
+        }
+        finally
+        {
+            if (temporaryPath.Length > 0)
+            {
+                try
+                {
+                    File.Delete(temporaryPath);
+                }
+                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+                {
+                }
+            }
+        }
+    }
+
+    public async Task<IReadOnlyList<CatalogEntry>> LoadCatalogAsync(
+        string path,
+        CancellationToken cancellationToken = default)
+    {
+        var fullPath = Path.GetFullPath(path);
+        await using var stream = new FileStream(
+            fullPath,
+            FileMode.Open,
+            FileAccess.Read,
+            FileShare.Read,
+            64 * 1024,
+            FileOptions.Asynchronous | FileOptions.SequentialScan);
+        var document = await JsonSerializer.DeserializeAsync<CatalogDocument>(
+            stream,
+            CatalogJsonOptions,
+            cancellationToken)
+            ?? throw new InvalidDataException("Catalog JSON is empty.");
+        if (document.SchemaVersion != CatalogSchemaVersion)
+        {
+            throw new InvalidDataException($"Unsupported catalog schema {document.SchemaVersion}.");
+        }
+
+        return NormalizeEntries(document.Entries);
+    }
+
+    private IReadOnlyList<CatalogEntry> ScanCore(
+        string root,
+        string dataDirectory,
+        GameEngineKind engine,
+        CancellationToken cancellationToken)
+    {
+        var entries = new List<CatalogEntry>();
+        ScanRuntimeMisses(root, entries, cancellationToken);
+
+        switch (engine)
+        {
+            case GameEngineKind.UnityMono:
+                ScanUnityMono(root, dataDirectory, entries, cancellationToken);
+                break;
+            case GameEngineKind.RpgMakerMv:
+            case GameEngineKind.RpgMakerMz:
+                ScanRpgMaker(root, dataDirectory, entries, cancellationToken);
+                break;
+            case GameEngineKind.RenPy:
+                ScanRenPy(root, dataDirectory, entries, cancellationToken);
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(engine), engine, null);
+        }
+
+        ScanOrdinaryTextFiles(root, dataDirectory, engine, entries, cancellationToken);
+        if (engine == GameEngineKind.RenPy && !string.IsNullOrWhiteSpace(_sourceLanguage))
+            entries.RemoveAll(entry => !RenPySourceLanguageLayer.IsCompatibleSourceText(entry.Text, _sourceLanguage));
+        return NormalizeEntries(entries);
+    }
+
+    private static string ResolveDataDirectory(string root, GameEngineKind engine)
+    {
+        if (engine == GameEngineKind.RenPy)
+        {
+            var game = Path.Combine(root, "game");
+            return Directory.Exists(game) ? game : root;
+        }
+
+        if (engine is GameEngineKind.RpgMakerMv or GameEngineKind.RpgMakerMz)
+        {
+            var webRoot = Directory.Exists(Path.Combine(root, "www", "data"))
+                ? Path.Combine(root, "www")
+                : root;
+            var data = Path.Combine(webRoot, "data");
+            return Directory.Exists(data) ? data : webRoot;
+        }
+
+        if (root.EndsWith("_Data", StringComparison.OrdinalIgnoreCase))
+        {
+            return root;
+        }
+
+        return Directory
+                   .EnumerateDirectories(root, "*_Data", SearchOption.TopDirectoryOnly)
+                   .OrderBy(path => path, StringComparer.OrdinalIgnoreCase)
+                   .FirstOrDefault(path => Directory.Exists(Path.Combine(path, "Managed"))
+                                           && Directory.EnumerateFiles(
+                                               Path.Combine(path, "Managed"),
+                                               "*.dll",
+                                               SearchOption.TopDirectoryOnly).Any())
+               ?? root;
+    }
+
+    private void ScanRuntimeMisses(
+        string root,
+        ICollection<CatalogEntry> entries,
+        CancellationToken cancellationToken)
+    {
+        foreach (var entry in ReadRuntimeMisses(root, cancellationToken, _runtimeData))
+        {
+            entries.Add(entry);
+            var template = RuntimeTextSource.Normalize(entry.Kind, entry.Text);
+            if (!string.Equals(template, entry.Text, StringComparison.Ordinal))
+            {
+                entries.Add(entry with
+                {
+                    Text = template,
+                    Node = "runtime-template:" + entry.Node,
+                });
+            }
+        }
+    }
+
+    internal static IReadOnlyList<CatalogEntry> ReadRuntimeMisses(
+        string root,
+        CancellationToken cancellationToken = default, string? runtimeData = null)
+    {
+        var entries = new List<CatalogEntry>();
+        var path = Path.Combine(runtimeData ?? Path.Combine(root, "LiveTranslatorData"), "runtime-misses.tsv");
+        if (!File.Exists(path))
+        {
+            return entries;
+        }
+
+        var source = "LiveTranslatorData/runtime-misses.tsv";
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var lineNumber = 0;
+        try
+        {
+            using var stream = new FileStream(
+                path,
+                FileMode.Open,
+                FileAccess.Read,
+                FileShare.ReadWrite | FileShare.Delete,
+                64 * 1024,
+                FileOptions.SequentialScan);
+            using var reader = new StreamReader(
+                stream,
+                StrictUtf8,
+                detectEncodingFromByteOrderMarks: true,
+                bufferSize: 64 * 1024,
+                leaveOpen: false);
+            while (reader.ReadLine() is { } line)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                lineNumber++;
+                if (line.Length == 0 || line.Length > MaximumRuntimeMissEncodedChars)
+                {
+                    continue;
+                }
+
+                var parts = line.Split('\t', 3);
+                if (parts.Length < 2)
+                {
+                    continue;
+                }
+
+                var kind = SanitizeKind(parts[0]);
+                byte[] bytes;
+                try
+                {
+                    bytes = Convert.FromBase64String(parts[1]);
+                }
+                catch (FormatException)
+                {
+                    continue;
+                }
+
+                string text;
+                try
+                {
+                    text = NormalizeText(StrictUtf8.GetString(bytes));
+                }
+                catch (DecoderFallbackException)
+                {
+                    continue;
+                }
+
+                if (!IsStructurallyValidText(text) || DiagnosticTextPolicy.IsDiagnosticText(text))
+                {
+                    continue;
+                }
+
+                var reportedSource = parts.Length == 3
+                    ? NormalizeRuntimeIdentity(parts[2])
+                    : string.Empty;
+                var identity = string.Join('\u001e', kind, text, reportedSource);
+                if (!seen.Add(identity))
+                {
+                    continue;
+                }
+
+                entries.Add(new CatalogEntry(
+                    kind,
+                    text,
+                    reportedSource,
+                    source,
+                    $"line:{lineNumber}"));
+            }
+        }
+        catch (Exception exception) when (exception is IOException
+                                          or UnauthorizedAccessException
+                                          or DecoderFallbackException)
+        {
+            // A partially written telemetry file must not block the next launch.
+        }
+
+        return entries;
+    }
+
+    private void ScanUnityMono(
+        string root,
+        string dataDirectory,
+        ICollection<CatalogEntry> entries,
+        CancellationToken cancellationToken)
+    {
+        var managedDirectory = Path.Combine(dataDirectory, "Managed");
+        if (Directory.Exists(managedDirectory))
+        {
+            foreach (var assemblyPath in Directory
+                         .EnumerateFiles(managedDirectory, "*.dll", SearchOption.TopDirectoryOnly)
+                         .Where(path => IsGameManagedAssemblyName(Path.GetFileName(path)))
+                         .OrderBy(path => path.StartsWith(
+                             Path.Combine(managedDirectory, "Assembly-CSharp"),
+                             StringComparison.OrdinalIgnoreCase)
+                             ? 0
+                             : 1)
+                         .ThenBy(path => path, StringComparer.OrdinalIgnoreCase))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                ScanManagedAssembly(root, assemblyPath, entries, cancellationToken);
+            }
+        }
+
+        ScanUnityBundles(root, dataDirectory, entries, cancellationToken);
+        ScanStandaloneUnityAssets(root, dataDirectory, entries, cancellationToken);
+    }
+
+    private static bool IsGameManagedAssemblyName(string fileName)
+    {
+        var name = Path.GetFileNameWithoutExtension(fileName);
+        if (name.StartsWith("Assembly-CSharp", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        string[] excludedPrefixes =
+        [
+            "Boo.", "Castle.", "ICSharpCode.", "I18N", "JetBrains.", "Microsoft.",
+            "Mono.", "Newtonsoft.", "nunit.", "System", "Unity.", "UnityEngine.",
+            "YamlDotNet",
+        ];
+        return name is not ("mscorlib" or "netstandard" or "protobuf-net")
+               && !excludedPrefixes.Any(prefix => name.StartsWith(
+                   prefix,
+                   StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static void ScanManagedAssembly(
+        string root,
+        string assemblyPath,
+        ICollection<CatalogEntry> entries,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var isCibelleAssembly = IsCibelleAssembly(assemblyPath);
+            using var stream = new FileStream(
+                assemblyPath,
+                FileMode.Open,
+                FileAccess.Read,
+                FileShare.ReadWrite | FileShare.Delete,
+                128 * 1024,
+                FileOptions.RandomAccess);
+            using var peReader = new PEReader(stream, PEStreamOptions.LeaveOpen);
+            if (!peReader.HasMetadata)
+            {
+                return;
+            }
+
+            var metadata = peReader.GetMetadataReader();
+            var source = RelativeSource(root, assemblyPath);
+            foreach (var typeHandle in metadata.TypeDefinitions)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var type = metadata.GetTypeDefinition(typeHandle);
+                var typeName = GetTypeName(metadata, typeHandle);
+                foreach (var methodHandle in type.GetMethods())
+                {
+                    var method = metadata.GetMethodDefinition(methodHandle);
+                    if (method.RelativeVirtualAddress == 0)
+                    {
+                        continue;
+                    }
+
+                    var methodName = metadata.GetString(method.Name);
+                    var context = $"{typeName}.{methodName}";
+                    MethodBodyBlock body;
+                    try
+                    {
+                        body = peReader.GetMethodBody(method.RelativeVirtualAddress);
+                    }
+                    catch (BadImageFormatException)
+                    {
+                        continue;
+                    }
+
+                    var il = body.GetILBytes();
+                    if (il is null)
+                    {
+                        continue;
+                    }
+
+                    foreach (var (offset, token) in ReadLdstrInstructions(il))
+                    {
+                        string rawText;
+                        string text;
+                        try
+                        {
+                            rawText = metadata.GetUserString(
+                                MetadataTokens.UserStringHandle(token & 0x00FFFFFF));
+                            text = NormalizeText(rawText);
+                        }
+                        catch (Exception exception) when (exception is BadImageFormatException
+                                                          or ArgumentOutOfRangeException)
+                        {
+                            continue;
+                        }
+
+                        if (isCibelleAssembly
+                            && TryCreateCibelleLeadingCaptureTemplate(
+                                context,
+                                rawText,
+                                out var dynamicTemplate)
+                            && IsPlayerVisibleCandidate(dynamicTemplate))
+                        {
+                            entries.Add(new CatalogEntry(
+                                "ui",
+                                dynamicTemplate,
+                                context,
+                                source,
+                                $"{context}@IL_{offset:X4}:leading-capture"));
+                        }
+
+                        if (!IsPlayerVisibleCandidate(text))
+                        {
+                            continue;
+                        }
+
+                        entries.Add(new CatalogEntry(
+                            InferKind(context, text, "script"),
+                            text,
+                            context,
+                            source,
+                            $"{context}@IL_{offset:X4}"));
+                    }
+                }
+            }
+
+            if (isCibelleAssembly)
+            {
+                AddCibelleDynamicTemplates(entries, source);
+            }
+        }
+        catch (Exception exception) when (exception is IOException
+                                          or UnauthorizedAccessException
+                                          or BadImageFormatException)
+        {
+            // A broken optional assembly should not erase other catalog sources.
+        }
+    }
+
+    private static bool IsCibelleAssembly(string assemblyPath)
+    {
+        if (!string.Equals(
+                Path.GetFileName(assemblyPath),
+                "Assembly-CSharp.dll",
+                StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        try
+        {
+            using var stream = new FileStream(
+                assemblyPath,
+                FileMode.Open,
+                FileAccess.Read,
+                FileShare.ReadWrite | FileShare.Delete,
+                128 * 1024,
+                FileOptions.SequentialScan);
+            return string.Equals(
+                Convert.ToHexString(SHA256.HashData(stream)),
+                CibelleAssemblySha256,
+                StringComparison.Ordinal);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    private static void AddCibelleDynamicTemplates(
+        ICollection<CatalogEntry> entries,
+        string source)
+    {
+        for (var index = 0; index < CibelleDynamicTemplates.Length; index++)
+        {
+            var template = CibelleDynamicTemplates[index];
+            entries.Add(new CatalogEntry(
+                template.Kind,
+                template.Text,
+                template.Context,
+                source,
+                $"dynamic-template:{index + 1}:{template.Context}"));
+        }
+    }
+
+    internal static bool TryCreateCibelleLeadingCaptureTemplate(
+        string context,
+        string rawText,
+        out string template)
+    {
+        template = string.Empty;
+        if (string.IsNullOrEmpty(context)
+            || string.IsNullOrEmpty(rawText)
+            || !context.StartsWith("AddHText.<", StringComparison.Ordinal)
+            || context.IndexOf("g__narrative|", StringComparison.Ordinal) < 0)
+        {
+            return false;
+        }
+
+        var literal = rawText.Replace("\r\n", "\n", StringComparison.Ordinal)
+            .Replace('\r', '\n')
+            .TrimEnd();
+        if (literal.Length < 20
+            || !literal.Any(char.IsLetter)
+            || (literal[0] != ' '
+                && !literal.StartsWith("'s ", StringComparison.Ordinal)))
+        {
+            return false;
+        }
+
+        template = "{0}" + literal;
+        return true;
+    }
+
+    private static IEnumerable<(int Offset, int Token)> ReadLdstrInstructions(
+        IReadOnlyList<byte> il)
+    {
+        var offset = 0;
+        while (offset < il.Count)
+        {
+            var instructionOffset = offset;
+            var first = il[offset++];
+            ushort value;
+            if (first == 0xFE)
+            {
+                if (offset >= il.Count)
+                {
+                    yield break;
+                }
+
+                value = (ushort)(0xFE00 | il[offset++]);
+            }
+            else
+            {
+                value = first;
+            }
+
+            if (!IlOperandTypes.TryGetValue(value, out var operandType))
+            {
+                yield break;
+            }
+
+            var operandOffset = offset;
+            var operandSize = GetIlOperandSize(operandType, il, operandOffset);
+            if (operandSize < 0 || operandOffset > il.Count - operandSize)
+            {
+                yield break;
+            }
+
+            if (value == unchecked((ushort)OpCodes.Ldstr.Value) && operandSize == 4)
+            {
+                var token = ReadInt32LittleEndian(il, operandOffset);
+                if ((token & unchecked((int)0xFF000000)) == 0x70000000)
+                {
+                    yield return (instructionOffset, token);
+                }
+            }
+
+            offset += operandSize;
+        }
+    }
+
+    private static int GetIlOperandSize(
+        OperandType operandType,
+        IReadOnlyList<byte> il,
+        int operandOffset)
+    {
+        return operandType switch
+        {
+            OperandType.InlineNone => 0,
+            OperandType.ShortInlineBrTarget or OperandType.ShortInlineI or OperandType.ShortInlineVar => 1,
+            OperandType.InlineVar => 2,
+            OperandType.InlineBrTarget
+                or OperandType.InlineField
+                or OperandType.InlineI
+                or OperandType.InlineMethod
+                or OperandType.InlineSig
+                or OperandType.InlineString
+                or OperandType.InlineTok
+                or OperandType.InlineType
+                or OperandType.ShortInlineR => 4,
+            OperandType.InlineI8 or OperandType.InlineR => 8,
+            OperandType.InlineSwitch => ReadSwitchSize(il, operandOffset),
+            _ => -1,
+        };
+    }
+
+    private static int ReadSwitchSize(IReadOnlyList<byte> il, int offset)
+    {
+        if (offset > il.Count - 4)
+        {
+            return -1;
+        }
+
+        var count = ReadInt32LittleEndian(il, offset);
+        return count is < 0 or > 0x100000 || count > (int.MaxValue - 4) / 4
+            ? -1
+            : 4 + (count * 4);
+    }
+
+    private static int ReadInt32LittleEndian(IReadOnlyList<byte> bytes, int offset)
+    {
+        return bytes[offset]
+               | (bytes[offset + 1] << 8)
+               | (bytes[offset + 2] << 16)
+               | (bytes[offset + 3] << 24);
+    }
+
+    private static string GetTypeName(MetadataReader metadata, TypeDefinitionHandle handle)
+    {
+        var type = metadata.GetTypeDefinition(handle);
+        var name = metadata.GetString(type.Name);
+        var declaring = type.GetDeclaringType();
+        if (!declaring.IsNil)
+        {
+            return $"{GetTypeName(metadata, declaring)}+{name}";
+        }
+
+        var typeNamespace = metadata.GetString(type.Namespace);
+        return typeNamespace.Length == 0 ? name : $"{typeNamespace}.{name}";
+    }
+
+    private void ScanUnityBundles(
+        string root,
+        string dataDirectory,
+        ICollection<CatalogEntry> entries,
+        CancellationToken cancellationToken)
+    {
+        var manager = new AssetsManager();
+        foreach (var bundlePath in EnumerateFiles(dataDirectory, cancellationToken)
+                     .Where(IsUnityFsBundle)
+                     .OrderBy(path => path, StringComparer.OrdinalIgnoreCase))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            BundleFileInstance? bundle = null;
+            try
+            {
+                bundle = manager.LoadBundleFile(bundlePath, false);
+                foreach (var internalName in bundle.file.GetAllFileNames()
+                             .Where(IsSerializedUnityFileName)
+                             .OrderBy(name => name, StringComparer.OrdinalIgnoreCase))
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    AssetsFileInstance? assets = null;
+                    try
+                    {
+                        assets = manager.LoadAssetsFileFromBundle(bundle, internalName, false);
+                        if (assets is null)
+                        {
+                            ReportDiagnostic(RelativeSource(root, bundlePath), "unity_bundle", "not_serialized_assets", internalName);
+                            continue;
+                        }
+                        var normalizedInternalName = internalName.Replace('\\', '/');
+                        ScanUnityAssetsInstance(
+                            assets,
+                            $"{RelativeSource(root, bundlePath)}!{normalizedInternalName}",
+                            normalizedInternalName,
+                            entries,
+                            cancellationToken);
+                    }
+                    catch (Exception exception) when (exception is IOException
+                                                      or InvalidDataException
+                                                      or ArgumentException
+                                                      or IndexOutOfRangeException
+                                                      or NullReferenceException
+                                                      or OverflowException)
+                    {
+                        ReportDiagnostic(RelativeSource(root, bundlePath), "unity_bundle", ClassifyCatalogFailure(exception), internalName);
+                    }
+                    finally
+                    {
+                        if (assets is not null)
+                        {
+                            manager.UnloadAssetsFile(assets);
+                        }
+                    }
+                }
+            }
+            catch (Exception exception) when (exception is IOException
+                                              or InvalidDataException
+                                              or ArgumentException
+                                              or IndexOutOfRangeException
+                                              or NullReferenceException
+                                              or OverflowException)
+            {
+                ReportDiagnostic(RelativeSource(root, bundlePath), "unity_bundle", ClassifyCatalogFailure(exception));
+            }
+            finally
+            {
+                if (bundle is not null)
+                {
+                    manager.UnloadBundleFile(bundle);
+                }
+            }
+        }
+    }
+
+    private static void ScanStandaloneUnityAssets(
+        string root,
+        string dataDirectory,
+        ICollection<CatalogEntry> entries,
+        CancellationToken cancellationToken)
+    {
+        var manager = new AssetsManager();
+        foreach (var path in EnumerateFiles(dataDirectory, cancellationToken)
+                     .Where(path => IsSerializedUnityFileName(Path.GetFileName(path)))
+                     .Where(path => !IsUnityFsBundle(path))
+                     .Where(IsLikelySerializedAssetsFile)
+                     .OrderBy(path => path, StringComparer.OrdinalIgnoreCase))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            AssetsFileInstance? assets = null;
+            try
+            {
+                assets = manager.LoadAssetsFile(path, false);
+                ScanUnityAssetsInstance(
+                    assets,
+                    RelativeSource(root, path),
+                    Path.GetFileName(path),
+                    entries,
+                    cancellationToken);
+            }
+            catch (Exception exception) when (exception is IOException
+                                              or InvalidDataException
+                                              or ArgumentException
+                                              or IndexOutOfRangeException
+                                              or NullReferenceException)
+            {
+            }
+            finally
+            {
+                if (assets is not null)
+                {
+                    manager.UnloadAssetsFile(assets);
+                }
+            }
+        }
+    }
+
+    private static bool IsLikelySerializedAssetsFile(string path)
+    {
+        try
+        {
+            var info = new FileInfo(path);
+            if (info.Length < 20)
+            {
+                return false;
+            }
+
+            using var stream = new FileStream(
+                path,
+                FileMode.Open,
+                FileAccess.Read,
+                FileShare.ReadWrite | FileShare.Delete,
+                20,
+                FileOptions.SequentialScan);
+            Span<byte> header = stackalloc byte[16];
+            if (stream.Read(header) != header.Length)
+            {
+                return false;
+            }
+
+            var metadataSize = BinaryPrimitives.ReadUInt32BigEndian(header[..4]);
+            var declaredFileSize = BinaryPrimitives.ReadUInt32BigEndian(header.Slice(4, 4));
+            var version = BinaryPrimitives.ReadUInt32BigEndian(header.Slice(8, 4));
+            var dataOffset = BinaryPrimitives.ReadUInt32BigEndian(header.Slice(12, 4));
+            return metadataSize > 0
+                   && version is >= 5 and <= 100
+                   && (version >= 22 || declaredFileSize == info.Length)
+                   && (version >= 22 || dataOffset < info.Length);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    private static void ScanUnityAssetsInstance(
+        AssetsFileInstance assets,
+        string source,
+        string contextName,
+        ICollection<CatalogEntry> entries,
+        CancellationToken cancellationToken)
+    {
+        foreach (var info in assets.file.GetAssetsOfType(AssetClassID.MonoBehaviour))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (info.ByteSize is 0 or > MaximumUnityObjectBytes)
+            {
+                continue;
+            }
+
+            var bytes = ReadUnityObjectBytes(assets, info);
+            foreach (var (offset, text) in ExtractAlignedUtf8Strings(bytes))
+            {
+                if (IsUnityPlaceholder(text))
+                {
+                    continue;
+                }
+
+                entries.Add(new CatalogEntry(
+                    InferKind(contextName, text, "unity-serialized"),
+                    text,
+                    $"MonoBehaviour:{contextName}",
+                    source,
+                    $"PathID:{info.PathId}/offset:0x{offset:X}"));
+            }
+        }
+
+        foreach (var info in assets.file.GetAssetsOfType(AssetClassID.TextAsset))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (info.ByteSize is 0 or > MaximumTextFileBytes)
+            {
+                continue;
+            }
+
+            var bytes = ReadUnityObjectBytes(assets, info);
+            if (TryExtractUnityTextAsset(bytes, out var name, out var script))
+            {
+                ScanUnityTextAssetContent(
+                    name,
+                    script,
+                    source,
+                    info.PathId,
+                    entries,
+                    cancellationToken);
+            }
+        }
+    }
+
+    private static byte[] ReadUnityObjectBytes(AssetsFileInstance assets, AssetFileInfo info)
+    {
+        var reader = assets.file.Reader;
+        reader.Position = info.GetAbsoluteByteOffset(assets.file);
+        return reader.ReadBytes((int)info.ByteSize);
+    }
+
+    internal static bool TryExtractUnityTextAsset(
+        byte[] data,
+        out string name,
+        out byte[] script)
+    {
+        ArgumentNullException.ThrowIfNull(data);
+        name = string.Empty;
+        script = [];
+        if (data.Length < 8)
+        {
+            return false;
+        }
+
+        var nameLength = BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(0, 4));
+        if (nameLength < 0
+            || nameLength > MaximumCatalogTextChars
+            || 4 + nameLength > data.Length)
+        {
+            return false;
+        }
+
+        try
+        {
+            name = StrictUtf8.GetString(data, 4, nameLength);
+        }
+        catch (DecoderFallbackException)
+        {
+            return false;
+        }
+
+        var scriptLengthOffset = Align4(4 + nameLength);
+        if (scriptLengthOffset > data.Length - 4)
+        {
+            return false;
+        }
+
+        var scriptLength = BinaryPrimitives.ReadInt32LittleEndian(
+            data.AsSpan(scriptLengthOffset, 4));
+        if (scriptLength < 0
+            || scriptLength > MaximumTextFileBytes
+            || scriptLengthOffset + 4 > data.Length - scriptLength)
+        {
+            return false;
+        }
+
+        script = data.AsSpan(scriptLengthOffset + 4, scriptLength).ToArray();
+        name = NormalizeText(name);
+        return true;
+    }
+
+    private static int Align4(int value) => (value + 3) & ~3;
+
+    private static void ScanUnityTextAssetContent(
+        string name,
+        byte[] script,
+        string source,
+        long pathId,
+        ICollection<CatalogEntry> entries,
+        CancellationToken cancellationToken)
+    {
+        if (name.Length > 0)
+        {
+            AddCandidate(
+                entries,
+                "name",
+                name,
+                "TextAsset:name",
+                source,
+                $"PathID:{pathId}/m_Name");
+        }
+
+        var text = DecodeUtf8Text(script);
+        if (text is null || text.Length == 0)
+        {
+            return;
+        }
+
+        var extension = Path.GetExtension(name);
+        var context = $"TextAsset:{name}";
+        var nodePrefix = $"PathID:{pathId}/m_Script";
+        if (extension.Equals(".json", StringComparison.OrdinalIgnoreCase)
+            || text.TrimStart().StartsWith('{')
+            || text.TrimStart().StartsWith('['))
+        {
+            try
+            {
+                using var document = JsonDocument.Parse(text, new JsonDocumentOptions
+                {
+                    AllowTrailingCommas = true,
+                    CommentHandling = JsonCommentHandling.Skip,
+                    MaxDepth = 256,
+                });
+                AddJsonStringLeaves(
+                    document.RootElement,
+                    "$",
+                    "text",
+                    context,
+                    source,
+                    entries,
+                    parseNestedJsonStrings: false,
+                    depth: 0);
+                return;
+            }
+            catch (JsonException)
+            {
+            }
+        }
+
+        using var reader = new StringReader(text);
+        var lineNumber = 0;
+        while (reader.ReadLine() is { } line)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            lineNumber++;
+            if (extension.Equals(".csv", StringComparison.OrdinalIgnoreCase))
+            {
+                var column = 0;
+                foreach (var value in ParseCsvLine(line))
+                {
+                    AddCandidate(
+                        entries,
+                        InferKind(name, value, "text"),
+                        value,
+                        context,
+                        source,
+                        $"{nodePrefix}/row:{lineNumber}/column:{column++}");
+                }
+            }
+            else
+            {
+                var value = line;
+                if (extension is ".yaml" or ".yml")
+                {
+                    value = StripLineComment(value, '#').Trim();
+                    var colon = FindDelimiterOutsideQuotes(value, ':');
+                    if (colon >= 0)
+                    {
+                        value = value[(colon + 1)..].Trim();
+                    }
+
+                    value = TrimMatchingQuotes(value);
+                }
+
+                AddCandidate(
+                    entries,
+                    InferKind(name, value, "text"),
+                    value,
+                    context,
+                    source,
+                    $"{nodePrefix}/line:{lineNumber}");
+            }
+        }
+    }
+
+    internal static IReadOnlyList<(int Offset, string Text)> ExtractAlignedUtf8Strings(byte[] data)
+    {
+        ArgumentNullException.ThrowIfNull(data);
+        var result = new List<(int Offset, string Text)>();
+        for (var offset = 0; offset <= data.Length - 8; offset += 4)
+        {
+            var length = BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(offset, 4));
+            if (length is < 1 or > MaximumCatalogTextChars || offset + 4 > data.Length - length)
+            {
+                continue;
+            }
+
+            string text;
+            try
+            {
+                text = NormalizeText(StrictUtf8.GetString(data, offset + 4, length));
+            }
+            catch (DecoderFallbackException)
+            {
+                continue;
+            }
+
+            if (IsPlayerVisibleCandidate(text))
+            {
+                result.Add((offset, text));
+            }
+        }
+
+        return result;
+    }
+
+    private static bool IsUnityFsBundle(string path)
+    {
+        try
+        {
+            using var stream = new FileStream(
+                path,
+                FileMode.Open,
+                FileAccess.Read,
+                FileShare.ReadWrite | FileShare.Delete,
+                8,
+                FileOptions.SequentialScan);
+            Span<byte> signature = stackalloc byte[7];
+            return stream.Read(signature) == signature.Length
+                   && signature.SequenceEqual("UnityFS"u8);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    internal static bool IsSerializedUnityFileName(string name)
+    {
+        var fileName = Path.GetFileName(name.Replace('\\', '/'));
+        // CAB-prefixed streams also contain raw texture/audio payloads. These
+        // companions are not serialized assets; the library returns null for them.
+        if (fileName.EndsWith(".resS", StringComparison.OrdinalIgnoreCase)
+            || fileName.EndsWith(".resource", StringComparison.OrdinalIgnoreCase)) return false;
+        return fileName.EndsWith(".assets", StringComparison.OrdinalIgnoreCase)
+               || fileName.StartsWith("CAB-", StringComparison.OrdinalIgnoreCase)
+               || fileName.Equals("globalgamemanagers", StringComparison.OrdinalIgnoreCase)
+               || UnityBundleLevelRegex.IsMatch(fileName);
+    }
+
+    private static string RpgMakerWebRoot(string root, string dataDirectory) =>
+        string.Equals(
+            Path.GetFileName(dataDirectory.TrimEnd(Path.DirectorySeparatorChar)),
+            "data",
+            StringComparison.OrdinalIgnoreCase)
+            ? Path.GetDirectoryName(dataDirectory) ?? root
+            : dataDirectory;
+
+    private static bool IsRpgMakerMapBackup(string dataRoot, string path)
+    {
+        // The built-in map loader uses data/Map<number>.json. A numeric map
+        // name with an extra suffix is an editor copy, not that runtime map.
+        // Do not reject MapInfos, MapNames, or plugin-owned JSON/subdirectories.
+        if (!string.Equals(Path.GetDirectoryName(path), dataRoot, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        var name = Path.GetFileNameWithoutExtension(path);
+        return name.Length > 3
+            && name.StartsWith("Map", StringComparison.OrdinalIgnoreCase)
+            && char.IsAsciiDigit(name[3])
+            && !RpgMapFileRegex.IsMatch(name);
+    }
+
+    private static bool IsRpgMakerTilesetDescription(string webRoot, string path)
+    {
+        if (!Path.GetExtension(path).Equals(".txt", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        var relative = Path.GetRelativePath(webRoot, path);
+        var segments = relative.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        // RPG Maker ships editor tile-name tables beside the images. Keep
+        // external story/Credits TXT files and similarly named folders elsewhere.
+        return segments.Length >= 3
+            && segments[0].Equals("img", StringComparison.OrdinalIgnoreCase)
+            && segments[1].Equals("tilesets", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static void ScanRpgMaker(
+        string root,
+        string dataDirectory,
+        ICollection<CatalogEntry> entries,
+        CancellationToken cancellationToken)
+    {
+        var webRoot = RpgMakerWebRoot(root, dataDirectory);
+        var dataRoot = Directory.Exists(Path.Combine(webRoot, "data"))
+            ? Path.Combine(webRoot, "data")
+            : dataDirectory;
+
+        if (Directory.Exists(dataRoot))
+        {
+            foreach (var path in EnumerateFiles(dataRoot, cancellationToken)
+                         .Where(path => string.Equals(
+                             Path.GetExtension(path),
+                             ".json",
+                             StringComparison.OrdinalIgnoreCase)))
+            {
+                if (IsRpgMakerMapBackup(dataRoot, path))
+                {
+                    continue;
+                }
+
+                ScanRpgMakerJson(root, path, entries, cancellationToken);
+            }
+        }
+
+        var pluginsFile = Path.Combine(webRoot, "js", "plugins.js");
+        if (File.Exists(pluginsFile))
+        {
+            ScanRpgMakerPluginParameters(root, pluginsFile, entries, cancellationToken);
+        }
+
+        var pluginDirectory = Path.Combine(webRoot, "js", "plugins");
+        if (!Directory.Exists(pluginDirectory))
+        {
+            return;
+        }
+
+        foreach (var path in EnumerateFiles(pluginDirectory, cancellationToken)
+                     .Where(path => string.Equals(
+                         Path.GetExtension(path),
+                         ".js",
+                         StringComparison.OrdinalIgnoreCase)))
+        {
+            ScanObviousJavaScriptTextCalls(root, path, entries, cancellationToken);
+        }
+    }
+
+    private static void ScanRpgMakerJson(
+        string root,
+        string path,
+        ICollection<CatalogEntry> entries,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var info = new FileInfo(path);
+            if (info.Length > MaximumTextFileBytes)
+            {
+                return;
+            }
+
+            using var stream = new FileStream(
+                path,
+                FileMode.Open,
+                FileAccess.Read,
+                FileShare.ReadWrite | FileShare.Delete,
+                64 * 1024,
+                FileOptions.SequentialScan);
+            using var document = JsonDocument.Parse(stream, new JsonDocumentOptions
+            {
+                AllowTrailingCommas = true,
+                CommentHandling = JsonCommentHandling.Skip,
+                MaxDepth = 256,
+            });
+            var source = RelativeSource(root, path);
+            WalkRpgMakerJson(
+                document.RootElement,
+                "$",
+                Path.GetFileNameWithoutExtension(path),
+                source,
+                entries,
+                cancellationToken);
+        }
+        catch (Exception exception) when (exception is IOException
+                                          or UnauthorizedAccessException
+                                          or JsonException)
+        {
+        }
+    }
+
+    private static void WalkRpgMakerJson(
+        JsonElement element,
+        string jsonPath,
+        string databaseName,
+        string source,
+        ICollection<CatalogEntry> entries,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        switch (element.ValueKind)
+        {
+            case JsonValueKind.Object:
+                if (element.TryGetProperty("code", out var codeElement)
+                    && codeElement.TryGetInt32(out var code)
+                    && element.TryGetProperty("parameters", out var parameters)
+                    && parameters.ValueKind == JsonValueKind.Array)
+                {
+                    ScanRpgMakerEventCommand(
+                        code,
+                        parameters,
+                        jsonPath,
+                        source,
+                        entries);
+                }
+
+                foreach (var property in element.EnumerateObject())
+                {
+                    if (string.Equals(property.Name, "parameters", StringComparison.Ordinal)
+                        && element.TryGetProperty("code", out _))
+                    {
+                        continue;
+                    }
+
+                    var propertyPath = JsonPropertyPath(jsonPath, property.Name);
+                    if (string.Equals(databaseName, "Quests", StringComparison.OrdinalIgnoreCase)
+                        && string.Equals(property.Name, "steps", StringComparison.OrdinalIgnoreCase))
+                    {
+                        ScanRpgMakerQuestSteps(property.Value, propertyPath, source, entries);
+                        continue;
+                    }
+
+                    if (IsRpgMakerVisibleProperty(databaseName, property.Name))
+                    {
+                        AddJsonStringLeaves(
+                            property.Value,
+                            propertyPath,
+                            string.Equals(databaseName, "Quests", StringComparison.OrdinalIgnoreCase)
+                                && string.Equals(property.Name, "desc", StringComparison.OrdinalIgnoreCase)
+                                    ? "description"
+                                    : InferKind(property.Name, string.Empty, "ui"),
+                            $"{databaseName}:{property.Name}",
+                            source,
+                            entries,
+                            parseNestedJsonStrings: false,
+                            depth: 0);
+                    }
+                    else
+                    {
+                        WalkRpgMakerJson(
+                            property.Value,
+                            propertyPath,
+                            databaseName,
+                            source,
+                            entries,
+                            cancellationToken);
+                    }
+                }
+
+                break;
+            case JsonValueKind.Array:
+                var index = 0;
+                foreach (var item in element.EnumerateArray())
+                {
+                    WalkRpgMakerJson(
+                        item,
+                        $"{jsonPath}[{index++}]",
+                        databaseName,
+                        source,
+                        entries,
+                        cancellationToken);
+                }
+
+                break;
+        }
+    }
+
+    private static bool IsRpgMakerVisibleProperty(string databaseName, string propertyName)
+    {
+        if (RpgVisibleArrayProperties.Contains(propertyName))
+        {
+            return string.Equals(databaseName, "System", StringComparison.OrdinalIgnoreCase);
+        }
+
+        if (string.Equals(propertyName, "name", StringComparison.OrdinalIgnoreCase))
+        {
+            return RpgNameDatabaseFiles.Contains(databaseName);
+        }
+
+        return propertyName.Equals("description", StringComparison.OrdinalIgnoreCase)
+               || string.Equals(databaseName, "Quests", StringComparison.OrdinalIgnoreCase)
+                   && propertyName.Equals("desc", StringComparison.OrdinalIgnoreCase)
+               || propertyName.Equals("displayName", StringComparison.OrdinalIgnoreCase)
+               || propertyName.Equals("gameTitle", StringComparison.OrdinalIgnoreCase)
+               || propertyName.Equals("currencyUnit", StringComparison.OrdinalIgnoreCase)
+               || propertyName.Equals("help", StringComparison.OrdinalIgnoreCase)
+               || propertyName.Equals("message", StringComparison.OrdinalIgnoreCase)
+               || propertyName.Equals("message1", StringComparison.OrdinalIgnoreCase)
+               || propertyName.Equals("message2", StringComparison.OrdinalIgnoreCase)
+               || propertyName.Equals("message3", StringComparison.OrdinalIgnoreCase)
+               || propertyName.Equals("message4", StringComparison.OrdinalIgnoreCase)
+               || propertyName.Equals("nickname", StringComparison.OrdinalIgnoreCase)
+               || propertyName.Equals("profile", StringComparison.OrdinalIgnoreCase)
+               || propertyName.Equals("text", StringComparison.OrdinalIgnoreCase)
+               || propertyName.Equals("title", StringComparison.OrdinalIgnoreCase)
+               || propertyName.Equals("tooltip", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static void ScanRpgMakerQuestSteps(
+        JsonElement steps,
+        string jsonPath,
+        string source,
+        ICollection<CatalogEntry> entries)
+    {
+        if (steps.ValueKind != JsonValueKind.Array) return;
+        var index = 0;
+        foreach (var step in steps.EnumerateArray())
+        {
+            if (step.ValueKind == JsonValueKind.Array
+                && TryGetJsonArrayElement(step, 0, out var textElement)
+                && textElement.ValueKind == JsonValueKind.String)
+            {
+                var text = textElement.GetString() ?? string.Empty;
+                // The quest editor uses these literal placeholders for unused rows.
+                if (!(text.StartsWith('<') && text.EndsWith('>')))
+                {
+                    AddCandidate(
+                        entries,
+                        "description",
+                        text,
+                        "Quests:steps",
+                        source,
+                        $"{jsonPath}[{index}][0]");
+                }
+            }
+
+            index++;
+        }
+    }
+
+    private static void ScanRpgMakerEventCommand(
+        int code,
+        JsonElement parameters,
+        string jsonPath,
+        string source,
+        ICollection<CatalogEntry> entries)
+    {
+        switch (code)
+        {
+            case 101:
+                // MZ stores the optional speaker name at index four. Face name,
+                // face index, background and position are non-text controls.
+                AddJsonArrayString(parameters, 4, "name", "event:show-text", source, jsonPath, entries);
+                break;
+            case 401:
+                AddJsonArrayString(parameters, 0, "dialogue", "event:show-text", source, jsonPath, entries);
+                break;
+            case 102:
+                if (TryGetJsonArrayElement(parameters, 0, out var choices)
+                    && choices.ValueKind == JsonValueKind.Array)
+                {
+                    var choiceIndex = 0;
+                    foreach (var choice in choices.EnumerateArray())
+                    {
+                        if (choice.ValueKind == JsonValueKind.String)
+                        {
+                            AddCandidate(
+                                entries,
+                                "menu",
+                                choice.GetString(),
+                                "event:show-choices",
+                                source,
+                                $"{jsonPath}.parameters[0][{choiceIndex}]",
+                                rpgMakerEvent: true);
+                        }
+
+                        choiceIndex++;
+                    }
+                }
+
+                break;
+            case 402:
+                AddJsonArrayString(parameters, 1, "menu", "event:choice-branch", source, jsonPath, entries);
+                break;
+            case 105:
+                // Scrolling-text header; the visible continuation is code 405.
+                break;
+            case 405:
+                AddJsonArrayString(parameters, 0, "dialogue", "event:scrolling-text", source, jsonPath, entries);
+                break;
+            case 320:
+                AddJsonArrayString(parameters, 1, "name", "event:change-name", source, jsonPath, entries);
+                break;
+            case 324:
+                AddJsonArrayString(parameters, 1, "name", "event:change-nickname", source, jsonPath, entries);
+                break;
+            case 325:
+                AddJsonArrayString(parameters, 1, "description", "event:change-profile", source, jsonPath, entries);
+                break;
+            case 355:
+            case 356:
+            case 655:
+                foreach (var parameter in parameters.EnumerateArray())
+                {
+                    if (parameter.ValueKind == JsonValueKind.String)
+                    {
+                        AddObviousJavaScriptText(
+                            parameter.GetString() ?? string.Empty,
+                            "event:script-call",
+                            source,
+                            jsonPath,
+                            entries);
+                    }
+                }
+
+                break;
+            case 357:
+                // MZ plugin command: plugin id, command id, editor label, args.
+                if (TryGetJsonArrayElement(parameters, 3, out var arguments))
+                {
+                    AddJsonStringLeaves(
+                        arguments,
+                        $"{jsonPath}.parameters[3]",
+                        "plugin",
+                        "event:plugin-command",
+                        source,
+                        entries,
+                        parseNestedJsonStrings: true,
+                        depth: 0);
+                }
+
+                break;
+        }
+    }
+
+    private static void AddJsonArrayString(
+        JsonElement array,
+        int index,
+        string kind,
+        string context,
+        string source,
+        string jsonPath,
+        ICollection<CatalogEntry> entries)
+    {
+        if (TryGetJsonArrayElement(array, index, out var value)
+            && value.ValueKind == JsonValueKind.String)
+        {
+            AddCandidate(
+                entries,
+                kind,
+                value.GetString(),
+                context,
+                source,
+                $"{jsonPath}.parameters[{index}]",
+                rpgMakerEvent: true);
+        }
+    }
+
+    private static bool TryGetJsonArrayElement(JsonElement array, int targetIndex, out JsonElement value)
+    {
+        var index = 0;
+        foreach (var item in array.EnumerateArray())
+        {
+            if (index++ == targetIndex)
+            {
+                value = item;
+                return true;
+            }
+        }
+
+        value = default;
+        return false;
+    }
+
+    private static void ScanRpgMakerPluginParameters(
+        string root,
+        string path,
+        ICollection<CatalogEntry> entries,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            if (new FileInfo(path).Length > MaximumTextFileBytes)
+            {
+                return;
+            }
+
+            var javaScript = File.ReadAllText(path);
+            var start = javaScript.IndexOf('[');
+            var end = javaScript.LastIndexOf(']');
+            if (start < 0 || end <= start)
+            {
+                return;
+            }
+
+            using var document = JsonDocument.Parse(
+                javaScript.AsMemory(start, end - start + 1),
+                new JsonDocumentOptions
+                {
+                    AllowTrailingCommas = true,
+                    CommentHandling = JsonCommentHandling.Skip,
+                    MaxDepth = 256,
+                });
+            if (document.RootElement.ValueKind != JsonValueKind.Array)
+            {
+                return;
+            }
+
+            var source = RelativeSource(root, path);
+            var pluginIndex = 0;
+            foreach (var plugin in document.RootElement.EnumerateArray())
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (plugin.ValueKind != JsonValueKind.Object)
+                {
+                    pluginIndex++;
+                    continue;
+                }
+
+                if (plugin.TryGetProperty("status", out var status)
+                    && status.ValueKind == JsonValueKind.False)
+                {
+                    pluginIndex++;
+                    continue;
+                }
+
+                var pluginName = plugin.TryGetProperty("name", out var name)
+                                 && name.ValueKind == JsonValueKind.String
+                    ? SanitizeProvenance(name.GetString() ?? string.Empty)
+                    : $"plugin-{pluginIndex}";
+                if (plugin.TryGetProperty("parameters", out var parameters))
+                {
+                    AddJsonStringLeaves(
+                        parameters,
+                        $"$[{pluginIndex}].parameters",
+                        "plugin",
+                        $"plugin:{pluginName}",
+                        source,
+                        entries,
+                        parseNestedJsonStrings: true,
+                        depth: 0);
+                }
+
+                pluginIndex++;
+            }
+        }
+        catch (Exception exception) when (exception is IOException
+                                          or UnauthorizedAccessException
+                                          or JsonException)
+        {
+        }
+    }
+
+    private static void AddJsonStringLeaves(
+        JsonElement element,
+        string jsonPath,
+        string kind,
+        string context,
+        string source,
+        ICollection<CatalogEntry> entries,
+        bool parseNestedJsonStrings,
+        int depth)
+    {
+        if (depth > 32)
+        {
+            return;
+        }
+
+        switch (element.ValueKind)
+        {
+            case JsonValueKind.String:
+                var text = element.GetString() ?? string.Empty;
+                if (parseNestedJsonStrings && depth < 6 && TryParseNestedJson(text, out var nested))
+                {
+                    using (nested)
+                    {
+                        AddJsonStringLeaves(
+                            nested.RootElement,
+                            $"{jsonPath}:json",
+                            kind,
+                            context,
+                            source,
+                            entries,
+                            parseNestedJsonStrings: true,
+                            depth + 1);
+                    }
+                }
+                else
+                {
+                    AddCandidate(
+                        entries,
+                        InferKind(jsonPath, text, kind),
+                        text,
+                        context,
+                        source,
+                        jsonPath);
+                }
+
+                break;
+            case JsonValueKind.Array:
+                var index = 0;
+                foreach (var item in element.EnumerateArray())
+                {
+                    AddJsonStringLeaves(
+                        item,
+                        $"{jsonPath}[{index++}]",
+                        kind,
+                        context,
+                        source,
+                        entries,
+                        parseNestedJsonStrings,
+                        depth + 1);
+                }
+
+                break;
+            case JsonValueKind.Object:
+                foreach (var property in element.EnumerateObject())
+                {
+                    AddJsonStringLeaves(
+                        property.Value,
+                        JsonPropertyPath(jsonPath, property.Name),
+                        InferKind(property.Name, string.Empty, kind),
+                        context,
+                        source,
+                        entries,
+                        parseNestedJsonStrings,
+                        depth + 1);
+                }
+
+                break;
+        }
+    }
+
+    private static bool TryParseNestedJson(string text, out JsonDocument document)
+    {
+        document = null!;
+        var trimmed = text.Trim();
+        if (trimmed.Length < 2
+            || (trimmed[0] != '{' || trimmed[^1] != '}')
+            && (trimmed[0] != '[' || trimmed[^1] != ']'))
+        {
+            return false;
+        }
+
+        try
+        {
+            document = JsonDocument.Parse(trimmed, new JsonDocumentOptions
+            {
+                AllowTrailingCommas = true,
+                CommentHandling = JsonCommentHandling.Skip,
+                MaxDepth = 64,
+            });
+            return true;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
+    private static void ScanObviousJavaScriptTextCalls(
+        string root,
+        string path,
+        ICollection<CatalogEntry> entries,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            if (new FileInfo(path).Length > MaximumTextFileBytes)
+            {
+                return;
+            }
+
+            var source = RelativeSource(root, path);
+            var lineNumber = 0;
+            foreach (var line in File.ReadLines(path))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                lineNumber++;
+                AddObviousJavaScriptText(
+                    line,
+                    $"plugin:{Path.GetFileNameWithoutExtension(path)}",
+                    source,
+                    $"line:{lineNumber}",
+                    entries);
+            }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+        }
+    }
+
+    private static void AddObviousJavaScriptText(
+        string javaScript,
+        string context,
+        string source,
+        string node,
+        ICollection<CatalogEntry> entries)
+    {
+        foreach (Match match in ObviousJavaScriptTextCallRegex.Matches(javaScript))
+        {
+            var group = match.Groups["double"].Success
+                ? match.Groups["double"]
+                : match.Groups["single"].Success
+                    ? match.Groups["single"]
+                    : match.Groups["tick"];
+            var text = UnescapeQuotedText(group.Value);
+            if (text.Contains("${", StringComparison.Ordinal))
+            {
+                // Template literals with interpolation are dynamic; their
+                // final value is learned through runtime-misses.tsv.
+                continue;
+            }
+
+            AddCandidate(entries, InferKind(context, text, "plugin"), text, context, source, node);
+        }
+    }
+
+    internal static bool IsRenPyTranslationOutput(string relativePath)
+    {
+        var path = relativePath.Replace('\\', '/').TrimStart('/');
+        return path.StartsWith("tl/", StringComparison.OrdinalIgnoreCase)
+            || path.StartsWith("game/tl/", StringComparison.OrdinalIgnoreCase)
+            || Path.GetFileName(path).StartsWith("zz_live_translator_", StringComparison.OrdinalIgnoreCase);
+    }
+
+    // Read data only: the primitive RPA index reader never resolves pickle globals.
+    // A null payload is a compiled-only marker, never a source reconstructed from pickle strings.
+    internal static IReadOnlyDictionary<string, byte[]?> ReadRenPySourceArchiveFiles(
+        string archivePath, Func<string, bool> include, CancellationToken cancellationToken)
+    {
+        using var stream = new FileStream(archivePath, FileMode.Open, FileAccess.Read,
+            FileShare.ReadWrite | FileShare.Delete, 128 * 1024, FileOptions.RandomAccess);
+        var parts = ReadAsciiHeaderLine(stream, 256).Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length < 2 || parts[0] is not ("RPA-2.0" or "RPA-3.0")
+            || !long.TryParse(parts[1], NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out var offset)
+            || offset < stream.Position || offset >= stream.Length)
+            throw new InvalidDataException("无法安全读取来源语言层：RPA 归档头无效。");
+        uint key = 0;
+        if (parts[0] == "RPA-3.0" && (parts.Length < 3
+            || !uint.TryParse(parts[2], NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out key)))
+            throw new InvalidDataException("无法安全读取来源语言层：RPA 归档密钥无效。");
+        stream.Position = offset;
+        var index = new SafePickleIndexReader(ReadZlib(stream, MaximumTextFileBytes)).ReadIndex(strict: true);
+        var result = new Dictionary<string, byte[]?>(StringComparer.OrdinalIgnoreCase);
+        long total = 0;
+        foreach (var item in index.OrderBy(item => item.Key, StringComparer.Ordinal))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!include(item.Key)) continue;
+            byte[]? bytes = null;
+            if (item.Key.EndsWith(".rpy", StringComparison.OrdinalIgnoreCase))
+            {
+                bytes = ReadRpaEntry(stream, item.Value, key)
+                    ?? throw new InvalidDataException("无法安全读取来源语言层：RPA 脚本范围无效。");
+                total += bytes.LongLength;
+                if (total > 128L * 1024 * 1024)
+                    throw new InvalidDataException("来源语言层超出安全大小限制。");
+            }
+            if (!result.TryAdd(item.Key, bytes))
+                throw new InvalidDataException("来源语言层存在大小写冲突的归档路径。");
+        }
+        return result;
+    }
+
+    private void ScanRenPy(
+        string root,
+        string dataDirectory,
+        ICollection<CatalogEntry> entries,
+        CancellationToken cancellationToken)
+    {
+        if (!Directory.Exists(dataDirectory))
+        {
+            return;
+        }
+
+        var layer = _sourceLayer ?? (string.IsNullOrWhiteSpace(_sourceLanguage) ? null
+            : RenPySourceLanguageLayer.Load(dataDirectory, _sourceLanguage, cancellationToken));
+        var baseEntries = layer is null ? entries : new List<CatalogEntry>();
+        foreach (var path in EnumerateFiles(dataDirectory, cancellationToken))
+        {
+            // Translation output is never input for another translation pass.
+            if (IsRenPyTranslationOutput(Path.GetRelativePath(dataDirectory, path))) continue;
+            var extension = Path.GetExtension(path);
+            if (extension.Equals(".rpy", StringComparison.OrdinalIgnoreCase))
+            {
+                ScanRenPyFile(root, path, baseEntries, cancellationToken);
+            }
+            else if (extension.Equals(".rpyc", StringComparison.OrdinalIgnoreCase))
+            {
+                ScanRenPyCompiledFile(root, path, baseEntries, cancellationToken);
+            }
+            else if (extension.Equals(".rpa", StringComparison.OrdinalIgnoreCase))
+            {
+                ScanRenPyArchive(root, path, baseEntries, cancellationToken);
+            }
+        }
+        if (layer is not null)
+        {
+            foreach (var entry in baseEntries)
+                if (layer.ShouldKeepBaseEntry(entry)) entries.Add(entry);
+            foreach (var entry in layer.CatalogEntries) entries.Add(entry);
+        }
+    }
+
+    private static void ScanRenPyFile(
+        string root,
+        string path,
+        ICollection<CatalogEntry> entries,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            if (new FileInfo(path).Length > MaximumTextFileBytes)
+            {
+                return;
+            }
+
+            ScanRenPyLines(
+                File.ReadLines(path),
+                RelativeSource(root, path),
+                Path.GetFileNameWithoutExtension(path),
+                entries,
+                cancellationToken);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+        }
+    }
+
+    internal static void ScanRenPyLines(
+        IEnumerable<string> lines,
+        string source,
+        string initialContext,
+        ICollection<CatalogEntry> entries,
+        CancellationToken cancellationToken,
+        int lineOffset = 0)
+    {
+        var context = initialContext;
+        var menuIndent = -1;
+        var lineNumber = lineOffset;
+        foreach (var rawLine in lines)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            lineNumber++;
+            var line = StripLineComment(rawLine, '#');
+            var trimmed = line.Trim();
+            if (trimmed.Length == 0)
+            {
+                continue;
+            }
+
+            var indent = CountIndent(line);
+            if (menuIndent >= 0 && indent <= menuIndent
+                && !trimmed.StartsWith("menu", StringComparison.Ordinal))
+            {
+                menuIndent = -1;
+            }
+
+            if (TryReadRenPyBlockName(trimmed, "label", out var label))
+            {
+                context = $"label:{label}";
+            }
+            else if (TryReadRenPyBlockName(trimmed, "screen", out var screen))
+            {
+                context = $"screen:{screen}";
+            }
+
+            if (trimmed.StartsWith("menu", StringComparison.Ordinal)
+                && trimmed.EndsWith(':'))
+            {
+                menuIndent = indent;
+            }
+
+            var quoted = ExtractQuotedTexts(line);
+            if (quoted.Count == 0)
+            {
+                continue;
+            }
+
+            var node = $"line:{lineNumber}";
+            if (trimmed.StartsWith("textbutton ", StringComparison.Ordinal))
+            {
+                AddCandidate(entries, "menu", quoted[0].Text, context, source, node);
+                continue;
+            }
+
+            if (StartsWithRenPyScreenTextStatement(trimmed)
+                || IsRenPyShownText(line, quoted[0]))
+            {
+                AddCandidate(entries, "ui", quoted[0].Text, context, source, node);
+                continue;
+            }
+
+            if (ContainsRenPyTranslationCall(line))
+            {
+                foreach (var value in quoted)
+                {
+                    AddCandidate(entries, "ui", value.Text, context, source, node);
+                }
+
+                continue;
+            }
+
+            if (menuIndent >= 0 && StartsWithQuote(trimmed)
+                && HasColonAfterFirstQuotedText(line, quoted[0]))
+            {
+                AddCandidate(entries, "menu", quoted[0].Text, context, source, node);
+                continue;
+            }
+
+            if (trimmed.StartsWith("new ", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            if (trimmed.StartsWith("old ", StringComparison.Ordinal)
+                || IsRenPyDialogueStatement(line, quoted[0]))
+            {
+                AddCandidate(entries, "dialogue", quoted[0].Text, context, source, node);
+            }
+        }
+    }
+
+    private void ScanRenPyArchive(
+        string root,
+        string archivePath,
+        ICollection<CatalogEntry> entries,
+        CancellationToken cancellationToken)
+    {
+        var archiveSource = RelativeSource(root, archivePath);
+        try
+        {
+            using var stream = new FileStream(
+                archivePath,
+                FileMode.Open,
+                FileAccess.Read,
+                FileShare.ReadWrite | FileShare.Delete,
+                128 * 1024,
+                FileOptions.RandomAccess);
+            var header = ReadAsciiHeaderLine(stream, 256);
+            var parts = header.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length < 2
+                || parts[0] is not ("RPA-2.0" or "RPA-3.0")
+                || !long.TryParse(
+                    parts[1],
+                    NumberStyles.AllowHexSpecifier,
+                    CultureInfo.InvariantCulture,
+                    out var indexOffset)
+                || indexOffset < stream.Position
+                || indexOffset >= stream.Length)
+            {
+                ReportDiagnostic(archiveSource, "rpa", "invalid_archive_header");
+                return;
+            }
+
+            uint key = 0;
+            if (parts[0] == "RPA-3.0"
+                && (parts.Length < 3
+                    || !uint.TryParse(
+                        parts[2],
+                        NumberStyles.AllowHexSpecifier,
+                        CultureInfo.InvariantCulture,
+                        out key)))
+            {
+                ReportDiagnostic(archiveSource, "rpa", "invalid_archive_header");
+                return;
+            }
+
+            stream.Position = indexOffset;
+            var indexBytes = ReadZlib(stream, MaximumTextFileBytes);
+            var index = new SafePickleIndexReader(indexBytes).ReadIndex();
+            foreach (var pair in index.OrderBy(pair => pair.Key, StringComparer.Ordinal))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (IsRenPyTranslationOutput(pair.Key)) continue;
+                var extension = Path.GetExtension(pair.Key);
+                if (!extension.Equals(".rpy", StringComparison.OrdinalIgnoreCase)
+                    && !extension.Equals(".rpyc", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                var source = $"{archiveSource}!{pair.Key.Replace('\\', '/')}";
+                try
+                {
+                    var content = ReadRpaEntry(stream, pair.Value, key);
+                    if (content is null)
+                    {
+                        ReportDiagnostic(source, "rpa-entry", "invalid_archive_entry");
+                        continue;
+                    }
+
+                    if (extension.Equals(".rpy", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var text = DecodeUtf8Text(content);
+                        if (text is null)
+                        {
+                            ReportDiagnostic(source, "rpa-entry", "invalid_utf8");
+                            continue;
+                        }
+
+                        using var reader = new StringReader(text);
+                        ScanRenPyLines(
+                            ReadStringReaderLines(reader),
+                            source,
+                            $"archive:{Path.GetFileNameWithoutExtension(pair.Key)}",
+                            entries,
+                            cancellationToken);
+                    }
+                    else
+                    {
+                        ScanRenPyCompiledBytes(content, source, entries, cancellationToken);
+                    }
+                }
+                catch (Exception exception) when (IsRecoverableCatalogException(exception))
+                {
+                    ReportDiagnostic(
+                        source,
+                        "rpa-entry",
+                        ClassifyCatalogFailure(exception));
+                }
+            }
+        }
+        catch (Exception exception) when (IsRecoverableCatalogException(exception))
+        {
+            ReportDiagnostic(
+                archiveSource,
+                "rpa",
+                ClassifyCatalogFailure(exception));
+        }
+    }
+
+    private void ScanRenPyCompiledFile(
+        string root,
+        string path,
+        ICollection<CatalogEntry> entries,
+        CancellationToken cancellationToken)
+    {
+        var source = RelativeSource(root, path);
+        try
+        {
+            if (new FileInfo(path).Length > MaximumTextFileBytes)
+            {
+                ReportDiagnostic(source, "rpyc", "file_too_large");
+                return;
+            }
+
+            ScanRenPyCompiledBytes(
+                File.ReadAllBytes(path),
+                source,
+                entries,
+                cancellationToken);
+        }
+        catch (Exception exception) when (IsRecoverableCatalogException(exception))
+        {
+            ReportDiagnostic(
+                source,
+                "rpyc",
+                ClassifyCatalogFailure(exception));
+        }
+    }
+
+    private void ScanRenPyCompiledBytes(
+        byte[] bytes,
+        string source,
+        ICollection<CatalogEntry> entries,
+        CancellationToken cancellationToken)
+    {
+        foreach (var (slot, payload) in ReadRpc2Payloads(bytes, source))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var payloadNode = slot is null ? "payload" : $"rpc2:{slot.Value}";
+            try
+            {
+                byte[] pickle;
+                try
+                {
+                    using var compressed = new MemoryStream(payload, writable: false);
+                    pickle = ReadZlib(compressed, MaximumTextFileBytes);
+                }
+                catch (InvalidDataException)
+                {
+                    pickle = payload;
+                }
+
+                foreach (var (offset, text) in ExtractSafePickleStrings(
+                             pickle,
+                             source,
+                             payloadNode))
+                {
+                    if (TryReadWholeRenPyStringLiteral(text, out var literal))
+                    {
+                        AddCandidate(
+                            entries,
+                            "ui",
+                            literal,
+                            $"compiled:{Path.GetFileName(source)}",
+                            source,
+                            $"pickle@0x{offset:X}");
+                        continue;
+                    }
+
+                    if (ScanRenPyCompiledCodeContainer(
+                            text,
+                            offset,
+                            source,
+                            entries))
+                    {
+                        continue;
+                    }
+
+                    var candidate = text.AsSpan().TrimStart();
+                    if (!candidate.IsEmpty && (candidate[0] is '\'' or '"'
+                        || candidate.Length > 1 && (candidate[0] is 'u' or 'U') && (candidate[1] is '\'' or '"')))
+                    {
+                        // A quote-prefixed value that was not a whole literal is
+                        // an SL2/Python expression ("..." % value, concatenation,
+                        // .format, and so on), not the final visible sentence.
+                        continue;
+                    }
+
+                    // Compiled Ren'Py pickles contain thousands of AST field and
+                    // Screen Language class names (Text, Screen, style, xalign,
+                    // and so on). A quoted SL2 expression is handled above;
+                    // unresolved one-word content is learned from the visible
+                    // Text runtime instead of spending catalog work on metadata.
+                    if (BareIdentifierRegex.IsMatch(text))
+                    {
+                        continue;
+                    }
+
+                    AddCandidate(
+                        entries,
+                        InferKind("renpy-compiled", text, "script"),
+                        text,
+                        $"compiled:{Path.GetFileName(source)}",
+                        source,
+                        $"pickle@0x{offset:X}");
+                }
+            }
+            catch (Exception exception) when (IsRecoverableCatalogException(exception))
+            {
+                ReportDiagnostic(
+                    source,
+                    "rpyc-payload",
+                    ClassifyCatalogFailure(exception),
+                    payloadNode);
+            }
+        }
+    }
+
+    private static bool ScanRenPyCompiledCodeContainer(
+        string text,
+        int offset,
+        string source,
+        ICollection<CatalogEntry> entries)
+    {
+        var quoted = ExtractQuotedTexts(text);
+        if (!LooksLikeRenPyCodeContainer(text, quoted))
+        {
+            return false;
+        }
+
+        var sourceName = Path.GetFileName(source);
+        var isVisibleCollection =
+            RenPyVisibleCollectionAssignmentRegex.IsMatch(text);
+        var allowsUnscopedVisibleLiterals =
+            text.IndexOfAny(['\r', '\n']) < 0 || isVisibleCollection;
+        for (var index = 0; index < quoted.Count; index++)
+        {
+            var value = quoted[index];
+            if (IsTripleQuoted(text, value)
+                || HasUnsupportedPythonStringPrefix(text, value.Start))
+            {
+                continue;
+            }
+
+            var following = text.AsSpan(value.End).TrimStart();
+            if (!following.IsEmpty && following[0] == ':')
+            {
+                // Dictionary keys and mapping names are control data. Their
+                // corresponding values are considered separately below.
+                continue;
+            }
+
+            var field = ReadRenPyLiteralField(text, value.Start);
+            if (field.Length > 0 && RenPyControlLiteralFields.Contains(field))
+            {
+                continue;
+            }
+
+            if (field.Length == 0
+                && (!allowsUnscopedVisibleLiterals
+                    || IsRenPyMappingKeyLiteral(text, value)))
+            {
+                continue;
+            }
+
+            var normalized = NormalizeText(value.Text);
+            if (BareIdentifierRegex.IsMatch(normalized)
+                && ((field.Length == 0 && !isVisibleCollection)
+                    || (field.Length > 0
+                        && !RenPyVisibleLiteralFields.Contains(field))))
+            {
+                continue;
+            }
+
+            AddCandidate(
+                entries,
+                "ui",
+                normalized,
+                $"compiled-literal:{sourceName}:{field}",
+                source,
+                $"pickle@0x{offset:X}/literal:{index + 1}");
+        }
+
+        // The container itself is Python/SL2 source or an expression and can
+        // never be displayed as one string. Suppress it even when every inner
+        // literal was a control value.
+        return true;
+    }
+
+    private static bool IsRenPyMappingKeyLiteral(string text, QuotedText value)
+    {
+        var lineStart = text.LastIndexOf('\n', Math.Max(0, value.Start - 1));
+        lineStart = lineStart < 0 ? 0 : lineStart + 1;
+        var lineEnd = text.IndexOf('\n', value.End);
+        lineEnd = lineEnd < 0 ? text.Length : lineEnd;
+        var line = text.AsSpan(lineStart, lineEnd - lineStart);
+        var colon = line.IndexOf(':');
+        if (colon < 0 || value.Start - lineStart >= colon)
+        {
+            return false;
+        }
+
+        var beforeColon = line[..colon].TrimStart();
+        return beforeColon.StartsWith("(", StringComparison.Ordinal)
+               && beforeColon.EndsWith(")", StringComparison.Ordinal);
+    }
+
+    private static bool LooksLikeRenPyCodeContainer(
+        string text,
+        IReadOnlyList<QuotedText> quoted)
+    {
+        var trimmed = text.TrimStart();
+        if (RenPyCodeLineRegex.IsMatch(text)
+            || RenPyCompositeAssignmentRegex.IsMatch(text))
+        {
+            return true;
+        }
+
+        if (trimmed.StartsWith("call screen ", StringComparison.Ordinal)
+            || trimmed.StartsWith("show screen ", StringComparison.Ordinal)
+            || trimmed.StartsWith("hide screen ", StringComparison.Ordinal)
+            || trimmed.StartsWith("play sound ", StringComparison.Ordinal)
+            || trimmed.StartsWith("play music ", StringComparison.Ordinal)
+            || trimmed.StartsWith("play overlay_audio ", StringComparison.Ordinal)
+            || trimmed.StartsWith("stop sound", StringComparison.Ordinal)
+            || trimmed.StartsWith("stop music", StringComparison.Ordinal)
+            || trimmed.StartsWith("stop overlay_audio", StringComparison.Ordinal)
+            || trimmed.StartsWith("pause (", StringComparison.Ordinal)
+            || trimmed.StartsWith("window hide", StringComparison.Ordinal)
+            || trimmed.StartsWith("window show", StringComparison.Ordinal)
+            || trimmed.StartsWith("SetVariable (", StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        if ((RenPyExpressionRegex.IsMatch(trimmed) && !RenPySentenceEndingRegex.IsMatch(trimmed))
+            || trimmed.StartsWith("not ", StringComparison.Ordinal)
+            || Regex.IsMatch(
+                trimmed,
+                @"^\([^()\r\n]+\)\s+(?:not\s+)?in\s+[A-Za-z_]",
+                RegexOptions.CultureInvariant))
+        {
+            return true;
+        }
+
+        var firstTokenEnd = trimmed.IndexOfAny([' ', '\t', '+', '-', '*', '/', '%', '(']);
+        if (firstTokenEnd > 0)
+        {
+            var firstToken = trimmed[..firstTokenEnd];
+            if ((firstToken.Contains('_')
+                 || string.Equals(
+                     firstToken,
+                     firstToken.ToUpperInvariant(),
+                     StringComparison.Ordinal))
+                && trimmed[firstTokenEnd..].IndexOfAny(['+', '-', '*', '/', '%']) >= 0)
+            {
+                return true;
+            }
+        }
+
+        if (trimmed.StartsWith('[')
+            && trimmed.TrimEnd().EndsWith(']')
+            && (quoted.Count > 0
+                || text.IndexOfAny(['\r', '\n']) >= 0
+                || text.Contains("Function(", StringComparison.Ordinal)
+                || text.Contains("SetVariable(", StringComparison.Ordinal)
+                || text.Contains("SetDict(", StringComparison.Ordinal)
+                || Regex.IsMatch(
+                    text,
+                    @"^\[\s*(?:\(|True\b|False\b|None\b)",
+                    RegexOptions.CultureInvariant)))
+        {
+            return true;
+        }
+
+        if (trimmed.StartsWith('(')
+            && !RenPySentenceEndingRegex.IsMatch(trimmed)
+            && (text.IndexOfAny(['\r', '\n']) >= 0
+                || quoted.Count > 0
+                || text.Contains(',')
+                || text.Contains('_')
+                || text.Contains(" if ", StringComparison.Ordinal)
+                || text.Contains(" else ", StringComparison.Ordinal)
+                || text.IndexOfAny(['+', '-', '*', '/', '%']) >= 0))
+        {
+            return true;
+        }
+
+        if (trimmed.StartsWith('{')
+            && (quoted.Count > 0
+                || text.IndexOfAny(['\r', '\n']) >= 0
+                || text.Contains(':')))
+        {
+            return true;
+        }
+
+        var firstParenthesis = trimmed.IndexOf('(');
+        if (firstParenthesis > 0
+            && trimmed[..firstParenthesis].All(character =>
+                char.IsLetterOrDigit(character) || character is '_' or '.'))
+        {
+            return true;
+        }
+
+        if (quoted.Count == 0)
+        {
+            return false;
+        }
+
+        if (text.IndexOfAny(['\r', '\n']) >= 0)
+        {
+            return trimmed.StartsWith("def ", StringComparison.Ordinal)
+                   || trimmed.StartsWith("class ", StringComparison.Ordinal)
+                   || trimmed.StartsWith("for ", StringComparison.Ordinal)
+                   || trimmed.StartsWith("if ", StringComparison.Ordinal)
+                   || trimmed.StartsWith("while ", StringComparison.Ordinal)
+                   || text.Contains('=')
+                   || text.Contains('(')
+                   || text.Contains('[')
+                   || text.Contains('{');
+        }
+
+        if (text.Contains('='))
+        {
+            return true;
+        }
+
+        return false;
+    }
+
+    private static bool IsTripleQuoted(string text, QuotedText value) =>
+        value.Start + 2 < text.Length
+        && text[value.Start + 1] == text[value.Start]
+        && text[value.Start + 2] == text[value.Start];
+
+    private static bool HasUnsupportedPythonStringPrefix(string text, int quoteStart)
+    {
+        if (quoteStart == 0)
+        {
+            return false;
+        }
+
+        var prefix = text[quoteStart - 1];
+        if (prefix is not ('b' or 'B' or 'f' or 'F' or 'r' or 'R'))
+        {
+            return false;
+        }
+
+        return quoteStart == 1
+               || !char.IsLetterOrDigit(text[quoteStart - 2])
+                  && text[quoteStart - 2] != '_';
+    }
+
+    private static string ReadRenPyLiteralField(string text, int quoteStart)
+    {
+        var prefix = text.AsSpan(0, quoteStart).TrimEnd();
+        if (!prefix.IsEmpty && prefix[^1] is 'u' or 'U')
+        {
+            prefix = prefix[..^1].TrimEnd();
+        }
+
+        if (prefix.IsEmpty || prefix[^1] is not ('=' or ':'))
+        {
+            return string.Empty;
+        }
+
+        prefix = prefix[..^1].TrimEnd();
+        if (prefix.IsEmpty)
+        {
+            return string.Empty;
+        }
+
+        if (prefix[^1] is '\'' or '"')
+        {
+            var quote = prefix[^1];
+            var start = prefix[..^1].LastIndexOf(quote);
+            if (start >= 0)
+            {
+                var key = prefix[(start + 1)..^1].ToString();
+                return BareIdentifierRegex.IsMatch(key) ? key : string.Empty;
+            }
+        }
+
+        var end = prefix.Length;
+        var startIndex = end;
+        while (startIndex > 0
+               && (char.IsLetterOrDigit(prefix[startIndex - 1])
+                   || prefix[startIndex - 1] == '_'))
+        {
+            startIndex--;
+        }
+
+        if (startIndex == end)
+        {
+            return string.Empty;
+        }
+
+        var field = prefix[startIndex..end].ToString();
+        return BareIdentifierRegex.IsMatch(field) ? field : string.Empty;
+    }
+
+    private static bool TryReadWholeRenPyStringLiteral(string text, out string value)
+    {
+        value = string.Empty;
+        var trimmed = text.Trim();
+        var quoted = ExtractQuotedTexts(trimmed);
+        if (quoted.Count != 1 || quoted[0].End != trimmed.Length)
+        {
+            return false;
+        }
+
+        var prefix = trimmed[..quoted[0].Start];
+        // ExtractQuotedTexts applies ordinary backslash escapes, so accept
+        // only plain/unicode literals here. Raw/bytes/f-string expressions
+        // are left for the visible runtime path.
+        if (prefix.Length > 1
+            || prefix.Any(character => character is not ('u' or 'U')))
+        {
+            return false;
+        }
+
+        value = quoted[0].Text;
+        return IsPlayerVisibleCandidate(NormalizeText(value));
+    }
+
+    private IEnumerable<(uint? Slot, byte[] Payload)> ReadRpc2Payloads(
+        byte[] bytes,
+        string source)
+    {
+        if (!bytes.AsSpan().StartsWith("RENPY RPC2"u8))
+        {
+            yield return (null, bytes);
+            yield break;
+        }
+
+        var position = 10;
+        var descriptorsRead = 0;
+        while (position <= bytes.Length - 12 && descriptorsRead < 64)
+        {
+            var slot = BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(position, 4));
+            var offset = BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(position + 4, 4));
+            var length = BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(position + 8, 4));
+            position += 12;
+            descriptorsRead++;
+            if (slot == 0)
+            {
+                yield break;
+            }
+
+            if (length > MaximumTextFileBytes
+                || offset > bytes.Length
+                || length > bytes.Length - offset)
+            {
+                ReportDiagnostic(
+                    source,
+                    "rpyc",
+                    "invalid_rpc2_descriptor",
+                    $"descriptor:{descriptorsRead}");
+                continue;
+            }
+
+            yield return (slot, bytes.AsSpan((int)offset, (int)length).ToArray());
+        }
+
+        if (descriptorsRead >= 64)
+        {
+            ReportDiagnostic(source, "rpyc", "rpc2_descriptor_limit");
+        }
+        else if (position < bytes.Length)
+        {
+            ReportDiagnostic(source, "rpyc", "truncated_rpc2_descriptor");
+        }
+    }
+
+    private static byte[]? ReadRpaEntry(
+        FileStream archive,
+        IReadOnlyList<RpaChunk> chunks,
+        uint key)
+    {
+        var output = new MemoryStream();
+        foreach (var chunk in chunks)
+        {
+            var offset = chunk.Offset ^ key;
+            var length = chunk.Length ^ key;
+            if (offset < 0
+                || length < 0
+                || length > MaximumTextFileBytes
+                || offset > archive.Length
+                || length > archive.Length - offset
+                || output.Length + chunk.Prefix.Length + length > MaximumTextFileBytes)
+            {
+                return null;
+            }
+
+            output.Write(chunk.Prefix);
+            archive.Position = offset;
+            var remaining = (int)length;
+            var buffer = new byte[Math.Min(64 * 1024, Math.Max(1, remaining))];
+            while (remaining > 0)
+            {
+                var read = archive.Read(buffer, 0, Math.Min(buffer.Length, remaining));
+                if (read == 0)
+                {
+                    return null;
+                }
+
+                output.Write(buffer, 0, read);
+                remaining -= read;
+            }
+        }
+
+        return output.ToArray();
+    }
+
+    private static string ReadAsciiHeaderLine(Stream stream, int maximumBytes)
+    {
+        var bytes = new List<byte>(64);
+        while (bytes.Count < maximumBytes)
+        {
+            var value = stream.ReadByte();
+            if (value < 0)
+            {
+                break;
+            }
+
+            if (value == '\n')
+            {
+                return Encoding.ASCII.GetString(bytes.ToArray()).TrimEnd('\r');
+            }
+
+            bytes.Add((byte)value);
+        }
+
+        throw new InvalidDataException("RPA header is missing or too long.");
+    }
+
+    private static byte[] ReadZlib(Stream compressed, int maximumBytes)
+    {
+        using var zlib = new ZLibStream(compressed, CompressionMode.Decompress, leaveOpen: true);
+        using var output = new MemoryStream();
+        var buffer = new byte[64 * 1024];
+        while (true)
+        {
+            var read = zlib.Read(buffer, 0, buffer.Length);
+            if (read == 0)
+            {
+                return output.ToArray();
+            }
+
+            if (output.Length + read > maximumBytes)
+            {
+                throw new InvalidDataException("Compressed Ren'Py data exceeds the scanner limit.");
+            }
+
+            output.Write(buffer, 0, read);
+        }
+    }
+
+    private static string? DecodeUtf8Text(byte[] bytes)
+    {
+        try
+        {
+            return StrictUtf8.GetString(bytes).TrimStart('\uFEFF');
+        }
+        catch (DecoderFallbackException)
+        {
+            return null;
+        }
+    }
+
+    private static IEnumerable<string> ReadStringReaderLines(StringReader reader)
+    {
+        while (reader.ReadLine() is { } line)
+        {
+            yield return line;
+        }
+    }
+
+    private IReadOnlyList<(int Offset, string Text)> ExtractSafePickleStrings(
+        byte[] pickle,
+        string source,
+        string payloadNode)
+    {
+        var result = new List<(int Offset, string Text)>();
+        var position = 0;
+        while (position < pickle.Length)
+        {
+            var opcodeOffset = position;
+            var opcode = pickle[position++];
+            switch (opcode)
+            {
+                case (byte)'X':
+                    CapturePicklePayload(
+                        pickle,
+                        ref position,
+                        ReadUInt32Length(pickle, ref position),
+                        opcodeOffset,
+                        result,
+                        source,
+                        payloadNode);
+                    break;
+                case 0x8C:
+                    CapturePicklePayload(
+                        pickle,
+                        ref position,
+                        ReadByteLength(pickle, ref position),
+                        opcodeOffset,
+                        result,
+                        source,
+                        payloadNode);
+                    break;
+                case 0x8D:
+                case 0x8E:
+                case 0x96:
+                    CapturePicklePayload(
+                        pickle,
+                        ref position,
+                        ReadUInt64Length(pickle, ref position),
+                        opcodeOffset,
+                        result,
+                        source,
+                        payloadNode);
+                    break;
+                case (byte)'T':
+                case (byte)'B':
+                    CapturePicklePayload(
+                        pickle,
+                        ref position,
+                        ReadUInt32Length(pickle, ref position),
+                        opcodeOffset,
+                        result,
+                        source,
+                        payloadNode);
+                    break;
+                case (byte)'U':
+                case (byte)'C':
+                    CapturePicklePayload(
+                        pickle,
+                        ref position,
+                        ReadByteLength(pickle, ref position),
+                        opcodeOffset,
+                        result,
+                        source,
+                        payloadNode);
+                    break;
+                case (byte)'V':
+                case (byte)'S':
+                    var line = ReadPickleLine(pickle, ref position);
+                    var text = opcode == (byte)'S' ? TrimMatchingQuotes(line) : UnescapeQuotedText(line);
+                    if (IsPlayerVisibleCandidate(NormalizeText(text)))
+                    {
+                        result.Add((opcodeOffset, NormalizeText(text)));
+                    }
+
+                    break;
+                case (byte)'c':
+                case (byte)'i':
+                    _ = ReadPickleLine(pickle, ref position);
+                    _ = ReadPickleLine(pickle, ref position);
+                    break;
+                case (byte)'F':
+                case (byte)'I':
+                case (byte)'L':
+                case (byte)'P':
+                case (byte)'g':
+                case (byte)'p':
+                    _ = ReadPickleLine(pickle, ref position);
+                    break;
+                case (byte)'G':
+                case 0x95:
+                    AdvancePickle(ref position, 8, pickle.Length);
+                    break;
+                case (byte)'J':
+                case (byte)'r':
+                case (byte)'j':
+                case 0x84:
+                    AdvancePickle(ref position, 4, pickle.Length);
+                    break;
+                case (byte)'M':
+                case 0x83:
+                    AdvancePickle(ref position, 2, pickle.Length);
+                    break;
+                case (byte)'K':
+                case (byte)'q':
+                case (byte)'h':
+                case 0x80:
+                case 0x82:
+                    AdvancePickle(ref position, 1, pickle.Length);
+                    break;
+                case 0x8A:
+                    AdvancePickle(ref position, ReadByteLength(pickle, ref position), pickle.Length);
+                    break;
+                case 0x8B:
+                    AdvancePickle(ref position, ReadUInt32Length(pickle, ref position), pickle.Length);
+                    break;
+                default:
+                    // All object-construction opcodes are treated only as
+                    // zero-operand bytes. No pickle object is instantiated.
+                    break;
+            }
+        }
+
+        return result;
+    }
+
+    private void CapturePicklePayload(
+        byte[] pickle,
+        ref int position,
+        long length,
+        int opcodeOffset,
+        ICollection<(int Offset, string Text)> result,
+        string source,
+        string payloadNode)
+    {
+        if (length < 0 || length > pickle.Length - position)
+        {
+            throw new InvalidDataException("Invalid pickle string length.");
+        }
+
+        if (length > MaximumCatalogTextChars)
+        {
+            ReportDiagnostic(
+                source,
+                "pickle-value",
+                "oversized_pickle_value",
+                $"{payloadNode}/pickle@0x{opcodeOffset:X}",
+                length);
+            position += checked((int)length);
+            return;
+        }
+
+        try
+        {
+            var text = NormalizeText(StrictUtf8.GetString(pickle, position, (int)length));
+            if (IsPlayerVisibleCandidate(text))
+            {
+                result.Add((opcodeOffset, text));
+            }
+        }
+        catch (DecoderFallbackException)
+        {
+            ReportDiagnostic(
+                source,
+                "pickle-value",
+                "invalid_utf8",
+                $"{payloadNode}/pickle@0x{opcodeOffset:X}",
+                length);
+        }
+
+        position += (int)length;
+    }
+
+    private static int ReadByteLength(byte[] data, ref int position)
+    {
+        AdvancePickle(ref position, 1, data.Length);
+        return data[position - 1];
+    }
+
+    private static long ReadUInt32Length(byte[] data, ref int position)
+    {
+        AdvancePickle(ref position, 4, data.Length);
+        return BinaryPrimitives.ReadUInt32LittleEndian(data.AsSpan(position - 4, 4));
+    }
+
+    private static long ReadUInt64Length(byte[] data, ref int position)
+    {
+        AdvancePickle(ref position, 8, data.Length);
+        var value = BinaryPrimitives.ReadUInt64LittleEndian(data.AsSpan(position - 8, 8));
+        return value > int.MaxValue ? -1 : (long)value;
+    }
+
+    private static string ReadPickleLine(byte[] data, ref int position)
+    {
+        var start = position;
+        while (position < data.Length && data[position] != '\n')
+        {
+            position++;
+        }
+
+        if (position >= data.Length)
+        {
+            throw new InvalidDataException("Unterminated pickle line.");
+        }
+
+        var line = Encoding.UTF8.GetString(data, start, position - start);
+        position++;
+        return line;
+    }
+
+    private static void AdvancePickle(ref int position, long count, int length)
+    {
+        if (count < 0 || count > length - position)
+        {
+            throw new InvalidDataException("Truncated pickle operand.");
+        }
+
+        position += (int)count;
+    }
+
+    private void ReportDiagnostic(
+        string source,
+        string kind,
+        string reason,
+        string? node = null,
+        long? sizeBytes = null)
+    {
+        Interlocked.Increment(ref _skippedItemCount);
+        if (_diagnosticSink is null)
+        {
+            return;
+        }
+
+        var normalizedSource = SanitizeDiagnosticValue(source, MaximumDiagnosticSourceChars);
+        var normalizedNode = string.IsNullOrWhiteSpace(node)
+            ? null
+            : SanitizeDiagnosticValue(node, 256);
+        var key = string.Join('\u001e', normalizedSource, kind, reason, normalizedNode);
+        lock (_diagnosticGate)
+        {
+            if (_reportedDiagnostics.Count >= MaximumReportedDiagnostics
+                || !_reportedDiagnostics.Add(key))
+            {
+                return;
+            }
+        }
+
+        try
+        {
+            _diagnosticSink(new CatalogScanDiagnostic(
+                normalizedSource,
+                kind,
+                reason,
+                normalizedNode,
+                sizeBytes is >= 0 ? sizeBytes : null));
+        }
+        catch
+        {
+            // Diagnostics are best-effort and must never affect catalog scanning.
+        }
+    }
+
+    private static bool IsRecoverableCatalogException(Exception exception) =>
+        exception is IOException
+            or UnauthorizedAccessException
+            or InvalidDataException
+            or OverflowException
+            or DecoderFallbackException
+            or FormatException;
+
+    private static string ClassifyCatalogFailure(Exception exception) => exception switch
+    {
+        UnauthorizedAccessException => "access_denied",
+        DecoderFallbackException => "invalid_utf8",
+        FormatException => "invalid_number",
+        OverflowException => "numeric_overflow",
+        InvalidDataException when string.Equals(
+            exception.Message,
+            "Invalid pickle string length.",
+            StringComparison.Ordinal) => "invalid_pickle_string_length",
+        InvalidDataException => "invalid_data",
+        IOException => "io_error",
+        _ => "unexpected_error",
+    };
+
+    private static string SanitizeDiagnosticValue(string? value, int maximumLength)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return string.Empty;
+        }
+
+        var builder = new StringBuilder(Math.Min(value.Length, maximumLength));
+        foreach (var character in value)
+        {
+            if (builder.Length >= maximumLength)
+            {
+                break;
+            }
+
+            builder.Append(char.IsControl(character) ? ' ' : character);
+        }
+
+        return builder.ToString().Trim();
+    }
+
+    private static bool TryReadRenPyBlockName(string line, string keyword, out string name)
+    {
+        name = string.Empty;
+        if (!line.StartsWith(keyword + " ", StringComparison.Ordinal)
+            || !line.EndsWith(':'))
+        {
+            return false;
+        }
+
+        var candidate = line[(keyword.Length + 1)..^1].Trim();
+        var end = candidate.IndexOfAny([' ', '(', '[']);
+        name = end >= 0 ? candidate[..end] : candidate;
+        return name.Length > 0 && name.All(character =>
+            char.IsLetterOrDigit(character) || character is '_' or '.');
+    }
+
+    private static bool ContainsRenPyTranslationCall(string line)
+    {
+        var index = line.IndexOf("_(", StringComparison.Ordinal);
+        if (index < 0)
+        {
+            return false;
+        }
+
+        return index == 0 || !char.IsLetterOrDigit(line[index - 1]) && line[index - 1] != '_';
+    }
+
+    private static bool StartsWithRenPyScreenTextStatement(string line)
+    {
+        return line.StartsWith("text ", StringComparison.Ordinal)
+               || line.StartsWith("label ", StringComparison.Ordinal)
+               || line.StartsWith("tooltip ", StringComparison.Ordinal);
+    }
+
+    private static bool IsRenPyShownText(string line, QuotedText quoted)
+    {
+        var prefix = line.AsSpan(0, quoted.Start).Trim();
+        if (prefix.SequenceEqual("show text")) return true;
+        // Read only the first literal argument. An expression such as
+        // Text("Part " + name) must be captured after the engine renders it.
+        var suffix = line.AsSpan(quoted.End).TrimStart();
+        return prefix.SequenceEqual("show expression Text(")
+            && !suffix.IsEmpty && suffix[0] is ')' or ',';
+    }
+
+    private static bool IsRenPyDialogueStatement(string line, QuotedText quoted)
+    {
+        var prefix = line[..quoted.Start].Trim();
+        if (prefix.Length == 0)
+        {
+            return true;
+        }
+
+        if (prefix is "extend" or "centered")
+        {
+            return true;
+        }
+
+        if (prefix.Contains('=') || prefix.Contains('(') || prefix.Contains(')') || prefix.Contains(':'))
+        {
+            return false;
+        }
+
+        var first = prefix.Split(' ', StringSplitOptions.RemoveEmptyEntries)[0];
+        return first is not ("$" or "call" or "default" or "define" or "hide" or "image"
+            or "init" or "jump" or "new" or "old" or "pause" or "play" or "python"
+            or "queue" or "return" or "scene" or "show" or "stop" or "style"
+            or "transform" or "translate" or "voice" or "window" or "with");
+    }
+
+    private static bool HasColonAfterFirstQuotedText(string line, QuotedText quoted)
+    {
+        return line.AsSpan(quoted.End).TrimStart().StartsWith(":", StringComparison.Ordinal);
+    }
+
+    private static bool StartsWithQuote(string text) => text[0] is '\'' or '"';
+
+    private static IReadOnlyList<QuotedText> ExtractQuotedTexts(string line)
+    {
+        var result = new List<QuotedText>();
+        for (var index = 0; index < line.Length; index++)
+        {
+            var quote = line[index];
+            if (quote is not ('\'' or '"'))
+            {
+                continue;
+            }
+
+            var start = index;
+            var triple = index + 2 < line.Length
+                         && line[index + 1] == quote
+                         && line[index + 2] == quote;
+            index += triple ? 3 : 1;
+            var contentStart = index;
+            var builder = new StringBuilder();
+            var escaped = false;
+            for (; index < line.Length; index++)
+            {
+                var character = line[index];
+                if (escaped)
+                {
+                    builder.Append('\\').Append(character);
+                    escaped = false;
+                    continue;
+                }
+
+                if (character == '\\')
+                {
+                    escaped = true;
+                    continue;
+                }
+
+                if (character == quote
+                    && (!triple
+                        || index + 2 < line.Length
+                        && line[index + 1] == quote
+                        && line[index + 2] == quote))
+                {
+                    var end = index + (triple ? 3 : 1);
+                    result.Add(new QuotedText(start, end, UnescapeQuotedText(builder.ToString())));
+                    index = end - 1;
+                    break;
+                }
+
+                builder.Append(character);
+            }
+
+            _ = contentStart;
+        }
+
+        return result;
+    }
+
+    private static void ScanOrdinaryTextFiles(
+        string root,
+        string dataDirectory,
+        GameEngineKind engine,
+        ICollection<CatalogEntry> entries,
+        CancellationToken cancellationToken)
+    {
+        var rpgMakerWebRoot = engine is GameEngineKind.RpgMakerMv or GameEngineKind.RpgMakerMz
+            ? RpgMakerWebRoot(root, dataDirectory)
+            : null;
+        foreach (var path in EnumerateFiles(root, cancellationToken))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var extension = Path.GetExtension(path);
+            if (!OrdinaryTextExtensions.Contains(extension)
+                || engine == GameEngineKind.RenPy && IsRenPyTranslationOutput(Path.GetRelativePath(root, path))
+                || engine is GameEngineKind.RpgMakerMv or GameEngineKind.RpgMakerMz
+                   && extension.Equals(".json", StringComparison.OrdinalIgnoreCase)
+                || rpgMakerWebRoot is not null && IsRpgMakerTilesetDescription(rpgMakerWebRoot, path)
+                || ShouldSkipOrdinaryFile(root, path))
+            {
+                continue;
+            }
+
+            try
+            {
+                if (new FileInfo(path).Length > MaximumTextFileBytes)
+                {
+                    continue;
+                }
+
+                switch (extension.ToLowerInvariant())
+                {
+                    case ".json":
+                        ScanGenericJson(root, path, entries);
+                        break;
+                    case ".xml":
+                        ScanXml(root, path, entries);
+                        break;
+                    case ".csv":
+                        ScanCsv(root, path, entries, cancellationToken);
+                        break;
+                    case ".yaml":
+                    case ".yml":
+                        ScanYaml(root, path, entries, cancellationToken);
+                        break;
+                    default:
+                        ScanPlainLines(root, path, entries, cancellationToken);
+                        break;
+                }
+            }
+            catch (Exception exception) when (exception is IOException
+                                              or UnauthorizedAccessException
+                                              or JsonException
+                                              or XmlException)
+            {
+            }
+        }
+    }
+
+    private static void ScanGenericJson(
+        string root,
+        string path,
+        ICollection<CatalogEntry> entries)
+    {
+        using var stream = new FileStream(
+            path,
+            FileMode.Open,
+            FileAccess.Read,
+            FileShare.ReadWrite | FileShare.Delete,
+            64 * 1024,
+            FileOptions.SequentialScan);
+        using var document = JsonDocument.Parse(stream, new JsonDocumentOptions
+        {
+            AllowTrailingCommas = true,
+            CommentHandling = JsonCommentHandling.Skip,
+            MaxDepth = 256,
+        });
+        var source = RelativeSource(root, path);
+        AddJsonStringLeaves(
+            document.RootElement,
+            "$",
+            "text",
+            $"file:{Path.GetFileName(path)}",
+            source,
+            entries,
+            parseNestedJsonStrings: false,
+            depth: 0);
+    }
+
+    private static void ScanXml(
+        string root,
+        string path,
+        ICollection<CatalogEntry> entries)
+    {
+        var document = XDocument.Load(path, LoadOptions.SetLineInfo | LoadOptions.PreserveWhitespace);
+        var source = RelativeSource(root, path);
+        foreach (var textNode in document.DescendantNodes().OfType<XText>())
+        {
+            var parent = textNode.Parent;
+            if (parent is null)
+            {
+                continue;
+            }
+
+            var line = (textNode as IXmlLineInfo)?.HasLineInfo() == true
+                ? ((IXmlLineInfo)textNode).LineNumber
+                : 0;
+            AddCandidate(
+                entries,
+                InferKind(parent.Name.LocalName, textNode.Value, "text"),
+                textNode.Value,
+                $"xml:{parent.Name.LocalName}",
+                source,
+                line > 0 ? $"line:{line}" : $"element:{parent.Name.LocalName}");
+        }
+
+        foreach (var attribute in document.Descendants().Attributes())
+        {
+            if (attribute.Name.LocalName is not ("description" or "help" or "label" or "message"
+                or "name" or "text" or "title" or "tooltip" or "value"))
+            {
+                continue;
+            }
+
+            var lineInfo = (IXmlLineInfo)attribute;
+            AddCandidate(
+                entries,
+                InferKind(attribute.Name.LocalName, attribute.Value, "text"),
+                attribute.Value,
+                $"xml-attribute:{attribute.Name.LocalName}",
+                source,
+                lineInfo.HasLineInfo()
+                    ? $"line:{lineInfo.LineNumber}"
+                    : $"attribute:{attribute.Name.LocalName}");
+        }
+    }
+
+    private static void ScanCsv(
+        string root,
+        string path,
+        ICollection<CatalogEntry> entries,
+        CancellationToken cancellationToken)
+    {
+        var source = RelativeSource(root, path);
+        var lineNumber = 0;
+        foreach (var line in File.ReadLines(path))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            lineNumber++;
+            var column = 0;
+            foreach (var value in ParseCsvLine(line))
+            {
+                AddCandidate(
+                    entries,
+                    InferKind(Path.GetFileNameWithoutExtension(path), value, "text"),
+                    value,
+                    $"csv:{Path.GetFileName(path)}",
+                    source,
+                    $"row:{lineNumber}/column:{column++}");
+            }
+        }
+    }
+
+    private static IEnumerable<string> ParseCsvLine(string line)
+    {
+        var value = new StringBuilder();
+        var quoted = false;
+        for (var index = 0; index < line.Length; index++)
+        {
+            var character = line[index];
+            if (character == '"')
+            {
+                if (quoted && index + 1 < line.Length && line[index + 1] == '"')
+                {
+                    value.Append('"');
+                    index++;
+                }
+                else
+                {
+                    quoted = !quoted;
+                }
+
+                continue;
+            }
+
+            if (character == ',' && !quoted)
+            {
+                yield return value.ToString();
+                value.Clear();
+            }
+            else
+            {
+                value.Append(character);
+            }
+        }
+
+        yield return value.ToString();
+    }
+
+    private static void ScanYaml(
+        string root,
+        string path,
+        ICollection<CatalogEntry> entries,
+        CancellationToken cancellationToken)
+    {
+        var source = RelativeSource(root, path);
+        var lineNumber = 0;
+        foreach (var rawLine in File.ReadLines(path))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            lineNumber++;
+            var line = StripLineComment(rawLine, '#').Trim();
+            if (line.Length == 0 || line is "---" or "...")
+            {
+                continue;
+            }
+
+            var context = $"yaml:{Path.GetFileName(path)}";
+            var value = line;
+            var colon = FindDelimiterOutsideQuotes(line, ':');
+            if (colon >= 0)
+            {
+                context = $"yaml:{line[..colon].Trim()}";
+                value = line[(colon + 1)..].Trim();
+            }
+            else if (value.StartsWith("- ", StringComparison.Ordinal))
+            {
+                value = value[2..].Trim();
+            }
+
+            AddCandidate(
+                entries,
+                InferKind(context, value, "text"),
+                TrimMatchingQuotes(value),
+                context,
+                source,
+                $"line:{lineNumber}");
+        }
+    }
+
+    private static void ScanPlainLines(
+        string root,
+        string path,
+        ICollection<CatalogEntry> entries,
+        CancellationToken cancellationToken)
+    {
+        var source = RelativeSource(root, path);
+        var context = $"file:{Path.GetFileName(path)}";
+        var lineNumber = 0;
+        foreach (var line in File.ReadLines(path))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            lineNumber++;
+            AddCandidate(
+                entries,
+                InferKind(context, line, "text"),
+                line,
+                context,
+                source,
+                $"line:{lineNumber}");
+        }
+    }
+
+    private static void AddCandidate(
+        ICollection<CatalogEntry> entries,
+        string kind,
+        string? text,
+        string context,
+        string source,
+        string node,
+        bool rpgMakerEvent = false)
+    {
+        var normalized = NormalizeText(text);
+        // The engine displays the prose after indexed control codes. Retain
+        // each code verbatim in the catalog key and in the translation request.
+        if ((rpgMakerEvent && !IsStructurallyValidText(normalized))
+            || !IsPlayerVisibleCandidate(rpgMakerEvent ? RpgMakerTextSyntax.EventVisibilityText(normalized) : normalized))
+        {
+            return;
+        }
+
+        entries.Add(new CatalogEntry(
+            SanitizeKind(kind),
+            normalized,
+            SanitizeProvenance(context),
+            source.Replace('\\', '/'),
+            SanitizeProvenance(node)));
+    }
+
+    private static IReadOnlyList<CatalogEntry> NormalizeEntries(
+        IEnumerable<CatalogEntry> entries)
+    {
+        // Catalog rows describe occurrences, not translation requests. Reusing a
+        // translation must not erase the later line/event that anchors playback.
+        var selected = new Dictionary<
+            (string Kind, string Text, string Context, string Source, string Node), CatalogEntry>();
+        foreach (var entry in entries)
+        {
+            if (entry is null)
+            {
+                continue;
+            }
+
+            var text = NormalizeText(entry.Text);
+            if (!IsStructurallyValidText(text))
+            {
+                continue;
+            }
+
+            var runtimeMiss = RuntimePriorityRank(entry) == 0;
+            var normalized = entry with
+            {
+                Kind = SanitizeKind(entry.Kind),
+                Text = text,
+                Context = runtimeMiss
+                    ? NormalizeRuntimeIdentity(entry.Context)
+                    : SanitizeProvenance(entry.Context),
+                Source = SanitizeSource(entry.Source),
+                Node = SanitizeProvenance(entry.Node),
+            };
+            var key = (normalized.Kind, normalized.Text, normalized.Context,
+                normalized.Source.ToUpperInvariant(), normalized.Node);
+            if (!selected.TryGetValue(key, out var current)
+                || CompareCatalogProvenance(normalized, current) < 0)
+            {
+                selected[key] = normalized;
+            }
+        }
+
+        return selected.Values
+            .OrderBy(RuntimePriorityRank)
+            .ThenBy(entry => entry.Source, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(entry => entry.Node, StringComparer.Ordinal)
+            .ThenBy(entry => entry.Kind, StringComparer.Ordinal)
+            .ThenBy(entry => entry.Text, StringComparer.Ordinal)
+            .ToArray();
+    }
+
+    private static int CompareCatalogProvenance(CatalogEntry left, CatalogEntry right)
+    {
+        var priority = RuntimePriorityRank(left).CompareTo(RuntimePriorityRank(right));
+        if (priority != 0)
+        {
+            return priority;
+        }
+
+        var source = StringComparer.OrdinalIgnoreCase.Compare(left.Source, right.Source);
+        return source != 0 ? source : StringComparer.Ordinal.Compare(left.Node, right.Node);
+    }
+
+    private static int RuntimePriorityRank(CatalogEntry entry) =>
+        entry.Source.EndsWith(
+            "LiveTranslatorData/runtime-misses.tsv",
+            StringComparison.OrdinalIgnoreCase)
+            ? 0
+            : 1;
+
+    private static string InferKind(string hint, string text, string fallback)
+    {
+        var lower = hint.ToLowerInvariant();
+        if (ContainsAny(lower, "choice", "confirm", "menu", "option", "prompt", "textbutton"))
+        {
+            return "menu";
+        }
+
+        if (ContainsAny(lower, "dialog", "message", "say", "speech", "story", "talk"))
+        {
+            return "dialogue";
+        }
+
+        if (lower == "name"
+            || lower.EndsWith(":name", StringComparison.Ordinal)
+            || lower.EndsWith(".name", StringComparison.Ordinal)
+            || ContainsAny(lower, "character", "enemyname", "nickname", "speaker"))
+        {
+            return "name";
+        }
+
+        if (ContainsAny(lower, "tooltip", "description", "profile", "help"))
+        {
+            return "description";
+        }
+
+        if (lower.Contains("quest", StringComparison.Ordinal))
+        {
+            return "quest";
+        }
+
+        if (ContainsAny(lower, "armor", "attribute", "class", "equipment", "item", "skill", "stat", "status", "weapon"))
+        {
+            return "attribute";
+        }
+
+        if (ContainsAny(lower, "combat", "damage", "notification", "popup", "toast"))
+        {
+            return "notification";
+        }
+
+        if (ContainsAny(lower, "button", "currency", "label", "screen", "settings", "title", "ui"))
+        {
+            return "ui";
+        }
+
+        return !string.IsNullOrWhiteSpace(text)
+               && text.Length <= 32
+               && !text.Any(char.IsWhiteSpace)
+            ? "ui"
+            : SanitizeKind(fallback);
+    }
+
+    private static bool ContainsAny(string value, params string[] needles) =>
+        needles.Any(needle => value.Contains(needle, StringComparison.Ordinal));
+
+    private static bool IsPlayerVisibleCandidate(string text)
+    {
+        if (!IsStructurallyValidText(text)
+            || GuidRegex.IsMatch(text)
+            || Base64BlobRegex.IsMatch(text))
+        {
+            return false;
+        }
+
+        if (text.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
+            || text.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
+            || text.StartsWith("file://", StringComparison.OrdinalIgnoreCase)
+            || text.StartsWith("Assets/", StringComparison.OrdinalIgnoreCase)
+            || text.StartsWith("Packages/", StringComparison.OrdinalIgnoreCase)
+            || text.StartsWith("ProjectSettings/", StringComparison.OrdinalIgnoreCase)
+            || text.StartsWith("Resources/", StringComparison.OrdinalIgnoreCase)
+            || text.Contains("Version=", StringComparison.Ordinal)
+               && text.Contains("Culture=", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        if (text.StartsWith("--", StringComparison.Ordinal)
+            || DiagnosticPrefixRegex.IsMatch(text))
+        {
+            return false;
+        }
+
+        if (!text.Any(char.IsWhiteSpace))
+        {
+            var visibleRichText = text.StartsWith("<", StringComparison.Ordinal)
+                                  && text.EndsWith(">", StringComparison.Ordinal)
+                                  && HasVisibleTextOutsideRichTextTags(text);
+            if (!visibleRichText
+                && (QualifiedIdentifierRegex.IsMatch(text)
+                    || text.Contains("::", StringComparison.Ordinal)
+                    || text.Contains('/')
+                    || text.Contains('\\')
+                    || UnityInternalUiIdentifierRegex.IsMatch(text)
+                    || text.StartsWith("m_", StringComparison.Ordinal)
+                    || text.StartsWith("<", StringComparison.Ordinal)
+                       && text.EndsWith(">", StringComparison.Ordinal)))
+            {
+                return false;
+            }
+
+            var extension = Path.GetExtension(text);
+            if (extension.Length > 0 && TechnicalFileExtensions.Contains(extension))
+            {
+                return false;
+            }
+        }
+
+        var symbols = text.Count(character =>
+            !char.IsLetterOrDigit(character)
+            && !char.IsWhiteSpace(character)
+            && !char.IsPunctuation(character));
+        return symbols <= Math.Max(16, text.Length / 2);
+    }
+
+    internal static bool HasVisibleTextOutsideRichTextTags(string text)
+    {
+        if (string.IsNullOrEmpty(text))
+        {
+            return false;
+        }
+
+        var index = 0;
+        while (index < text.Length)
+        {
+            if (text[index] == '<')
+            {
+                var end = text.IndexOf('>', index + 1);
+                if (end < 0)
+                {
+                    return true;
+                }
+
+                index = end + 1;
+                continue;
+            }
+
+            if (char.IsLetterOrDigit(text[index]))
+            {
+                return true;
+            }
+
+            index++;
+        }
+
+        return false;
+    }
+
+    private static bool IsStructurallyValidText(string text)
+    {
+        if (text.Length is 0 or > MaximumCatalogTextChars
+            || text.IndexOf('\0') >= 0
+            || text.IndexOf('\uFFFD') >= 0
+            || !text.Any(char.IsLetter))
+        {
+            return false;
+        }
+
+        return text.All(character =>
+            !char.IsControl(character) || character is '\n' or '\t');
+    }
+
+    private static bool IsUnityPlaceholder(string text) =>
+        text is "New Text" or "Lorem Ipsum" or "wibble";
+
+    private static string NormalizeText(string? text)
+    {
+        return string.IsNullOrEmpty(text)
+            ? string.Empty
+            : text.Replace("\r\n", "\n", StringComparison.Ordinal)
+                .Replace('\r', '\n')
+                .Trim();
+    }
+
+    private static string SanitizeKind(string? kind)
+    {
+        if (string.IsNullOrWhiteSpace(kind))
+        {
+            return "text";
+        }
+
+        var builder = new StringBuilder(Math.Min(kind.Length, 64));
+        foreach (var character in kind.Trim().ToLowerInvariant())
+        {
+            if (char.IsAsciiLetterOrDigit(character) || character is '-' or '_' or '.')
+            {
+                builder.Append(character);
+                if (builder.Length == 64)
+                {
+                    break;
+                }
+            }
+        }
+
+        return builder.Length == 0 ? "text" : builder.ToString();
+    }
+
+    private static string SanitizeProvenance(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return string.Empty;
+        }
+
+        var normalized = NormalizeText(value)
+            .Replace('\t', ' ')
+            .Replace('\n', ' ');
+        var builder = new StringBuilder(Math.Min(normalized.Length, 512));
+        foreach (var character in normalized)
+        {
+            if (!char.IsControl(character))
+            {
+                builder.Append(character);
+                if (builder.Length == 512)
+                {
+                    break;
+                }
+            }
+        }
+
+        return builder.ToString();
+    }
+
+    private static string NormalizeRuntimeIdentity(string? value)
+    {
+        if (string.IsNullOrEmpty(value))
+        {
+            return string.Empty;
+        }
+
+        var normalized = value.Replace("\r\n", "\n", StringComparison.Ordinal)
+            .Replace('\r', '\n')
+            .Trim();
+        if (normalized.Length > 4096
+            || normalized.Any(character => char.IsControl(character)))
+        {
+            return string.Empty;
+        }
+
+        return normalized;
+    }
+
+    private static string SanitizeSource(string? value)
+    {
+        var source = SanitizeProvenance(value).Replace('\\', '/');
+        return source.Length == 0 ? "unknown" : source;
+    }
+
+    private static string RelativeSource(string root, string path)
+    {
+        try
+        {
+            return Path.GetRelativePath(root, path).Replace('\\', '/');
+        }
+        catch (ArgumentException)
+        {
+            return Path.GetFileName(path);
+        }
+    }
+
+    internal static IEnumerable<string> EnumerateFiles(
+        string root,
+        CancellationToken cancellationToken)
+    {
+        if (!Directory.Exists(root))
+        {
+            yield break;
+        }
+
+        var options = new EnumerationOptions
+        {
+            RecurseSubdirectories = true,
+            IgnoreInaccessible = true,
+            ReturnSpecialDirectories = false,
+            AttributesToSkip = FileAttributes.ReparsePoint | FileAttributes.System,
+        };
+        IEnumerable<string> files;
+        try
+        {
+            files = Directory.EnumerateFiles(root, "*", options);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            yield break;
+        }
+
+        foreach (var path in files)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var relative = Path.GetRelativePath(root, path);
+            if (relative.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                .SkipLast(1)
+                .Any(IsIgnoredDirectorySegment))
+            {
+                continue;
+            }
+
+            yield return path;
+        }
+    }
+
+    private static bool IsIgnoredDirectorySegment(string segment) =>
+        IgnoredDirectoryNames.Contains(segment)
+        || segment.EndsWith(
+            "_BurstDebugInformation_DoNotShip",
+            StringComparison.OrdinalIgnoreCase);
+
+    private static bool ShouldSkipOrdinaryFile(string root, string path)
+    {
+        if (IgnoredOrdinaryFileNames.Contains(Path.GetFileName(path)))
+        {
+            return true;
+        }
+
+        var segments = Path.GetRelativePath(root, path)
+            .Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        return segments.Any(segment =>
+            segment.Equals("Managed", StringComparison.OrdinalIgnoreCase)
+            || segment.Equals("BepInEx", StringComparison.OrdinalIgnoreCase)
+            || segment.Equals("node_modules", StringComparison.OrdinalIgnoreCase)
+            || segment.Equals("js", StringComparison.OrdinalIgnoreCase)
+               && segments.Any(other => other.Equals("libs", StringComparison.OrdinalIgnoreCase)));
+    }
+
+    private static string JsonPropertyPath(string parent, string property)
+    {
+        return property.All(character => char.IsLetterOrDigit(character) || character is '_' or '-')
+            ? $"{parent}.{property}"
+            : $"{parent}['{property.Replace("'", "\\'", StringComparison.Ordinal)}']";
+    }
+
+    private static int CountIndent(string line)
+    {
+        var count = 0;
+        foreach (var character in line)
+        {
+            if (character == ' ')
+            {
+                count++;
+            }
+            else if (character == '\t')
+            {
+                count += 4;
+            }
+            else
+            {
+                break;
+            }
+        }
+
+        return count;
+    }
+
+    private static string StripLineComment(string line, char comment)
+    {
+        var quote = '\0';
+        var escaped = false;
+        for (var index = 0; index < line.Length; index++)
+        {
+            var character = line[index];
+            if (escaped)
+            {
+                escaped = false;
+                continue;
+            }
+
+            if (character == '\\')
+            {
+                escaped = true;
+                continue;
+            }
+
+            if (quote == '\0' && character is '\'' or '"')
+            {
+                quote = character;
+            }
+            else if (quote != '\0' && character == quote)
+            {
+                quote = '\0';
+            }
+            else if (quote == '\0' && character == comment)
+            {
+                return line[..index];
+            }
+        }
+
+        return line;
+    }
+
+    private static int FindDelimiterOutsideQuotes(string line, char delimiter)
+    {
+        var quote = '\0';
+        var escaped = false;
+        for (var index = 0; index < line.Length; index++)
+        {
+            var character = line[index];
+            if (escaped)
+            {
+                escaped = false;
+                continue;
+            }
+
+            if (character == '\\')
+            {
+                escaped = true;
+            }
+            else if (quote == '\0' && character is '\'' or '"')
+            {
+                quote = character;
+            }
+            else if (quote != '\0' && character == quote)
+            {
+                quote = '\0';
+            }
+            else if (quote == '\0' && character == delimiter)
+            {
+                return index;
+            }
+        }
+
+        return -1;
+    }
+
+    private static string TrimMatchingQuotes(string value)
+    {
+        var trimmed = value.Trim();
+        return trimmed.Length >= 2
+               && trimmed[0] == trimmed[^1]
+               && trimmed[0] is '\'' or '"'
+            ? UnescapeQuotedText(trimmed[1..^1])
+            : trimmed;
+    }
+
+    private static string UnescapeQuotedText(string value)
+    {
+        var builder = new StringBuilder(value.Length);
+        for (var index = 0; index < value.Length; index++)
+        {
+            var character = value[index];
+            if (character != '\\' || index + 1 >= value.Length)
+            {
+                builder.Append(character);
+                continue;
+            }
+
+            var escaped = value[++index];
+            builder.Append(escaped switch
+            {
+                'n' => '\n',
+                'r' => '\r',
+                't' => '\t',
+                '\\' => '\\',
+                '\'' => '\'',
+                '"' => '"',
+                _ => '\\',
+            });
+            if (escaped is not ('n' or 'r' or 't' or '\\' or '\'' or '"'))
+            {
+                builder.Append(escaped);
+            }
+        }
+
+        return builder.ToString();
+    }
+
+    private readonly record struct RpaChunk(long Offset, long Length, byte[] Prefix);
+
+    /// <summary>
+    /// Reads only the primitive container subset used by RPA2/3 indexes. It
+    /// deliberately rejects every pickle opcode capable of resolving a global,
+    /// invoking a callable or constructing an application object.
+    /// </summary>
+    private sealed class SafePickleIndexReader
+    {
+        private static readonly object Mark = new();
+
+        private readonly byte[] _data;
+        private readonly List<object?> _stack = [];
+        private readonly Dictionary<int, object?> _memo = [];
+        private int _position;
+        private int _nextMemoIndex;
+
+        public SafePickleIndexReader(byte[] data)
+        {
+            _data = data;
+        }
+
+        public IReadOnlyDictionary<string, IReadOnlyList<RpaChunk>> ReadIndex(bool strict = false)
+        {
+            var root = ReadPrimitiveGraph();
+            if (root is not Dictionary<string, object?> dictionary)
+            {
+                throw new InvalidDataException("RPA index root is not a dictionary.");
+            }
+
+            var result = new Dictionary<string, IReadOnlyList<RpaChunk>>(StringComparer.Ordinal);
+            foreach (var pair in dictionary)
+            {
+                var name = pair.Key.Replace('\\', '/');
+                // Some archives include anonymous metadata under an empty key.
+                // It cannot identify any script, language or font path this
+                // translator reads. The full primitive graph was already
+                // validated above, including forbidden executable opcodes.
+                if (name.Length == 0) continue;
+                if (name.Length > 4096
+                    || Path.IsPathRooted(name)
+                    || name.Split('/').Any(segment => segment == "..")
+                    || name.Any(char.IsControl))
+                {
+                    if (strict) throw new InvalidDataException("RPA source layer index contains an unsafe path.");
+                    continue;
+                }
+
+                var tuples = EnumerateTuples(pair.Value);
+                var chunks = new List<RpaChunk>();
+                foreach (var tuple in tuples)
+                {
+                    if (tuple.Count < 2
+                        || !TryInteger(tuple[0], out var offset)
+                        || !TryInteger(tuple[1], out var length))
+                    {
+                        if (strict) throw new InvalidDataException("RPA source layer index contains an invalid entry.");
+                        continue;
+                    }
+
+                    var prefix = tuple.Count >= 3
+                        ? tuple[2] switch
+                        {
+                            byte[] bytes => bytes,
+                            string text => Encoding.UTF8.GetBytes(text),
+                            null => [],
+                            _ => [],
+                        }
+                        : [];
+                    if (prefix.Length > 1024 * 1024)
+                    {
+                        if (strict) throw new InvalidDataException("RPA source layer index contains an oversized prefix.");
+                        continue;
+                    }
+
+                    chunks.Add(new RpaChunk(offset, length, prefix));
+                }
+
+                if (chunks.Count > 0)
+                {
+                    result[name] = chunks;
+                }
+            }
+
+            return result;
+        }
+
+        private object? ReadPrimitiveGraph()
+        {
+            while (_position < _data.Length)
+            {
+                var opcode = ReadByte();
+                switch (opcode)
+                {
+                    case 0x80: // PROTO
+                        _ = ReadByte();
+                        break;
+                    case 0x95: // FRAME
+                        _ = ReadUInt64();
+                        break;
+                    case (byte)'.': // STOP
+                        return Pop();
+                    case (byte)'(': // MARK
+                        Push(Mark);
+                        break;
+                    case (byte)'}': // EMPTY_DICT
+                        Push(new Dictionary<string, object?>(StringComparer.Ordinal));
+                        break;
+                    case (byte)']': // EMPTY_LIST
+                    case (byte)')': // EMPTY_TUPLE
+                        Push(new List<object?>());
+                        break;
+                    case (byte)'X': // BINUNICODE
+                        Push(ReadUtf8(ReadUInt32Length()));
+                        break;
+                    case 0x8C: // SHORT_BINUNICODE
+                        Push(ReadUtf8(ReadByte()));
+                        break;
+                    case 0x8D: // BINUNICODE8
+                        Push(ReadUtf8(ReadBoundedLength(ReadUInt64())));
+                        break;
+                    case (byte)'V': // UNICODE
+                        Push(UnescapeQuotedText(ReadLine()));
+                        break;
+                    case (byte)'T': // BINSTRING
+                    case (byte)'B': // BINBYTES
+                        Push(ReadBytes(ReadUInt32Length()));
+                        break;
+                    case (byte)'U': // SHORT_BINSTRING
+                    case (byte)'C': // SHORT_BINBYTES
+                        Push(ReadBytes(ReadByte()));
+                        break;
+                    case 0x8E: // BINBYTES8
+                    case 0x96: // BYTEARRAY8
+                        Push(ReadBytes(ReadBoundedLength(ReadUInt64())));
+                        break;
+                    case (byte)'S': // STRING
+                        Push(Encoding.UTF8.GetBytes(TrimMatchingQuotes(ReadLine())));
+                        break;
+                    case (byte)'N':
+                        Push(null);
+                        break;
+                    case 0x88:
+                        Push(true);
+                        break;
+                    case 0x89:
+                        Push(false);
+                        break;
+                    case (byte)'J':
+                        Push((long)ReadInt32());
+                        break;
+                    case (byte)'K':
+                        Push((long)ReadByte());
+                        break;
+                    case (byte)'M':
+                        Push((long)ReadUInt16());
+                        break;
+                    case 0x8A: // LONG1
+                        Push(ReadLong(ReadByte()));
+                        break;
+                    case 0x8B: // LONG4
+                        Push(ReadLong(ReadUInt32Length()));
+                        break;
+                    case (byte)'I':
+                    case (byte)'L':
+                        Push(ParseTextInteger(ReadLine()));
+                        break;
+                    case (byte)'G':
+                        Push(BitConverter.Int64BitsToDouble(BinaryPrimitives.ReadInt64BigEndian(ReadSpan(8))));
+                        break;
+                    case (byte)'F':
+                        _ = double.TryParse(ReadLine(), NumberStyles.Float, CultureInfo.InvariantCulture, out var number);
+                        Push(number);
+                        break;
+                    case (byte)'t':
+                        Push(TakeAfterMark());
+                        break;
+                    case 0x85:
+                        Push(new List<object?> { Pop() });
+                        break;
+                    case 0x86:
+                        Push(PopTuple(2));
+                        break;
+                    case 0x87:
+                        Push(PopTuple(3));
+                        break;
+                    case (byte)'l':
+                        Push(TakeAfterMark());
+                        break;
+                    case (byte)'d':
+                        Push(ToDictionary(TakeAfterMark()));
+                        break;
+                    case (byte)'a':
+                        AppendOne();
+                        break;
+                    case (byte)'e':
+                        AppendMany();
+                        break;
+                    case (byte)'s':
+                        SetOne();
+                        break;
+                    case (byte)'u':
+                        SetMany();
+                        break;
+                    case (byte)'q':
+                        StoreMemo(ReadByte());
+                        break;
+                    case (byte)'r':
+                        StoreMemo(checked((int)ReadUInt32()));
+                        break;
+                    case (byte)'p':
+                        StoreMemo(ParseMemoIndex(ReadLine()));
+                        break;
+                    case (byte)'h':
+                        LoadMemo(ReadByte());
+                        break;
+                    case (byte)'j':
+                        LoadMemo(checked((int)ReadUInt32()));
+                        break;
+                    case (byte)'g':
+                        LoadMemo(ParseMemoIndex(ReadLine()));
+                        break;
+                    case 0x94: // MEMOIZE
+                        StoreMemo(_nextMemoIndex);
+                        break;
+                    case (byte)'0': // POP
+                        _ = Pop();
+                        break;
+                    case (byte)'1': // POP_MARK
+                        _ = TakeAfterMark();
+                        break;
+                    case (byte)'2': // DUP
+                        Push(Peek());
+                        break;
+                    case (byte)'c': // GLOBAL
+                    case (byte)'i': // INST
+                    case (byte)'o': // OBJ
+                    case (byte)'R': // REDUCE
+                    case (byte)'b': // BUILD
+                    case 0x81: // NEWOBJ
+                    case 0x82: // EXT1
+                    case 0x83: // EXT2
+                    case 0x84: // EXT4
+                    case 0x92: // NEWOBJ_EX
+                    case 0x93: // STACK_GLOBAL
+                        throw new InvalidDataException(
+                            $"Executable pickle opcode 0x{opcode:X2} is forbidden in an RPA index.");
+                    default:
+                        throw new InvalidDataException($"Unsupported RPA pickle opcode 0x{opcode:X2}.");
+                }
+            }
+
+            throw new InvalidDataException("RPA pickle has no STOP opcode.");
+        }
+
+        private static IEnumerable<List<object?>> EnumerateTuples(object? value)
+        {
+            if (value is not List<object?> list)
+            {
+                yield break;
+            }
+
+            if (list.Count >= 2 && TryInteger(list[0], out _) && TryInteger(list[1], out _))
+            {
+                yield return list;
+                yield break;
+            }
+
+            foreach (var item in list)
+            {
+                if (item is List<object?> tuple)
+                {
+                    yield return tuple;
+                }
+            }
+        }
+
+        private static bool TryInteger(object? value, out long number)
+        {
+            switch (value)
+            {
+                case long longValue:
+                    number = longValue;
+                    return true;
+                case int intValue:
+                    number = intValue;
+                    return true;
+                default:
+                    number = 0;
+                    return false;
+            }
+        }
+
+        private void AppendOne()
+        {
+            var value = Pop();
+            if (Peek() is not List<object?> list)
+            {
+                throw new InvalidDataException("APPEND target is not a list.");
+            }
+
+            list.Add(value);
+        }
+
+        private void AppendMany()
+        {
+            var values = TakeAfterMark();
+            if (Peek() is not List<object?> list)
+            {
+                throw new InvalidDataException("APPENDS target is not a list.");
+            }
+
+            list.AddRange(values);
+        }
+
+        private void SetOne()
+        {
+            var value = Pop();
+            var key = ReadDictionaryKey(Pop());
+            if (Peek() is not Dictionary<string, object?> dictionary)
+            {
+                throw new InvalidDataException("SETITEM target is not a dictionary.");
+            }
+
+            dictionary[key] = value;
+        }
+
+        private void SetMany()
+        {
+            var values = TakeAfterMark();
+            if (Peek() is not Dictionary<string, object?> dictionary || values.Count % 2 != 0)
+            {
+                throw new InvalidDataException("Invalid SETITEMS payload.");
+            }
+
+            for (var index = 0; index < values.Count; index += 2)
+            {
+                dictionary[ReadDictionaryKey(values[index])] = values[index + 1];
+            }
+        }
+
+        private static Dictionary<string, object?> ToDictionary(IReadOnlyList<object?> values)
+        {
+            if (values.Count % 2 != 0)
+            {
+                throw new InvalidDataException("Invalid DICT payload.");
+            }
+
+            var result = new Dictionary<string, object?>(StringComparer.Ordinal);
+            for (var index = 0; index < values.Count; index += 2)
+            {
+                result[ReadDictionaryKey(values[index])] = values[index + 1];
+            }
+
+            return result;
+        }
+
+        private static string ReadDictionaryKey(object? value)
+        {
+            return value switch
+            {
+                string text => text,
+                byte[] bytes => StrictUtf8.GetString(bytes),
+                _ => throw new InvalidDataException("RPA dictionary key is not text."),
+            };
+        }
+
+        private List<object?> PopTuple(int count)
+        {
+            if (_stack.Count < count)
+            {
+                throw new InvalidDataException("Truncated tuple.");
+            }
+
+            var result = _stack.GetRange(_stack.Count - count, count);
+            _stack.RemoveRange(_stack.Count - count, count);
+            return result;
+        }
+
+        private List<object?> TakeAfterMark()
+        {
+            var mark = _stack.FindLastIndex(value => ReferenceEquals(value, Mark));
+            if (mark < 0)
+            {
+                throw new InvalidDataException("Pickle MARK is missing.");
+            }
+
+            var result = _stack.GetRange(mark + 1, _stack.Count - mark - 1);
+            _stack.RemoveRange(mark, _stack.Count - mark);
+            return result;
+        }
+
+        private void StoreMemo(int index)
+        {
+            if (index < 0 || index > 1_000_000)
+            {
+                throw new InvalidDataException("Pickle memo index is out of range.");
+            }
+
+            _memo[index] = Peek();
+            _nextMemoIndex = Math.Max(_nextMemoIndex, index + 1);
+        }
+
+        private void LoadMemo(int index)
+        {
+            if (!_memo.TryGetValue(index, out var value))
+            {
+                throw new InvalidDataException("Pickle memo reference is missing.");
+            }
+
+            Push(value);
+        }
+
+        private void Push(object? value)
+        {
+            if (_stack.Count >= 1_000_000)
+            {
+                throw new InvalidDataException("Pickle stack limit exceeded.");
+            }
+
+            _stack.Add(value);
+        }
+
+        private object? Pop()
+        {
+            var value = Peek();
+            _stack.RemoveAt(_stack.Count - 1);
+            return value;
+        }
+
+        private object? Peek()
+        {
+            return _stack.Count == 0
+                ? throw new InvalidDataException("Pickle stack underflow.")
+                : _stack[^1];
+        }
+
+        private long ReadLong(int length)
+        {
+            if (length is < 0 or > 32)
+            {
+                throw new InvalidDataException("Pickle integer is too large.");
+            }
+
+            var value = new BigInteger(ReadBytes(length), isUnsigned: false, isBigEndian: false);
+            return checked((long)value);
+        }
+
+        private static long ParseTextInteger(string text)
+        {
+            text = text.TrimEnd('L');
+            if (text == "00")
+            {
+                return 0;
+            }
+
+            if (text == "01")
+            {
+                return 1;
+            }
+
+            if (long.TryParse(
+                    text,
+                    NumberStyles.Integer,
+                    CultureInfo.InvariantCulture,
+                    out var value))
+            {
+                return value;
+            }
+
+            throw new InvalidDataException("Invalid textual pickle integer.");
+        }
+
+        private static int ParseMemoIndex(string text)
+        {
+            if (int.TryParse(
+                    text,
+                    NumberStyles.None,
+                    CultureInfo.InvariantCulture,
+                    out var value))
+            {
+                return value;
+            }
+
+            throw new InvalidDataException("Invalid textual pickle memo index.");
+        }
+
+        private int ReadUInt32Length() => ReadBoundedLength(ReadUInt32());
+
+        private static int ReadBoundedLength(ulong length)
+        {
+            if (length > MaximumTextFileBytes)
+            {
+                throw new InvalidDataException("Pickle payload exceeds the scanner limit.");
+            }
+
+            return (int)length;
+        }
+
+        private string ReadUtf8(int length) => StrictUtf8.GetString(ReadBytes(length));
+
+        private byte[] ReadBytes(int length) => ReadSpan(length).ToArray();
+
+        private ReadOnlySpan<byte> ReadSpan(int length)
+        {
+            if (length < 0 || length > _data.Length - _position)
+            {
+                throw new InvalidDataException("Truncated pickle operand.");
+            }
+
+            var span = _data.AsSpan(_position, length);
+            _position += length;
+            return span;
+        }
+
+        private byte ReadByte()
+        {
+            if (_position >= _data.Length)
+            {
+                throw new InvalidDataException("Truncated pickle opcode.");
+            }
+
+            return _data[_position++];
+        }
+
+        private ushort ReadUInt16() => BinaryPrimitives.ReadUInt16LittleEndian(ReadSpan(2));
+
+        private uint ReadUInt32() => BinaryPrimitives.ReadUInt32LittleEndian(ReadSpan(4));
+
+        private ulong ReadUInt64() => BinaryPrimitives.ReadUInt64LittleEndian(ReadSpan(8));
+
+        private int ReadInt32() => BinaryPrimitives.ReadInt32LittleEndian(ReadSpan(4));
+
+        private string ReadLine()
+        {
+            var start = _position;
+            while (_position < _data.Length && _data[_position] != '\n')
+            {
+                _position++;
+            }
+
+            if (_position >= _data.Length)
+            {
+                throw new InvalidDataException("Unterminated pickle line.");
+            }
+
+            var line = Encoding.UTF8.GetString(_data, start, _position - start);
+            _position++;
+            return line;
+        }
+    }
+
+    private readonly record struct QuotedText(int Start, int End, string Text);
+
+    private sealed class CatalogDocument
+    {
+        public int SchemaVersion { get; set; } = CatalogSchemaVersion;
+
+        public List<CatalogEntry> Entries { get; set; } = [];
+    }
+}

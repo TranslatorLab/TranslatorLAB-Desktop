@@ -1,0 +1,19 @@
+TranslatorLAB | 边玩边译
+Copyright (c) TranslatorLAB contributors
+Official source: https://github.com/TranslatorLab/TranslatorLAB-Desktop
+Voluntary support: https://ko-fi.com/translatorlab
+
+TranslatorLAB's original software in this source tree is free software under
+GNU GPL version 3 only (SPDX-License-Identifier: GPL-3.0-only). See LICENSE.
+It is provided without warranty. Preserve notices, mark modifications and
+their dates, and provide corresponding source as required by the GPL.
+This grant also covers the original TranslatorLAB software corresponding
+to 1.4.86. It supersedes earlier redistribution restrictions for that code.
+
+Under GPL section 7(c), do not misrepresent the origin of this material.
+Under section 7(e), this license grants no trademark rights. Forks may
+modify and redistribute the code. Do not claim to be an official build or
+imply endorsement. Third-party material retains its own terms.
+
+本项目自研代码按 GPL 第三版授权。允许修改和分发，须遵守许可证，
+保留声明并标注修改及日期。不得冒充官方。第三方材料保留各自授权。

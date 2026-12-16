@@ -1,0 +1,2 @@
+The packaged x64 winhttp.dll is from the upstream Windows release of Unity Doorstop 4.6.0, licensed under LGPL-2.1. The source is available at https://github.com/NeighTools/UnityDoorstop/tree/v4.6.0.
+The verified upstream archive is https://github.com/NeighTools/UnityDoorstop/releases/download/v4.6.0/doorstop_win_release_4.6.0.zip. SHA-256 is d423e73e4a92cb168565ac53031f04082daa17133057e53c24343d580c260b25.
