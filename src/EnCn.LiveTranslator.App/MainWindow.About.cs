@@ -65,7 +65,7 @@ public partial class MainWindow
             Margin = new Thickness(0, -4, 0, 0)
         });
 
-        body.Children.Add(new TextBlock { Text = UiText("© TranslatorLAB · 免费离线使用，赞助自愿。原包转载须注明官方来源，详见 NOTICE.txt。"), TextWrapping = TextWrapping.Wrap, FontSize = 13 });
+        body.Children.Add(new TextBlock { Text = UiText("© TranslatorLAB · 免费离线使用，赞助自愿。GPL-3.0-only · 详见 NOTICE.txt。"), TextWrapping = TextWrapping.Wrap, FontSize = 13 });
         return new ContentDialog
         {
             XamlRoot = RootGrid.XamlRoot, RequestedTheme = RootGrid.ActualTheme,

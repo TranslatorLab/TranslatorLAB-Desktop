@@ -1,5 +1,23 @@
 [
   {
+    "Version": "1.4.87",
+    "Date": "2026-12-17",
+    "Text": {
+      "zh-Hans": [
+        "新增开发者工具，可翻译 Ren’Py 模板、RPG Maker 项目及 Unity 和 Godot 的语言表。",
+        "可以选用本机模型或自己的 API，导出结果不会改动原项目。"
+      ],
+      "zh-Hant": [
+        "新增開發者工具，可翻譯 Ren’Py 範本、RPG Maker 專案及 Unity 和 Godot 的語言表。",
+        "可選用本機模型或自己的 API，匯出結果不會改動原專案。"
+      ],
+      "en": [
+        "The new developer tool translates Ren’Py templates, RPG Maker projects, and Unity and Godot localization tables.",
+        "Choose a local model or your own API. Exporting leaves your original project unchanged."
+      ]
+    }
+  },
+  {
     "Version": "1.4.86",
     "Date": "2026-12-17",
     "Text": {

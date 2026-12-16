@@ -4,7 +4,7 @@ Free, local-first game translation for Windows x64. Play in your own language, p
 
 免费开源的游戏翻译工具。可使用本机 HY 模型，也可为单次游戏选择兼容的 API。程序保留原始游戏，工作数据放在本机资料库中。欢迎用自己制作的最小样例报告问题。
 
-[Developers](CONTRIBUTING.md) · [Engine support](ENGINES.md) · [Language packs](https://github.com/TranslatorLab/Languages) · [Model adapters](https://github.com/TranslatorLab/Models) · [Signed updates](https://github.com/TranslatorLab/Updates) · [Optional tips](https://ko-fi.com/translatorlab)
+[Create language packs · 制作语言包](CREATOR.md) · [Developers](CONTRIBUTING.md) · [Engine support](ENGINES.md) · [Language packs](https://github.com/TranslatorLab/Languages) · [Model adapters](https://github.com/TranslatorLab/Models) · [Signed updates](https://github.com/TranslatorLab/Updates) · [Optional tips](https://ko-fi.com/translatorlab)
 
 ## Start here
 

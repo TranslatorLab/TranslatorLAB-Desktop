@@ -92,15 +92,27 @@ public partial class MainWindow
         if(_previewMode || !CanUpdate || _preparingHy)return;
         if(_selectedProject==null){UpdateStatus(UiText("先添加一个游戏项目"));return;}
         var project=_selectedProject.Id;
+        try
+        {
+            var adapter=await AskApiAsync(_selectedProject.DisplayName,false);
+            if(adapter==null || !CanUpdate || _selectedProject?.Id!=project)return;
+            SettingsOverlay.Visibility=Visibility.Collapsed;
+            await StartSessionAsync(false,adapter);
+        }
+        catch(Exception){if(!_windowClosed)UpdateStatus("API · "+UiText("请求失败"));}
+    }
+
+    private async Task<ChatAdapter?> AskApiAsync(string title,bool creator)
+    {
         var endpoint=new TextBox{Header="API Base URL",PlaceholderText="http://127.0.0.1:11434/v1",MaxLength=512};
         var model=new TextBox{Header="Model ID",MaxLength=160};
         var secret=new PasswordBox{Header="API Key · Bearer",MaxLength=4096};
         var limit=new NumberBox{Header=UiText("本次最多请求次数"),Value=20,Minimum=1,Maximum=10000,SpinButtonPlacementMode=NumberBoxSpinButtonPlacementMode.Compact};
-        var consent=new CheckBox{Content=new TextBlock{Text=UiText("仅本次游戏使用此 API。游戏文本（包括后台预翻）将发送到上方地址，可能产生费用。密钥不会保存。"),TextWrapping=TextWrapping.Wrap}};
+        var consent=new CheckBox{Content=new TextBlock{Text=UiText(creator?"将待翻译的项目文本发送到此 API，可能产生费用。仅本次任务有效，密钥不会保存。":"仅本次游戏使用此 API。游戏文本（包括后台预翻）将发送到上方地址，可能产生费用。密钥不会保存。"),TextWrapping=TextWrapping.Wrap}};
         var body=new StackPanel{Spacing=10,MaxWidth=420};
         foreach(var control in new Control[]{endpoint,model,secret,limit,consent})body.Children.Add(control);
         body.Children.Add(new HyperlinkButton{Content="GitHub · API ↗",NavigateUri=RegistryPage});
-        var dialog=UpdateDialog("API · "+_selectedProject.DisplayName,new ScrollViewer{Content=body,MaxHeight=450},"开始当前项目翻译");
+        var dialog=UpdateDialog("API · "+title,new ScrollViewer{Content=body,MaxHeight=450},creator?"翻译并导出":"开始当前项目翻译");
         dialog.IsPrimaryButtonEnabled=false;
         consent.Checked+=(_,_)=>dialog.IsPrimaryButtonEnabled=true;
         consent.Unchecked+=(_,_)=>dialog.IsPrimaryButtonEnabled=false;
@@ -114,15 +126,7 @@ public partial class MainWindow
             }
             catch {e.Cancel=true;dialog.Title="API · URL / Model ID / 1–10000";}
         };
-        try
-        {
-            var answer=await dialog.ShowAsync();
-            if(answer!=ContentDialogResult.Primary || adapter==null || !CanUpdate || _selectedProject?.Id!=project)return;
-            secret.Password="";
-            SettingsOverlay.Visibility=Visibility.Collapsed;
-            await StartSessionAsync(false,adapter);
-        }
-        catch(Exception){if(!_windowClosed)UpdateStatus("API · "+UiText("请求失败"));}
+        try { return await dialog.ShowAsync()==ContentDialogResult.Primary?adapter:null; }
         finally {secret.Password="";}
     }
 }
