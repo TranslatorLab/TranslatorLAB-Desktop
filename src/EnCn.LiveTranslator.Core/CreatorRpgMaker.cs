@@ -36,7 +36,7 @@ internal static class CreatorRpgMaker
     };
 
     internal static async Task<int> ExportAsync(string inputDirectory, string outputZip,
-        Func<string, CancellationToken, Task<string>> translate, CancellationToken token)
+        Func<string, CancellationToken, Task<string>> translate, CancellationToken token, CreatorBatch? batch = null, RpgMakerReuse? reuse = null)
     {
         ArgumentNullException.ThrowIfNull(translate);
         token.ThrowIfCancellationRequested();
@@ -48,6 +48,29 @@ internal static class CreatorRpgMaker
                 StringComparison.OrdinalIgnoreCase) || Path.GetFileName(destination).Contains(':'))
             throw new IOException("The export must be outside the source project.");
 
+        var files = Collect(root, token);
+        var output = new FileStream(destination, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        try
+        {
+            using (output)
+                return await WriteFiles(root, files, output, translate, token, batch,reuse).ConfigureAwait(false);
+        }
+        catch
+        {
+            File.Delete(destination);
+            throw;
+        }
+    }
+
+    internal static Task<int> WriteAsync(string root, Stream output, CreatorBatch batch, CancellationToken token,RpgMakerReuse? reuse=null)
+    {
+        root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
+        CheckPath(root);
+        return WriteFiles(root, Collect(root, token), output, batch.Translate, token, batch,reuse);
+    }
+
+    private static List<string> Collect(string root, CancellationToken token)
+    {
         var www = Path.Combine(root, "www");
         if (Directory.Exists(www)) CheckPath(www);
         var data = Path.Combine(Directory.Exists(Path.Combine(www, "data")) ? www : root, "data");
@@ -60,47 +83,80 @@ internal static class CreatorRpgMaker
             if (!Path.GetExtension(path).Equals(".json", StringComparison.OrdinalIgnoreCase)) continue;
             var name = Path.GetFileNameWithoutExtension(path);
             if (!Columns.ContainsKey(name) && !Map.IsMatch(name) &&
-                name.ToUpperInvariant() is not ("COMMONEVENTS" or "TROOPS" or "SYSTEM")) continue;
+                name.ToUpperInvariant() is not ("COMMONEVENTS" or "TROOPS" or "SYSTEM" or "QUESTS")) continue;
             CheckPath(path);
             var bytes = new FileInfo(path).Length;
+            if (name.Equals("Quests",StringComparison.OrdinalIgnoreCase) && bytes>64L*1024*1024) continue;
             if (files.Count >= 4096 || bytes > 64L * 1024 * 1024 || (totalBytes += bytes) > 512L * 1024 * 1024)
                 throw new InvalidDataException("RPG Maker data exceeds the export limit.");
             files.Add(path);
         }
         if (files.Count == 0) throw new InvalidDataException("No supported RPG Maker data found.");
-        var worker = new Worker(translate, token);
-        var output = new FileStream(destination, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-        try
+        return files;
+    }
+
+    private static async Task<int> WriteFiles(string root, List<string> files, Stream output,
+        Func<string, CancellationToken, Task<string>> translate, CancellationToken token, CreatorBatch? batch,RpgMakerReuse? reuse=null)
+    {
+        var worker = new Worker(translate, token, batch,reuse);
+        using (var zip = new ZipArchive(output, ZipArchiveMode.Create, leaveOpen: true))
         {
-            using (output)
-            using (var zip = new ZipArchive(output, ZipArchiveMode.Create))
+            foreach (var path in files.Order(StringComparer.Ordinal))
             {
-                foreach (var path in files.Order(StringComparer.Ordinal))
+                token.ThrowIfCancellationRequested();
+                CheckPath(path);
+                JsonNode json;
+                bool optional=Path.GetFileNameWithoutExtension(path).Equals("Quests",StringComparison.OrdinalIgnoreCase);
+                try
                 {
-                    token.ThrowIfCancellationRequested();
-                    CheckPath(path);
-                    JsonNode json;
-                    using (var input = File.OpenRead(path))
+                    using var input = File.OpenRead(path);
+                    var parsed=await JsonNode.ParseAsync(input, cancellationToken: token).ConfigureAwait(false);
+                    if(optional && parsed is not JsonArray)continue;
+                    if(optional)
                     {
-                        json = await JsonNode.ParseAsync(input, cancellationToken: token).ConfigureAwait(false)
-                            ?? throw new InvalidDataException("Empty RPG Maker data.");
+                        // JsonNode materializes keys lazily. Reject duplicate quest
+                        // keys before provider calls or modifications to any row.
+                        try
+                        {
+                            foreach(var row in ((JsonArray)parsed!).OfType<JsonObject>())
+                            {
+                                token.ThrowIfCancellationRequested();
+                                _=row.Count;
+                            }
+                        }
+                        catch(ArgumentException){continue;}
                     }
-                    var previous = worker.Count;
-                    await worker.Process(Path.GetFileNameWithoutExtension(path), json).ConfigureAwait(false);
-                    if (previous == worker.Count) continue;
-                    var relative = Path.GetRelativePath(root, path).Replace('\\', '/');
-                    using var entry = zip.CreateEntry(relative, CompressionLevel.Optimal).Open();
-                    await JsonSerializer.SerializeAsync(entry, json, cancellationToken: token).ConfigureAwait(false);
+                    json=parsed ?? throw new InvalidDataException("Empty RPG Maker data.");
                 }
+                catch(JsonException) when(optional)
+                {
+                    // Unrelated plugins can own a nonstandard file of the same name.
+                    continue;
+                }
+                // Use the same schema walk for discovery and rendering. Limit pending
+                // strings to one database file and keep the project-wide cache.
+                if (batch?.CanBatch == true)
+                {
+                    var pending = new List<string>();
+                    var scan = new Worker((text, _) =>
+                    {
+                        pending.Add(text);
+                        return Task.FromResult(text);
+                    }, token, batch,reuse,discovery:true);
+                    await scan.Process(Path.GetFileNameWithoutExtension(path), json).ConfigureAwait(false);
+                    await batch.PrepareAsync(pending, token).ConfigureAwait(false);
+                }
+                var previous = worker.Count;
+                await worker.Process(Path.GetFileNameWithoutExtension(path), json).ConfigureAwait(false);
+                if (previous == worker.Count) continue;
+                var relative = Path.GetRelativePath(root, path).Replace('\\', '/');
+                using var entry = zip.CreateEntry(relative, CompressionLevel.Optimal).Open();
+                await JsonSerializer.SerializeAsync(entry, json, cancellationToken: token).ConfigureAwait(false);
             }
-            token.ThrowIfCancellationRequested();
-            return worker.Count;
+            reuse?.Write(zip,token,worker.Count);
         }
-        catch
-        {
-            File.Delete(destination);
-            throw;
-        }
+        token.ThrowIfCancellationRequested();
+        return worker.Count;
     }
 
     private static void CheckPath(string path)
@@ -110,13 +166,54 @@ internal static class CreatorRpgMaker
                 throw new IOException("Linked paths are not supported in RPG Maker exports.");
     }
 
-    private sealed class Worker(Func<string, CancellationToken, Task<string>> translate, CancellationToken token)
+    internal static bool SafeFragment(string target) =>
+        !string.IsNullOrWhiteSpace(target) && !target.Any(char.IsControl) && !Control.IsMatch(target);
+
+    // Only a recognized name box has a translatable interior. Keep its
+    // boundaries as separate controls so the final comparison covers both
+    // the frame and any variables, colour codes or font codes inside it.
+    private static readonly Regex NameControl = new(
+        Control.ToString()+@"|\[[^\]\r\n]*\]", Control.Options, Control.MatchTimeout);
+
+    private static IEnumerable<(int Index,string Value,bool InsideName)> Controls(string source,bool insideName=false)
+    {
+        foreach (Match match in (insideName ? NameControl : Control).Matches(source))
+        {
+            if (!insideName && RpgMakerTextSyntax.TryReadNameBox(source,match.Index,out var box)
+                && box.Length==match.Length)
+            {
+                int start=match.Index+box.PrefixLength;
+                string body=source.Substring(start,box.BodyLength);
+                if (RpgMakerTextSyntax.HasVisibleName(body))
+                {
+                    yield return (match.Index,source.Substring(match.Index,box.PrefixLength),false);
+                    foreach(var inner in Controls(body,true))
+                        yield return (start+inner.Index,inner.Value,true);
+                    yield return (start+box.BodyLength,">",true);
+                    continue;
+                }
+            }
+            int length=RpgMakerTextSyntax.FontCodeLength(source,match.Index);
+            bool split=length>0 && match.Length>length && match.Value[^1] is not (']' or '>');
+            yield return (match.Index,split ? source.Substring(match.Index,length) : match.Value,insideName);
+        }
+    }
+
+    internal static bool SafeNameFragment(string value) =>
+        SafeFragment(value) && value.AsSpan().IndexOfAny("<>[]")<0 && RpgMakerTextSyntax.HasVisibleName(value);
+
+    internal sealed class Worker(Func<string, CancellationToken, Task<string>> translate, CancellationToken token, CreatorBatch? batch=null,RpgMakerReuse? reuse=null,bool discovery=false)
     {
         public int Count { get; private set; }
 
         public async Task Process(string name, JsonNode root)
         {
-            if (Map.IsMatch(name))
+            if (name.Equals("Quests",StringComparison.OrdinalIgnoreCase))
+            {
+                foreach(var value in RpgMakerQuestTable.VisibleFields(root,token))
+                    await Field(value);
+            }
+            else if (Map.IsMatch(name))
             {
                 await Field(root["displayName"]);
                 foreach (var evt in Objects(root["events"])) await Pages(evt);
@@ -191,7 +288,7 @@ internal static class CreatorRpgMaker
                                   && i >= 0 && i < branch.Labels.Count
                                   && branch.Labels[i] is JsonValue label && label.TryGetValue<string>(out var text)
                                   && args[1] is JsonValue mirror && mirror.TryGetValue<string>(out var oldLabel)
-                                  && oldLabel == branch.Original[i]:
+                                  && oldLabel == branch.Original[i] && oldLabel != text:
                         args[1] = text;
                         break;
                 }
@@ -202,30 +299,66 @@ internal static class CreatorRpgMaker
         {
             if (node is not JsonValue value || !value.TryGetValue<string>(out var source)) return;
             token.ThrowIfCancellationRequested();
+            var key=reuse==null ? "" : RpgMakerReuse.Key(source);
+            var old=reuse?.Find(key);
+            if(discovery && old!=null)return;
+            List<string>? parts=reuse!=null && !discovery ? new() : null;
+            async Task<string> TranslatePart(string text)
+            {
+                if(old!=null && parts!.Count>=old.Length)throw new InvalidDataException("Missing RPG Maker fragment.");
+                var reply=old==null ? await translate(text,token).ConfigureAwait(false) : old[parts!.Count];
+                parts?.Add(reply);
+                return reply;
+            }
+            void Finish()
+            {
+                if(parts==null)return;
+                if(old!=null && old.Length!=parts.Count)throw new InvalidDataException("Extra RPG Maker fragment.");
+                reuse!.Record(key,parts,old!=null);
+                if(old!=null)batch?.ReportReuse();
+            }
+            if (RpgMakerTextSyntax.TryNarration(source,out var left,out var right))
+            {
+                var body=source[left..right];
+                batch?.RegisterNarration(body);
+                var draft=await TranslatePart(body).ConfigureAwait(false);
+                token.ThrowIfCancellationRequested();
+                if (!SafeFragment(draft) || !RpgMakerTextSyntax.SafeNarrationBody(draft))
+                    throw new InvalidDataException("Invalid translated RPG Maker narration.");
+                Finish();
+                if (draft.Trim()!=body)
+                {
+                    value.ReplaceWith(source[..left]+draft.Trim()+source[right..]);
+                    Count++;
+                }
+                return;
+            }
             var result = new StringBuilder();
             var start = 0;
-            foreach (Match match in Control.Matches(source))
+            foreach (var match in Controls(source))
             {
-                await AppendText(source[start..match.Index]);
+                await AppendText(source[start..match.Index],match.InsideName);
                 result.Append(match.Value);
-                start = match.Index + match.Length;
+                start = match.Index + match.Value.Length;
             }
             await AppendText(source[start..]);
             var translated = result.ToString();
+            Finish();
             if (translated == source) return;
-            if (!Control.Matches(source).Select(m => m.Value).SequenceEqual(Control.Matches(translated).Select(m => m.Value)))
+            if (!Controls(source).Select(m => m.Value).SequenceEqual(Controls(translated).Select(m => m.Value)))
                 throw new InvalidDataException("Translation changed RPG Maker control codes.");
             value.ReplaceWith(translated);
             Count++;
 
-            async Task AppendText(string fragment)
+            async Task AppendText(string fragment,bool insideName=false)
             {
                 if (!fragment.Any(char.IsLetter)) { result.Append(fragment); return; }
                 var plain = fragment.Trim();
                 var offset = fragment.Length - fragment.TrimStart().Length;
-                var target = await translate(plain, token).ConfigureAwait(false);
+                if (insideName) batch?.RegisterNameFragment(plain);
+                var target = await TranslatePart(plain).ConfigureAwait(false);
                 token.ThrowIfCancellationRequested();
-                if (string.IsNullOrWhiteSpace(target) || target.Any(char.IsControl))
+                if (!(insideName ? SafeNameFragment(target) : SafeFragment(target)))
                     throw new InvalidDataException("Invalid translated RPG Maker text.");
                 result.Append(fragment.AsSpan(0, offset)).Append(target.Trim()).Append(fragment.AsSpan(offset + plain.Length));
             }

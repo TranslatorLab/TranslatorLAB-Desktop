@@ -102,6 +102,9 @@ internal static partial class GameDetector
         var modeLife = ModeLifeGameAdapter.TryDetect(fullPath, root);
         if (modeLife is not null) return modeLife;
 
+        if(UnityCaptionSource.Find(fullPath)!=null)
+            throw new InvalidOperationException("此 Unity IL2CPP 版本可使用区域字幕。请自行打开游戏，再选择游戏窗口。");
+
         var unity = TryDetectUnityMono(fullPath, root);
         if (unity is not null)
         {

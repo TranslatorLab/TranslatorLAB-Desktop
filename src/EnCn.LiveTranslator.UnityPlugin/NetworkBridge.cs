@@ -25,6 +25,7 @@ namespace EnCn.LiveTranslator.UnityPlugin
 
         public void Start()
         {
+            if (_port==0) return;
             _running = true;
             _thread = new Thread(Run) { IsBackground = true, Name = "EnCnUnityTranslatorBridge" };
             _thread.Start();
@@ -45,7 +46,7 @@ namespace EnCn.LiveTranslator.UnityPlugin
 
         public void Send(WireMessage message)
         {
-            _outbound.Enqueue(message);
+            if (_port!=0) _outbound.Enqueue(message);
         }
 
         public bool TryReceive(out WireMessage message)
@@ -100,7 +101,7 @@ namespace EnCn.LiveTranslator.UnityPlugin
                                 }
                                 catch
                                 {
-                                    _outbound.Enqueue(message);
+                                    if (_port!=0) _outbound.Enqueue(message);
                                     throw;
                                 }
                             }

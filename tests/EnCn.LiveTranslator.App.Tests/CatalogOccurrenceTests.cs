@@ -8,6 +8,85 @@ namespace EnCn.LiveTranslator.App.Tests;
 public sealed class CatalogOccurrenceTests
 {
     [Fact]
+    public async Task SourceCatalogAndCreatorShareLogicalLinesWithoutPrivateArguments()
+    {
+        using var fixture=new FixtureDirectory();
+        fixture.Write("game/story.rpy",""""
+            define paths = (
+                "This is a private configuration entry."
+            )
+            label start:
+                "Speaker" "Meet me
+                    at the gate."
+                e """First paragraph.
+
+                    Second paragraph."""
+                show text "One month later.":
+                    xalign 0.5
+                show expression Text("Chapter two.", font="Never translate this")
+                menu:
+                    "Go ahead" if ready:
+                        pass
+            screen options():
+                textbutton _("New game") action ShowMenu("Internal panel name")
+                text "Total score: " + str(points)
+            init python:
+                thing = _("Do not send this string.")
+            """");
+        fixture.Write("game/zz_translatorlab_switch.rpy","label start:\n    \"Generated helper.\"\n");
+        var scan=await CreatorRenPy.ScanProjectAsync(fixture.Path,default);
+        var live=new GameTextCatalogScanner().ScanDirectory(fixture.Path,GameEngineKind.RenPy);
+        string[] expected=["Meet me at the gate.","First paragraph.","Second paragraph.",
+            "One month later.","Chapter two.","Go ahead","New game"];
+        Assert.Equal(expected,scan.Lines.Keys);
+        Assert.Equal(expected.Order(),live.Select(e=>e.Text).Order());
+        Assert.Contains(live,e=>e.Node=="line:5" && e.Context=="label:start" && e.Text==expected[0]);
+        Assert.Contains(live,e=>e.Kind=="menu" && e.Context=="screen:options" && e.Text=="New game");
+        Assert.Contains(live,e=>e.Kind=="menu" && e.Text=="Go ahead");
+    }
+
+    [Fact]
+    public void SourceLayerOffsetsAndQuotedNamesKeepTheActualDialogue()
+    {
+        var entries=new List<CatalogEntry>();
+        GameTextCatalogScanner.ScanRenPyLines(["# comment","    \"Narrator\" \"The journey","        begins.\""],
+            "game/tl/en/scene.rpy","translate:chapter",entries,default,41);
+        var row=Assert.Single(entries);
+        Assert.Equal("The journey begins.",row.Text);
+        Assert.Equal("line:43",row.Node);
+        Assert.Equal("translate:chapter",row.Context);
+    }
+
+    [Fact]
+    public void SourceAndBytecodeWithRepeatedTextUseTheExactLineInTheLongestPath()
+    {
+        const string src="game/archive.rpa!chapter/story.rpy";
+        var index=new CatalogSourceBatchIndex([
+            Entry("dialogue","Repeated line.","game/story.rpy","line:77"),
+            Entry("dialogue","Repeated line.",src+"c","pickle@0x10"),
+            Entry("dialogue","Repeated line.",src,"line:77"),
+            Entry("dialogue","Another paragraph.",src,"line:77"),
+            Entry("dialogue","Repeated line.",src,"line:2"),
+            Entry("dialogue","Last line.",src,"line:100")
+        ]);
+        Assert.True(index.TryResolveAnchor("dialogue","Repeated line.",@"C:\demo\game\chapter\story.rpy:77:start#say",out var result));
+        Assert.True(result.SourceResolvedFromLocation);
+        Assert.Equal(src,result.Batch.Source);
+        Assert.Equal("line:77",result.Batch.Entries[result.Ordinal].Node);
+        Assert.False(index.TryResolveAnchor("dialogue","Repeated line.","chapter/story.rpy:78#say",out _));
+    }
+
+    [Fact]
+    public void TwoSourceCopiesWithTheSameOccurrenceStayAmbiguous()
+    {
+        var index=new CatalogSourceBatchIndex([
+            Entry("dialogue","Same line.","game/one.rpa!story.rpy","line:21"),
+            Entry("dialogue","Same line.","game/two.rpa!story.rpy","line:21")
+        ]);
+        Assert.False(index.TryResolveAnchor("dialogue","Same line.","game/story.rpy:21#say",out _));
+    }
+
+    [Fact]
     public async Task RenPyScanRetainsRepeatedOccurrencesAndAnchorsTheRealCurrentLine()
     {
         using var directory = new FixtureDirectory();

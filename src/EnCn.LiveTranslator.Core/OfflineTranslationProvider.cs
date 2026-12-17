@@ -6,7 +6,7 @@ using System.Text.RegularExpressions;
 namespace EnCn.LiveTranslator.App;
 
 /// <summary>Dedicated local MT. Uses the same coordinator, cancellation and cache as online MT.</summary>
-internal sealed class OfflineTranslationProvider : IStreamingTranslationProvider,
+internal sealed class OfflineTranslationProvider : IStreamingTranslationProvider, ILocalRenPySentenceProvider,
     ITranslationProviderCapacity, ITranslationProviderResultQuality, IAsyncDisposable
 {
     private readonly OfflineWorkerClient _worker;
@@ -70,15 +70,42 @@ internal sealed class OfflineTranslationProvider : IStreamingTranslationProvider
                 itemCompleted?.Invoke(new(result.Key, result.Value, TranslationResultQuality.MachineDraft));
             }
         }
-        IReadOnlyList<string> translated = plan.Texts.Count == 0 ? [] : await _worker.TranslateAsync(plan.Texts, settings,
+        var labels=plan.Texts.Select(t=>LocationCodes.Create(t,settings.SourceLanguage)).ToArray();
+        var input=plan.Texts.Select((text,i)=>labels[i]?.Masked??text).ToArray();
+        // Delay only masked items until their final marker counts are known.
+        var held=new Dictionary<int,string>();
+        void Receive(int index,string text)
+        {
+            if((uint)index>=(uint)labels.Length)throw Failure("离线模型返回的译文不完整，本批结果未回填。","INVALID_RESPONSE");
+            if(labels[index]==null)Publish(stream.Accept(index,text));
+            else if(!held.TryAdd(index,text))throw Failure("离线模型返回的译文不完整，本批结果未回填。","INVALID_RESPONSE");
+        }
+        IReadOnlyList<string> raw = input.Length == 0 ? [] : await _worker.TranslateAsync(input, settings,
             () => Report(TranslationRequestStage.ServerInitialized, _worker.DeviceDescription switch
             {
                 "NVIDIA GPU" => "离线模型已加载（NVIDIA GPU）",
                 "CPU" => "离线模型已加载（CPU）",
                 _ => "离线模型已加载（GPU 不可用，已回退 CPU）",
             }),
-            cancellationToken, (index, text) => Publish(stream.Accept(index, text)),
-            plan.GameContexts).ConfigureAwait(false);
+            cancellationToken, Receive,plan.GameContexts).ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
+        if(raw.Count!=labels.Length)throw Failure("离线模型返回的译文不完整，本批结果未回填。","INVALID_RESPONSE");
+        var translated=raw.ToArray();
+        for(int i=0;i<labels.Length;i++)
+        {
+            if(labels[i] is not {} label)continue;
+            if(held.TryGetValue(i,out var partial) && partial!=raw[i])
+                throw Failure("离线模型返回的译文不完整，本批结果未回填。","INVALID_RESPONSE");
+            if(label.Restore(raw[i]) is {} complete){translated[i]=complete;continue;}
+            // If the model changed a marker, translate just the surrounding
+            // prose. The regular placeholder path keeps every label literal.
+            cancellationToken.ThrowIfCancellationRequested();
+            var retry=OfflineTextPlan.Create([label.Fallback],useGamePrompt:true,
+                sourceLanguage:settings.SourceLanguage,targetLanguage:settings.TargetLanguage);
+            var parts=await _worker.TranslateAsync(retry.Texts,settings,()=>{},cancellationToken,
+                gameContexts:retry.GameContexts).ConfigureAwait(false);
+            translated[i]=label.RestoreFallback(retry.Restore(parts)[label.Fallback.Id]);
+        }
         cancellationToken.ThrowIfCancellationRequested();
         Publish(stream.Finish(translated));
         var results = plan.Restore(translated);

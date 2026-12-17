@@ -10,18 +10,28 @@ internal static class RenPyCompiledDialogue
     private sealed class Node(Symbol? type) { public Symbol? Type { get; }=type; }
     private sealed class Fields
     {
+        public Symbol? Display;
+        public List<object?>? Positional,Keywords;
+        public int Line,ScreenLine;
         public string? Say;
         public List<object?>? Choices;
     }
     private sealed record TupleValue(object? First, object? Second);
     private static readonly UTF8Encoding Utf8=new(false,true);
 
-    internal static IReadOnlyList<string> Read(byte[] data,CancellationToken token)
+    internal readonly record struct Visible(string Text,string Kind,int Line,int Offset);
+
+    internal static IReadOnlyList<string> Read(byte[] data,CancellationToken token) =>
+        ReadVisible(data,token,includeMarkers:true).Select(row=>row.Text).ToArray();
+
+    // A live scan already reads explicit markers from Unicode containers.
+    // Return structured rows only after validating the entire graph.
+    internal static IReadOnlyList<Visible> ReadVisible(byte[] data,CancellationToken token,bool includeMarkers=false)
     {
         var stack=new List<object?>();
         var marks=new Stack<int>();
         var memo=new Dictionary<int,object?>();
-        var result=new List<string>();
+        var result=new List<Visible>();
         using var stream=new MemoryStream(data,false);
         using var input=new BinaryReader(stream,Utf8);
         int operations=0, inspected=0;
@@ -38,11 +48,13 @@ internal static class RenPyCompiledDialogue
             if(count<0 || count>stream.Length-stream.Position)throw Bad();
             stream.Position+=count;
         }
-        string Text(long length)
+        string Text(long length,bool unicode=false)
         {
             if(length<0 || length>8*1024*1024 || length>stream.Length-stream.Position)throw Bad();
             var s=Utf8.GetString(data,(int)stream.Position,(int)length);
             Skip(length);
+            if(includeMarkers && unicode && length <=RenPySourceReader.MaxContainerBytes)
+                RenPySourceReader.ReadMarkedContainer(s,token,text=>Add(text,"ui",0),text=>Add(text,"dialogue",0));
             return s;
         }
         string Line()
@@ -76,6 +88,12 @@ internal static class RenPyCompiledDialogue
                 for(int j=i;j<stack.Count;j+=2)
                 {
                     if(stack[j] is not string key)continue;
+                    if(key=="displayable")fields.Display=stack[j+1] as Symbol;
+                    if(key=="keyword")fields.Keywords=stack[j+1] as List<object?>;
+                    if(key=="positional")fields.Positional=stack[j+1] as List<object?>;
+                    if(key=="location" && stack[j+1] is TupleValue { First:string, Second:int screenLine })
+                        fields.ScreenLine=Math.Max(0,screenLine);
+                    if(key=="linenumber" && stack[j+1] is int line)fields.Line=Math.Max(0,line);
                     if(key=="what")fields.Say=stack[j+1] as string;
                     if(key=="items")fields.Choices=stack[j+1] as List<object?>;
                 }
@@ -84,11 +102,11 @@ internal static class RenPyCompiledDialogue
                 for(int j=i;j<stack.Count;j++)list.Add(stack[j]);
             stack.RemoveRange(i,stack.Count-i);
         }
-        void Add(string? text)
+        void Add(string? text,string kind,int line)
         {
             if(text is not {Length:>0 and <=8192})return;
             if((inspected+=text.Length)>16*1024*1024 || result.Count>=250000)throw Bad();
-            result.Add(text);
+            result.Add(new(text,kind,line,(int)stream.Position-1));
         }
         while(stream.Position<stream.Length)
         {
@@ -100,16 +118,18 @@ internal static class RenPyCompiledDialogue
                 case 0x95: Skip(8);break;
                 case (byte)'(': marks.Push(stack.Count);break;
                 case (byte)'N':case 0x88:case 0x89:case (byte)')':stack.Add(null);break;
-                case (byte)'K':Skip(1);stack.Add(null);break;
-                case (byte)'M':Skip(2);stack.Add(null);break;
-                case (byte)'J':Skip(4);stack.Add(null);break;
+                case (byte)'K':stack.Add((int)input.ReadByte());break;
+                case (byte)'M':stack.Add((int)input.ReadUInt16());break;
+                case (byte)'J':stack.Add(input.ReadInt32());break;
                 case (byte)'G':Skip(8);stack.Add(null);break;
                 case (byte)'C':case 0x8a:Skip(input.ReadByte());stack.Add(null);break;
                 case (byte)'B':case 0x8b:Skip(input.ReadInt32());stack.Add(null);break;
                 case 0x8e:case 0x96:Skip(input.ReadInt64());stack.Add(null);break;
-                case (byte)'U':case 0x8c:stack.Add(Text(input.ReadByte()));break;
-                case (byte)'X':case (byte)'T':stack.Add(Text(input.ReadInt32()));break;
-                case 0x8d:stack.Add(Text(input.ReadInt64()));break;
+                case (byte)'U':stack.Add(Text(input.ReadByte()));break;
+                case 0x8c:stack.Add(Text(input.ReadByte(),true));break;
+                case (byte)'X':stack.Add(Text(input.ReadInt32(),true));break;
+                case (byte)'T':stack.Add(Text(input.ReadInt32()));break;
+                case 0x8d:stack.Add(Text(input.ReadInt64(),true));break;
                 case (byte)'q':Put(input.ReadByte());break;
                 case (byte)'r':Put(input.ReadInt32());break;
                 case 0x94:Put(memo.Count);break;
@@ -121,7 +141,12 @@ internal static class RenPyCompiledDialogue
                     stack.Add(new Symbol(module??"",name??""));break;
                 case 0x92:Pop();goto case 0x81;
                 case 0x81:Pop();stack.Add(new Node(Pop() as Symbol));break;
-                case (byte)'R':Pop();Pop();stack.Add(null);break;
+                case (byte)'R':
+                    var tuple=Pop() as TupleValue;
+                    var constructor=Pop() as Symbol;
+                    // PyExpr serializes source as its first argument. Keep text only.
+                    stack.Add(constructor is {Module:"renpy.ast" or "renpy.python" or "renpy.astsupport",Name:"PyExpr"} ? tuple?.First as string : null);
+                    break;
                 case (byte)'0':Pop();break;
                 case (byte)']':case 0x8f:stack.Add(new List<object?>());break;
                 case (byte)'}':stack.Add(new Fields());break;
@@ -137,12 +162,39 @@ internal static class RenPyCompiledDialogue
                     var state=Pop();
                     if(stack.Count==0)throw Bad();
                     var fields=state as Fields ?? (state as TupleValue)?.Second as Fields;
-                    if(stack[^1] is not Node { Type:{Module:"renpy.ast"} type } || fields==null)break;
-                    if(type.Name is "Say" or "TranslateSay")Add(fields.Say);
+                    if(stack[^1] is not Node { Type:{} type } || fields==null)break;
+                    if(type is {Module:"renpy.sl2.slast",Name:"SLDisplayable"} &&
+                        fields.Display is ({Module:"renpy.ui",Name:"_textbutton" or "_text" or "_label"} or
+                            {Module:"renpy.text.text",Name:"Text"}) &&
+                        fields.Positional is [string {Length:<=8192} expression,..])
+                    {
+                        // SL2 stores keyword arguments as (name, PyExpr) pairs.
+                        // Native language names must stay readable across locales.
+                        if(fields.Display.Name=="_textbutton" && fields.Keywords is { } keywords)
+                        {
+                            bool language=false;
+                            foreach(var item in keywords)
+                            {
+                                if(++operations>4000000)throw Bad();
+                                if(item is not TupleValue { First:"action", Second:string action })continue;
+                                if(action.Length>16384 || !action.Contains("Language",StringComparison.Ordinal))continue;
+                                if((inspected+=action.Length)>16*1024*1024)throw Bad();
+                                using var reader=new StringReader("action "+action);
+                                if(RenPySourceReader.HasLanguageAction(reader.ReadLine,token)){language=true;break;}
+                            }
+                            if(language)continue;
+                        }
+                        var literal=expression.Trim();
+                        if(literal.StartsWith("_(",StringComparison.Ordinal) && literal.EndsWith(')'))literal=literal[2..^1];
+                        if(GameTextCatalogScanner.TryReadWholeRenPyStringLiteral(literal,out var visible))
+                            Add(visible,fields.Display.Name=="_textbutton"?"menu":"ui",fields.ScreenLine);
+                    }
+                    if(type.Module!="renpy.ast")break;
+                    if(type.Name is "Say" or "TranslateSay")Add(fields.Say,"dialogue",fields.Line);
                     if(type.Name=="Menu" && fields.Choices!=null)
                     {
                         if((operations+=fields.Choices.Count)>4000000)throw Bad();
-                        foreach(var choice in fields.Choices)Add((choice as TupleValue)?.First as string);
+                        foreach(var choice in fields.Choices)Add((choice as TupleValue)?.First as string,"menu",fields.Line);
                     }
                     break;
                 case (byte)'.':

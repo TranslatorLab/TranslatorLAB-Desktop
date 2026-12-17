@@ -5,152 +5,30 @@ using System.Text.RegularExpressions;
 namespace EnCn.LiveTranslator.App;
 
 /// <summary>Read-only editor CSV input. Only changed cells are re-encoded.</summary>
-internal static class CreatorCsv
+internal static partial class CreatorCsv
 {
     private static readonly UTF8Encoding Utf8 = new(false, true);
     private sealed record Field(string Raw, string Value);
     private sealed record Row(Field[] Fields, string Ending);
-    private sealed record Layout(int Key, int Id, int From, int To, string NewHeader, bool Unity);
+    private sealed record Layout(int Key, int Id, int From, int To, string NewHeader, bool Unity,string Source);
     private static readonly Regex Locale = new(
         @"\A[A-Za-z]{2,3}(?:[-_][A-Za-z]{4})?(?:[-_](?:[A-Za-z]{2}|[0-9]{3}))?\z",
         RegexOptions.CultureInvariant);
     private static readonly Regex Tokens = new(
-        @"\$\{[^{}\r\n]*\}|\{[^{}\r\n]*\}|\[[^\[\]\r\n]*\]|<[^<>\r\n]+>|%(?:%|(?:\([^)]+\)|\d+\$)?[-+0 #]*[\d*]*(?:\.[\d*]+)?[a-zA-Z])|\\(?:u[\da-fA-F]{4}|.)|\r\n|[\r\n\t{}<>%\[\]\\]|[$@][\w.]+",
+        @"\$\{[^{}\r\n]*\}|\{[^{}\r\n]*\}|\[[^\[\]\r\n]*\]|<[^<>\r\n]+>|% +[-+0#]*[\d*]*(?:\.[\d*]+)?[a-zA-Z]\b|%(?:%|(?:\([^)]+\)|\d+\$)?[-+0#]*[\d*]*(?:\.[\d*]+)?[a-zA-Z])|\\(?:u[\da-fA-F]{4}|.)|\r\n|[\r\n\t{}<>%\[\]\\]|[$@][\w.]+",
         RegexOptions.NonBacktracking | RegexOptions.CultureInvariant);
 
     internal static async Task<int> ExportAsync(string inputFile, string outputZip, string source, string target,
-        Func<string, CancellationToken, Task<string>> translate, CancellationToken token)
+        Func<string, CancellationToken, Task<string>> translate, CancellationToken token, CreatorBatch? batch=null,string? previousPack=null)
     {
         token.ThrowIfCancellationRequested();
-        var from = Normalize(source, true) ?? throw new InvalidDataException("Unknown source language.");
-        var to = HyLanguageCatalog.Find(Normalize(target)) ?? throw new InvalidDataException("Unknown target language.");
-        var folder = Directory.Exists(inputFile);
-        var files = folder
-            ? Directory.EnumerateFiles(inputFile, "*.csv", SearchOption.TopDirectoryOnly).Take(101).Order().ToArray()
-            : new[] { inputFile };
-        if (files.Length is 0 or > 100 || files.Any(f => !Path.GetExtension(f).Equals(".csv", StringComparison.OrdinalIgnoreCase)))
-            throw new InvalidDataException("Select one CSV file or a folder with 1–100 CSV files.");
-
-        var report = new StringBuilder();
-        int total = 0, skipped = 0, omitted = 0, accepted = 0;
+        using var previous=previousPack==null ? null : ZipFile.OpenRead(previousPack);
         bool created = false;
         try
         {
             using var output = new FileStream(outputZip, FileMode.CreateNew, FileAccess.Write, FileShare.None);
             created = true;
-            using var zip = new ZipArchive(output, ZipArchiveMode.Create);
-            foreach (var path in files)
-            {
-                token.ThrowIfCancellationRequested();
-                var name = Path.GetFileName(path);
-                List<Row> rows;
-                Layout layout;
-                bool bom;
-                char separator;
-                try
-                {
-                    var info = new FileInfo(path);
-                    if ((info.Attributes & FileAttributes.ReparsePoint) != 0 || info.Length > 16 * 1024 * 1024)
-                        throw new InvalidDataException("Linked file or CSV larger than 16 MiB.");
-                    var bytes = await File.ReadAllBytesAsync(path, token).ConfigureAwait(false);
-                    bom = bytes.AsSpan().StartsWith(Encoding.UTF8.Preamble);
-                    var text = Utf8.GetString(bytes, bom ? 3 : 0, bytes.Length - (bom ? 3 : 0));
-                    if (text.Contains('\0')) throw new InvalidDataException("Expected UTF-8 CSV.");
-                    separator = DetectSeparator(text);
-                    rows = Parse(text, separator, token);
-                    layout = Identify(rows[0].Fields, from, to);
-                }
-                catch (DecoderFallbackException ex) when (!folder)
-                {
-                    throw new InvalidDataException("Expected UTF-8 CSV.", ex);
-                }
-                catch (Exception ex) when (folder && ex is InvalidDataException or DecoderFallbackException)
-                {
-                    report.AppendLine($"{name}: skipped file (unsupported encoding, schema or language).");
-                    omitted++;
-                    continue;
-                }
-
-                report.AppendLine($"{name}: {(layout.Unity ? "Unity Localization" : "Godot")}.");
-                accepted++;
-                using var writer = new StreamWriter(zip.CreateEntry(name).Open(), new UTF8Encoding(bom, true));
-                var width = rows[0].Fields.Length;
-                var keys = new HashSet<string>(StringComparer.Ordinal);
-                var ids = new HashSet<long>();
-                var duplicates = new HashSet<string>(StringComparer.Ordinal);
-                var duplicateIds = new HashSet<long>();
-                foreach (var row in rows.Skip(1).Where(r => r.Fields.Length == width))
-                {
-                    var key = row.Fields[layout.Key].Value.Trim();
-                    if (!keys.Add(key)) duplicates.Add(key);
-                    if (layout.Id >= 0 && long.TryParse(row.Fields[layout.Id].Value, out var id) && !ids.Add(id))
-                        duplicateIds.Add(id);
-                }
-
-                for (int i = 0; i < rows.Count; i++)
-                {
-                    token.ThrowIfCancellationRequested();
-                    var (fields, ending) = rows[i];
-                    if (fields.Length == 1 && fields[0].Raw.Length == 0) { writer.Write(ending); continue; }
-                    void Skip(string reason)
-                    {
-                        skipped++;
-                        report.AppendLine($"  record {i + 1}: {reason}");
-                    }
-                    if (fields.Length != width) { Skip("wrong field count, omitted"); continue; }
-                    var key = fields[layout.Key].Value.Trim();
-                    var value = fields[layout.From].Value;
-                    string? replacement = null;
-                    if (i == 0)
-                    {
-                        if (layout.To == width) replacement = layout.NewHeader;
-                    }
-                    else if (key.Length == 0 || duplicates.Contains(key) ||
-                        (layout.Id >= 0 && (!long.TryParse(fields[layout.Id].Value, out var id) || id == 0 || duplicateIds.Contains(id))))
-                    {
-                        Skip("missing, invalid or ambiguous key/ID, omitted");
-                        continue;
-                    }
-                    else if (layout.To < width && fields[layout.To].Value.Length != 0)
-                        Skip("existing translation retained");
-                    else if (!Safe(value) || !Tokens.Replace(value, "").Any(char.IsLetter) ||
-                             value.Contains("{{") || value.Contains("}}") || value.Contains(":plural:") ||
-                             value.Contains(":select:") || value.Contains(":choose:"))
-                        Skip("empty, non-prose or unsupported format");
-                    else
-                    {
-                        var result = await translate(value, token).ConfigureAwait(false);
-                        token.ThrowIfCancellationRequested();
-                        if (!Safe(result) || result.Trim() == value.Trim() || !Tokens.Replace(result, "").Any(char.IsLetter) ||
-                            !Tokens.Matches(value.Trim()).Select(m => m.Value).SequenceEqual(Tokens.Matches(result.Trim()).Select(m => m.Value)))
-                            Skip("unsafe, unchanged or mismatched tokens");
-                        else
-                        {
-                            replacement = value[..(value.Length - value.TrimStart().Length)] + result.Trim() + value[value.TrimEnd().Length..];
-                            total++;
-                        }
-                    }
-
-                    for (int c = 0; c < Math.Max(width, layout.To + 1); c++)
-                    {
-                        if (c > 0) writer.Write(separator);
-                        if (c == layout.To && replacement != null)
-                        {
-                            var style = fields[c < width ? c : layout.From].Raw;
-                            writer.Write(Encode(replacement, separator, style.StartsWith('"')));
-                        }
-                        else if (c < width) writer.Write(fields[c].Raw);
-                    }
-                    writer.Write(ending);
-                }
-            }
-            if (accepted == 0) throw new InvalidDataException("No supported localization CSV files.");
-            token.ThrowIfCancellationRequested();
-            using var summary = new StreamWriter(zip.CreateEntry("report.txt").Open(), Utf8);
-            summary.WriteLine($"Translated: {total}. Skipped rows: {skipped}. Skipped files: {omitted}.");
-            summary.WriteLine("Review skipped rows before importing. Use merge, not replace. Set up any new Unity locale before importing.");
-            summary.Write(report);
-            return total;
+            return await ExportToStreamAsync(inputFile,output,source,target,translate,token,batch,previous).ConfigureAwait(false);
         }
         catch
         {
@@ -159,11 +37,245 @@ internal static class CreatorCsv
         }
     }
 
+    internal static async Task<int> ExportToStreamAsync(string inputFile, Stream output, string source, string target,
+        Func<string, CancellationToken, Task<string>> translate, CancellationToken token, CreatorBatch? batch=null,ZipArchive? previous=null)
+    {
+        token.ThrowIfCancellationRequested();
+        var from = Normalize(source, true) ?? throw new InvalidDataException("Unknown source language.");
+        var to = HyLanguageCatalog.Find(Normalize(target)) ?? throw new InvalidDataException("Unknown target language.");
+        var extension = Path.GetExtension(inputFile).ToLowerInvariant();
+        var native = new CreatorGodot(to.Code);
+        if(extension==".exe" && File.Exists(inputFile) &&
+           GodotGameAdapter.TryDetect(inputFile,Path.GetDirectoryName(Path.GetFullPath(inputFile))!)!=null)
+            inputFile=GodotGameAdapter.PackPath(inputFile)??inputFile;
+        string[]? originals=null;
+        var compiled=new GodotCompiledCatalog();
+        var report = new StringBuilder();
+        var tables = (extension is ".pck" or ".exe") && !Directory.Exists(inputFile)
+            ? GodotLocalizationPack.Read(inputFile,token,out originals,compiled) : null;
+        if(GodotCompiledCatalog.Supports(inputFile) && !Directory.Exists(inputFile))
+        {
+            if(File.GetAttributes(inputFile).HasFlag(FileAttributes.ReparsePoint))throw new InvalidDataException("Linked resource.");
+            using var stream=File.OpenRead(inputFile);
+            compiled.Read(stream,stream.Length,token);
+            tables=new Dictionary<string,byte[]>();
+        }
+        if(tables!=null)
+        {
+            compiled.Append(tables,from,to.Code,report);
+            if(tables.Count==0)throw new InvalidDataException("No matching readable translations. Choose the source language or provide the original CSV. Optimized or encrypted resources may lack readable keys.");
+        }
+        var folder = Directory.Exists(inputFile);
+        var files = tables?.Keys.ToArray() ?? (folder
+            ? Directory.EnumerateFiles(inputFile, "*.csv", SearchOption.TopDirectoryOnly).Take(101).Order().ToArray()
+            : new[] { inputFile });
+        if (files.Length is 0 or > 100 || files.Any(f => !Path.GetExtension(f).Equals(".csv", StringComparison.OrdinalIgnoreCase)))
+            throw new InvalidDataException("Select one CSV file or a folder with 1–100 CSV files.");
+
+        var prior=previous==null?null:new PriorTables(previous,files);
+        int reused=0,bonusCount=0;
+        int total = 0, skipped = 0, omitted = 0, accepted = 0;
+        using var zip = new ZipArchive(output, ZipArchiveMode.Create, leaveOpen:true);
+        foreach (var path in files)
+        {
+            token.ThrowIfCancellationRequested();
+            var name = Path.GetFileName(path);
+            List<Row> rows;
+            Layout layout;
+            bool bom;
+            char separator;
+            try
+            {
+                byte[] bytes;
+                if (tables != null) bytes = tables[path];
+                else
+                {
+                    var info = new FileInfo(path);
+                    if ((info.Attributes & FileAttributes.ReparsePoint) != 0 || info.Length > 16 * 1024 * 1024)
+                        throw new InvalidDataException("Linked file or CSV larger than 16 MiB.");
+                    bytes = await File.ReadAllBytesAsync(path, token).ConfigureAwait(false);
+                }
+                bom = bytes.AsSpan().StartsWith(Encoding.UTF8.Preamble);
+                var text = Utf8.GetString(bytes, bom ? 3 : 0, bytes.Length - (bom ? 3 : 0));
+                if (text.Contains('\0')) throw new InvalidDataException("Expected UTF-8 CSV.");
+                separator = DetectSeparator(text);
+                rows = Parse(text, separator, token);
+                layout = Identify(rows[0].Fields, from, to);
+                if (tables != null && layout.Unity) throw new InvalidDataException("Expected Godot CSV.");
+            }
+            catch (DecoderFallbackException ex) when (!folder && tables == null)
+            {
+                throw new InvalidDataException("Expected UTF-8 CSV.", ex);
+            }
+            catch (Exception ex) when ((folder || tables != null) && ex is InvalidDataException or DecoderFallbackException)
+            {
+                report.AppendLine($"{name}: skipped file (unsupported encoding, schema or language).");
+                omitted++;
+                continue;
+            }
+
+            report.AppendLine($"{name}: {(layout.Unity ? "Unity Localization" : "Godot")}.");
+            accepted++;
+            using var writer = new StreamWriter(zip.CreateEntry(name).Open(), new UTF8Encoding(bom, true));
+            var width = rows[0].Fields.Length;
+            var ambiguous=new Ambiguity(rows,layout,token);
+            bool Existing(Field[] fields)=>layout.To<width && fields[layout.To].Value.Length!=0;
+            var translations=prior?.Read(name,layout,to,token);
+            string? Prior(Field[] fields)
+            {
+                if(translations==null || !translations.TryGetValue(fields[layout.Key].Value,out var old) ||
+                   old.Source!=fields[layout.From].Value ||
+                   layout.Id>=0 && old.Id!=fields[layout.Id].Value)return null;
+                return old.Translation;
+            }
+            string Body(string value)=>layout.Unity?value:value[BonusPrefix(value).Length..];
+            IEnumerable<string> Pending()
+            {
+                foreach(var row in rows.Skip(1))
+                {
+                    token.ThrowIfCancellationRequested();
+                    var fields=row.Fields;
+                    if(fields.Length==width && !ambiguous.Contains(fields) && !Existing(fields) &&
+                       Prior(fields)==null && Prepare(Body(fields[layout.From].Value)) is {} draft)
+                        yield return draft.Text;
+                }
+            }
+            if(batch is { CanBatch:true })
+                await batch.PrepareAsync(Pending(),token).ConfigureAwait(false);
+
+            for (int i = 0; i < rows.Count; i++)
+            {
+                token.ThrowIfCancellationRequested();
+                var (fields, ending) = rows[i];
+                if (fields.Length == 1 && fields[0].Raw.Length == 0) { writer.Write(ending); continue; }
+                void Skip(string reason)
+                {
+                    skipped++;
+                    report.AppendLine($"  record {i + 1}: {reason}");
+                }
+                if (fields.Length != width) { Skip("wrong field count, omitted"); continue; }
+                var value = fields[layout.From].Value;
+                string? replacement = null;
+                string? poOnly = null;
+                if (i == 0)
+                {
+                    if (layout.To == width) replacement = layout.NewHeader;
+                }
+                else if (ambiguous.Contains(fields))
+                {
+                    Skip("missing, invalid or ambiguous key/ID, omitted");
+                    continue;
+                }
+                else if (Existing(fields))
+                    Skip("existing translation retained");
+                else if (Prepare(Body(value)) is not {} draft)
+                    Skip("empty, non-prose or unsupported format");
+                else
+                {
+                    var result=Prior(fields);
+                    if(result!=null)
+                    {
+                        reused++;
+                        batch?.ReportReuse();
+                    }
+                    else
+                    {
+                        var proposal=await translate(draft.Text,token).ConfigureAwait(false);
+                        result=RenPyTextProtector.Restore(proposal,draft) ?? "";
+                    }
+                    token.ThrowIfCancellationRequested();
+                    if(!layout.Unity && BonusPrefix(value) is {Length:>0} prefix)
+                    {
+                        if(!ValidBonus(value,result))Skip("invalid bonus translation");
+                        else
+                        {
+                            poOnly=prefix+result.Trim()+value[value.TrimEnd().Length..];
+                            total++;
+                            bonusCount++;
+                        }
+                    }
+                    else if (!ValidTranslation(value,result))
+                        Skip("unsafe, unchanged or mismatched tokens");
+                    else
+                    {
+                        replacement = value[..(value.Length - value.TrimStart().Length)] + result.Trim() + value[value.TrimEnd().Length..];
+                        total++;
+                    }
+                }
+
+                if(!layout.Unity && i>0)
+                    native.Add(fields[layout.Key].Value,poOnly ?? replacement ?? (Existing(fields)?fields[layout.To].Value:null),name!=compiled.TableName);
+
+                for (int c = 0; c < Math.Max(width, layout.To + 1); c++)
+                {
+                    if (c > 0) writer.Write(separator);
+                    if (c == layout.To && replacement != null)
+                    {
+                        var style = fields[c < width ? c : layout.From].Raw;
+                        writer.Write(Encode(replacement, separator, style.StartsWith('"')));
+                    }
+                    else if (c < width) writer.Write(fields[c].Raw);
+                }
+                writer.Write(ending);
+            }
+        }
+        if (accepted == 0) throw new InvalidDataException("No supported localization CSV files.");
+        token.ThrowIfCancellationRequested();
+        if(bonusCount>0)report.AppendLine($"Godot bonus messages: {bonusCount} PO only. The spreadsheet target cells are intentionally blank.");
+        native.Write(zip,report,originals,token,compiled);
+        using var summary = new StreamWriter(zip.CreateEntry("report.txt").Open(), Utf8);
+        summary.WriteLine($"Translated: {total}. Skipped rows: {skipped}. Skipped files: {omitted}.");
+        summary.WriteLine("Review skipped rows before importing. Use merge, not replace. Set up any new Unity locale before importing.");
+        if(prior!=null)summary.WriteLine($"Reused: {reused}.");
+        summary.Write(report);
+        return total;
+    }
+
+    // Do not expose formatting parameters to the provider. Repeated cells with
+    // different variable names can share a template without sharing their values.
+    internal static ProtectedText? Prepare(string value)
+    {
+        if(!Safe(value) || value.Contains("__RPT_",StringComparison.Ordinal) ||
+           value.Contains("{{") || value.Contains("}}") || value.Contains(":plural:") ||
+           value.Contains(":select:") || value.Contains(":choose:"))return null;
+        var tokens=new Dictionary<string,string>(StringComparer.Ordinal);
+        var text=new StringBuilder(value.Length);
+        int start=0;
+        static bool HasLetters(ReadOnlySpan<char> span)
+        {
+            foreach(var ch in span)if(char.IsLetter(ch))return true;
+            return false;
+        }
+        bool prose=false;
+        foreach(Match match in Tokens.Matches(value))
+        {
+            if(tokens.Count>=128 || match.Value is "{" or "}")return null;
+            var span=value.AsSpan(start,match.Index-start);
+            prose=prose || HasLetters(span);
+            string key=$"__RPT_{tokens.Count:D4}__";
+            tokens.Add(key,match.Value);
+            text.Append(span).Append(key);
+            start=match.Index+match.Length;
+        }
+        var tail=value.AsSpan(start);
+        if(!prose && !HasLetters(tail))return null;
+        return new(text.Append(tail).ToString(),tokens);
+    }
+
+    private static readonly Regex Marker=new(@"__RPT_[0-9]{4}__",RegexOptions.NonBacktracking);
+    internal static bool CanResume(string request,string result)
+    {
+        if(!Safe(result) || result.Trim()==request.Trim() || Tokens.IsMatch(result))return false;
+        var visible=Marker.Replace(result,"");
+        return visible.Any(char.IsLetter) && !visible.Contains("__RPT_",StringComparison.Ordinal) &&
+            Marker.Matches(request).Select(m=>m.Value).SequenceEqual(Marker.Matches(result).Select(m=>m.Value));
+    }
+
     private static bool Safe(string? text) => !string.IsNullOrWhiteSpace(text) && text.Length <= 16384 &&
         !"=+-@".Contains(text.TrimStart()[0]) && !text.Any(c => char.IsControl(c) && c is not ('\n' or '\r' or '\t'));
 
     // Editor exports can include both a script and a region, e.g. zh_Hant_TW.
-    private static string? Normalize(string value, bool allowAuto = false)
+    internal static string? Normalize(string value, bool allowAuto = false)
     {
         var tag = value.Trim().Replace('_', '-').ToLowerInvariant();
         if (tag.StartsWith("zh-hant-", StringComparison.Ordinal)) return "zh-TW";
@@ -217,7 +329,7 @@ internal static class CreatorCsv
         if (source == target.Code || origins.Length != 1 || destinations.Length > 1)
             throw new InvalidDataException("Missing or ambiguous source/target language.");
         string header = unity ? $"{target.EnglishName}({target.Code})" : target.Code.Replace('-', '_');
-        return new Layout(key, id, origins[0].Index, destinations.Length == 0 ? fields.Length : destinations[0].Index, header, unity);
+        return new Layout(key, id, origins[0].Index, destinations.Length == 0 ? fields.Length : destinations[0].Index, header, unity,source);
     }
 
     private static char DetectSeparator(string text)

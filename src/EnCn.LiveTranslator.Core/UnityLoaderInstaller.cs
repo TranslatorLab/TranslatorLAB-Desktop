@@ -4,7 +4,7 @@ namespace EnCn.LiveTranslator.App;
 
 internal sealed class UnityLoaderInstaller
 {
-    private const string PluginName = "EnCn.LiveTranslator.UnityPlugin.dll";
+    internal const string PluginName = "EnCn.LiveTranslator.UnityPlugin.dll";
 
     private static readonly IReadOnlyDictionary<string, string> PreviousCoreHashes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
     {
@@ -21,6 +21,15 @@ internal sealed class UnityLoaderInstaller
         ["MonoMod.RuntimeDetour.dll"] = "40e49bb314391cd7bddc2644f8553eeba92c194b940836b103df16955c464e0c",
         ["MonoMod.Utils.dll"] = "9d1495f147ac93c4f81f84538c1a326e8f8a6aefc78d6289d798f3ce1162c5e9",
     };
+
+    internal static IEnumerable<string> ExportFiles(bool withLoader)
+    {
+        yield return "BepInEx/plugins/"+PluginName;
+        if(!withLoader)yield break;
+        foreach(var name in new[]{".doorstop_version","doorstop_config.ini","winhttp.dll","LICENSE-BepInEx.txt","PROVENANCE.md"})
+            yield return name;
+        foreach(var name in PreviousCoreHashes.Keys)yield return "BepInEx/core/"+name;
+    }
 
     public void Install(string gameRoot, string? payloadRoot = null)
     {

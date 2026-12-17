@@ -210,6 +210,12 @@ try {
         Invoke-DotnetStage 'unity' @('build','src\EnCn.LiveTranslator.UnityPlugin\EnCn.LiveTranslator.UnityPlugin.csproj','-c','Release',"-p:UnityManagedPath=$UnityManagedPath",'-v:minimal')
     }
     Invoke-DotnetStage 'publish' @('publish',$appProject,'-c','Release','-r','win-x64','--self-contained','true','-p:Platform=x64','-p:WindowsAppSDKSelfContained=true','-o',$published,'-v:minimal')
+    # Resolve the viewer's own SDK without changing the WinUI solution SDK.
+    Push-Location -LiteralPath (Join-Path $sourceRoot 'src\TranslatorLab.Captions')
+    try {
+        Invoke-DotnetStage 'caption-viewer' @('publish','TranslatorLab.Captions.csproj','-c','Release','-r','win-x64','--self-contained','true','-o',(Join-Path $published 'resources\caption-viewer'),'-v:minimal')
+    }
+    finally { Pop-Location }
     $gameCheckerPublish = Join-Path $buildRoot 'game-checker'
     Invoke-DotnetStage 'game-checker' @('publish','src\EnCn.LiveTranslator.Diagnostics\EnCn.LiveTranslator.Diagnostics.csproj','-c','Release','-r','win-x64','--self-contained','true','-p:PublishSingleFile=true','-p:IncludeNativeLibrariesForSelfExtract=true','-p:EnableCompressionInSingleFile=true','-o',$gameCheckerPublish,'-v:minimal')
     $launcherArguments = @{OutputDirectory=(Join-Path $buildRoot 'launcher')}
@@ -231,7 +237,7 @@ $required = @('EnCn.LiveTranslator.App.exe','EnCn.LiveTranslator.App.pri','corec
     'resources\bridge\dlss5.rpy','resources\bridge\dlss5_compat.rpy','resources\bridge\dlss5_video.rpy','resources\bridge\dlss5_notifications.rpy','resources\dlss5\scripts\host.py','resources\dlss5\scripts\runtime_adapter.py',
     'resources\dlss5\scripts\probe.py','resources\dlss5\scripts\video_buffer.py','resources\dlss5\scripts\gpu_runtime.py','resources\dlss5\scripts\THIRD_PARTY.md',
     'resources\dlss5\native\EnCn.Dlss5.Gpu.dll','resources\dlss5\native\LICENSE.feeder.txt','resources\dlss5\native\PROVENANCE.md',
-    'resources\unity-loader\BepInEx\plugins\EnCn.LiveTranslator.UnityPlugin.dll','resources\unity-loader\.doorstop_version',
+    'resources\caption-viewer\TranslatorLab.Captions.exe','resources\unity-loader\BepInEx\plugins\EnCn.LiveTranslator.UnityPlugin.dll','resources\unity-loader\.doorstop_version',
     'resources\unity-il2cpp\winhttp.dll','resources\unity-il2cpp\EnCn.LiveTranslator.UnityIl2Cpp.dll',
     'resources\unity-il2cpp\LICENSE','resources\unity-il2cpp\PROVENANCE.md')
 foreach ($file in $required) {

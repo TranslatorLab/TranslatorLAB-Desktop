@@ -2,6 +2,21 @@ using EnCn.LiveTranslator.App;
 namespace EnCn.LiveTranslator.App.Tests;
 public sealed class WindowsFontAndCatalogPromptTests
 {
+    [Theory]
+    [InlineData("hi-IN","Nirmala.ttc")][InlineData("gu","Nirmala.ttf")]
+    [InlineData("km","LeelawUI.ttf")][InlineData("bo","himalaya.ttf")][InlineData("my","mmrtext.ttf")]
+    public void RegionalFontsRequireAnInstalledFile(string tag,string file)
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            File.WriteAllBytes(Path.Combine(directory.FullName, "segoeui.ttf"), []);
+            Assert.Equal("segoeui.ttf", WindowsFontResolver.Resolve(tag, directory.FullName).First().FileName);
+            File.WriteAllBytes(Path.Combine(directory.FullName, file), []);
+            Assert.Equal(file, WindowsFontResolver.Resolve(tag, directory.FullName).First().FileName);
+        }
+        finally { directory.Delete(true); }
+    }
     [Fact]
     public void HardLinesDoNotCrossReferenceAndDuplicateOtherFragments()
     {

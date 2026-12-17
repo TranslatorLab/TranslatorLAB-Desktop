@@ -388,7 +388,7 @@ internal sealed class TranslationRuntime : IAsyncDisposable
             game.Engine == GameEngineKind.UnityIl2Cpp ? ModeLifeGameAdapter.BridgeRevision : null);
         var cache = await Task.Run(() => TranslationCache.OpenLibrary(library, settings.SourceLanguage,
             settings.TargetLanguage, cancellationToken, progress, languagePlan?.RuntimeSourceLanguage), cancellationToken).ConfigureAwait(false);
-        if (game.Engine == GameEngineKind.Godot) GodotGameAdapter.InstallReviewedText(cache, settings);
+        if (game.Engine == GameEngineKind.Godot && GodotGameAdapter.HasCustomParagraph(game.ExecutablePath)) GodotGameAdapter.InstallReviewedText(cache, settings);
         if (cache.RejectedLanguageEntryCount > 0)
             progress?.Report($"已备份并移除 {cache.RejectedLanguageEntryCount} 条错误语种缓存；有效译文继续保留，缺失内容将重新翻译。");
         if (cache.RejectedRpgMakerEntryCount > 0)
@@ -788,7 +788,7 @@ internal sealed class TranslationRuntime : IAsyncDisposable
                 process = new GameLauncher().Launch(library.Launch, port, _settings, _cache.Path,
                     null,
                     _launchLanguagePlan?.RuntimeSourceLanguage,
-                    this._dlss5Session?.LaunchConfiguration);
+                    this._dlss5Session?.LaunchConfiguration, library.Source);
             }
             CompleteStartupStage();
             this.AttachedToExistingGame = existingGameProcess is not null;

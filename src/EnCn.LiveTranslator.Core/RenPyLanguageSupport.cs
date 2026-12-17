@@ -302,6 +302,18 @@ internal static class RenPyLanguageSupport
                     return symbol_font
                 return font
 
+            # Check only the relevant installed faces. Do not ship system fonts.
+            def script_candidates(code):
+                if 0x900 <= code <= 0xdff or 0xa8e0 <= code <= 0xa8ff:
+                    return ("Nirmala.ttc", "Nirmala.ttf")
+                if 0xe00 <= code <= 0xeff or 0x1780 <= code <= 0x17ff or 0x19e0 <= code <= 0x19ff:
+                    return ("LeelawUI.ttf", "Leelawad.ttf")
+                if 0xf00 <= code <= 0xfff:
+                    return ("himalaya.ttf",)
+                if 0x1000 <= code <= 0x109f or 0xa9e0 <= code <= 0xa9ff or 0xaa60 <= code <= 0xaa7f:
+                    return ("mmrtext.ttf",)
+                return ()
+
             def character_font(code):
                 # Caches are shared by all groups and bounded independently of text.
                 if code < 32 or code == 0x7f:
@@ -311,7 +323,7 @@ internal static class RenPyLanguageSupport
                     return cache.routes[code]
                 selected = preferred_font(code)
                 if installed_has_character(selected, code) is False:
-                    candidates = (font, latin_font, symbol_font, emoji_font,
+                    candidates = script_candidates(code) + (font, latin_font, symbol_font, emoji_font,
                                   "msyh.ttc", "msjh.ttc", "YuGothR.ttc", "malgun.ttf",
                                   "segoeui.ttf", "arial.ttf", "tahoma.ttf", "seguisym.ttf", "seguiemj.ttf",
                                   "fonts/live_translator/NotoSansCJKsc-Regular.otf",
@@ -349,7 +361,9 @@ internal static class RenPyLanguageSupport
                     if selected is not True:
                         # Absolute Windows paths avoid a same-named game asset
                         # shadowing the installed face whose cmap was verified.
-                        if installed_cmap(selected) is not None:
+                        # Bundled names must stay game-relative. Ren'Py parses
+                        # an @ in the install directory as a face index separator.
+                        if _os.path.basename(selected) == selected and installed_cmap(selected) is not None:
                             selected = font_location(selected).replace("\\", "/")
                         yield selected, text
                     elif _b.isinstance(self.original, _s.FontGroup):

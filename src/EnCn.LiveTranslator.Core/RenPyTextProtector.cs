@@ -7,7 +7,8 @@ internal sealed record ProtectedText(
     IReadOnlyDictionary<string, string> Tokens,
     string PlaceholderPrefix = "__RPT_",
     bool RpgMakerSyntax = false,
-    bool RenPySyntax = false);
+    bool RenPySyntax = false,
+    bool RpgNarration = false);
 
 internal static class RenPyTextProtector
 {
@@ -47,7 +48,28 @@ internal static class RenPyTextProtector
                     continue;
                 }
                 var tokenLength = rpgMakerSyntax ? RpgMakerTextSyntax.FontCodeLength(segment, index) : 0;
-                if (tokenLength == 0) tokenLength = ReadTokenLength(segment, index);
+                if (renPySyntax && QuotedSlot(segment,index))
+                    tokenLength=4;
+                else if (renPySyntax && segment[index] is '[' or '{')
+                {
+                    if (index+1<segment.Length && segment[index+1]==segment[index]) tokenLength=2;
+                    else if (segment[index]=='[') tokenLength=ReadRenPyInterpolationLength(segment,index);
+                    else
+                    {
+                        // The tag body is not a quoted Python string. Apostrophes
+                        // in link targets and font paths are ordinary characters.
+                        for (int end=index+1;end<segment.Length;end++)
+                        {
+                            if (segment[end]=='}') { tokenLength=end-index+1; break; }
+                            if (segment[end]!='[') continue;
+                            if (end+1<segment.Length && segment[end+1]=='[') { end++; continue; }
+                            int length=ReadRenPyInterpolationLength(segment,end);
+                            if (length<=0) break;
+                            end+=length-1;
+                        }
+                    }
+                }
+                else if (tokenLength == 0) tokenLength = ReadTokenLength(segment, index);
                 if (tokenLength <= 0)
                 {
                     builder.Append(segment[index++]);
@@ -56,6 +78,13 @@ internal static class RenPyTextProtector
                 AddToken(segment.Substring(index, tokenLength));
                 index += tokenLength;
             }
+        }
+        if (rpgMakerSyntax && RpgMakerTextSyntax.TryNarration(source,out var start,out var end))
+        {
+            AddToken(source[..start]);
+            builder.Append(source.AsSpan(start,end-start));
+            AddToken(source[end..]);
+            return new ProtectedText(builder.ToString(),tokens,placeholderPrefix,true,false,true);
         }
         AppendSegment(source, allowNameBox: true);
         return new ProtectedText(builder.ToString(), tokens, placeholderPrefix, rpgMakerSyntax, renPySyntax);
@@ -67,7 +96,17 @@ internal static class RenPyTextProtector
         if (restored is not null && protectedText.RenPySyntax)
         {
             var source = RestoreCore(protectedText.Text, protectedText.Tokens, protectedText.PlaceholderPrefix);
-            if (source is null || !HasSameRenPyInterpolations(source, restored)) return null;
+            if (source is null || !HasSameRenPyControls(source, restored)) return null;
+        }
+        if (restored is not null && protectedText.RpgNarration)
+        {
+            var prefix=protectedText.Tokens.Values.First();
+            var suffix=protectedText.Tokens.Values.Last();
+            if (!restored.StartsWith(prefix,StringComparison.Ordinal) || !restored.EndsWith(suffix,StringComparison.Ordinal)
+                || restored.Length<=prefix.Length+suffix.Length
+                || !RpgMakerTextSyntax.SafeNarrationBody(restored.AsSpan(prefix.Length,restored.Length-prefix.Length-suffix.Length)))
+                return null;
+            return restored;
         }
         // Name contents may be translated, but a generated '>' or a new escape
         // must not move the visible label outside its original control frame.
@@ -78,34 +117,88 @@ internal static class RenPyTextProtector
         return restored;
     }
 
-    // Ren'Py evaluates unescaped square brackets as Python expressions. Private
-    // placeholder fidelity alone does not exclude an additional raw expression
-    // invented by the provider. Keep this opt-in: browser and other engine prose
-    // may legitimately introduce visible square brackets.
-    internal static bool HasSameRenPyInterpolations(string source, string translation)
+    // Some marked strings are Python format templates before Ren'Py sees
+    // them. Keep both quotes with each anonymous field as one ordered token.
+    internal static bool QuotedSlot(string text,int i) =>
+        i+3<text.Length && text[i+1]=='{' && text[i+2]=='}' &&
+        (text[i],text[i+3]) is ('«','»') or ('“','”') or ('‘','’') or ('「','」')
+            or ('『','』') or ('"','"') or ('\'','\'');
+
+    private static bool SameQuotedTemplate(string source,string translation)
     {
-        static bool Collect(string text, out Dictionary<string, int> expressions)
+        // Deliberately exclude mixed markup, interpolations, bare empty
+        // tags and stray closing braces. Never evaluate a format expression.
+        int next=0;
+        bool Read(string text, bool original)
         {
-            expressions = new(StringComparer.Ordinal);
-            for (var index = 0; index < text.Length; index++)
+            for(int i=0;i<text.Length;i++)
             {
-                if (text[index] != '[') continue;
-                if (index + 1 < text.Length && text[index + 1] == '[') { index++; continue; }
-                var length = ReadRenPyInterpolationLength(text, index);
-                if (length <= 0) return false;
-                var expression = text.Substring(index, length);
-                expressions[expression] = expressions.GetValueOrDefault(expression) + 1;
-                index += length - 1;
+                if(QuotedSlot(text,i))
+                {
+                    if(!original)
+                    {
+                        int field=source.IndexOf('{',next);
+                        if(field<1 || !source.AsSpan(field-1,4).SequenceEqual(text.AsSpan(i,4)))return false;
+                        next=field+3;
+                    }
+                    i+=3;
+                }
+                else if(text[i] is '{' or '}' or '[')return false;
             }
             return true;
         }
+        return Read(source,true) && Read(translation,false) && source.IndexOf('{',next)<0;
+    }
 
-        // Manual native entries may reorder variables without changing the set
-        // of expressions. Provider output still has the stricter placeholder
-        // order check in RestoreCore.
-        return Collect(source, out var expected) && Collect(translation, out var actual)
-            && expected.Count == actual.Count
-            && expected.All(pair => actual.TryGetValue(pair.Key, out var count) && count == pair.Value);
+    // Ren'Py interpolates expressions before interpreting text tags. Check
+    // both without evaluating Python. Manual entries may move expressions,
+    // but neither change their multiplicity nor rewrite ordered text tags.
+    internal static bool HasSameRenPyControls(string source, string translation)
+    {
+        if (source.AsSpan().IndexOfAny('[','{')<0 && translation.AsSpan().IndexOfAny('[','{')<0)
+            return true;
+        int first=source.IndexOf('{');
+        if (first>0 && QuotedSlot(source,first-1))
+            return SameQuotedTemplate(source,translation);
+        var variables=new Dictionary<string,int>(StringComparer.Ordinal);
+        var tags=new List<string>();
+        int nextTag=0;
+        bool Scan(string text,bool original)
+        {
+            int tagStart=-1;
+            for (int i=0;i<text.Length;i++)
+            {
+                if (text[i]=='[')
+                {
+                    if (i+1<text.Length && text[i+1]=='[') { i++; continue; }
+                    int length=ReadRenPyInterpolationLength(text,i);
+                    if (length<=0) return false;
+                    var expression=text.Substring(i,length);
+                    int count=variables.GetValueOrDefault(expression);
+                    if (!original && count==0) return false;
+                    variables[expression]=count+(original?1:-1);
+                    i+=length-1;
+                }
+                else if (tagStart>=0)
+                {
+                    if (text[i]!='}') continue;
+                    if (i==tagStart+1) return false;
+                    var tag=text.AsSpan(tagStart,i-tagStart+1);
+                    if (original) tags.Add(tag.ToString());
+                    else if (nextTag>=tags.Count || !tag.SequenceEqual(tags[nextTag++])) return false;
+                    tagStart=-1;
+                }
+                else if (text[i]=='{')
+                {
+                    if (i+1<text.Length && text[i+1]=='{') i++;
+                    else tagStart=i;
+                }
+            }
+            return tagStart<0;
+        }
+        if (!Scan(source,true)) return false;
+        if (ReferenceEquals(source,translation)) return true;
+        return Scan(translation,false) && nextTag==tags.Count && variables.Values.All(count=>count==0);
     }
 
     private static int ReadRenPyInterpolationLength(string text, int start)

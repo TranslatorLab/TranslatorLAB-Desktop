@@ -104,6 +104,18 @@ internal sealed class RenPyNativePackageService
         ArgumentException.ThrowIfNullOrWhiteSpace(destination);
         cancellationToken.ThrowIfCancellationRequested();
         var configured = cache.NativeStore ?? throw new InvalidOperationException("当前项目没有启用 Ren'Py 原生语言包。");
+        return await ExportCoreAsync(configured,cache,null,targetLanguage,destination,overwrite,cancellationToken,creatorReport).ConfigureAwait(false);
+    }
+
+    internal Task<RenPyNativePackageExportResult> ExportCreatorAsync(RenPyNativeTranslationStore store,
+        IReadOnlyDictionary<string,string> exact,string destination,string report,CancellationToken token) =>
+        ExportCoreAsync(store,null,exact,store.TargetLanguage,destination,false,token,report);
+
+    private async Task<RenPyNativePackageExportResult> ExportCoreAsync(RenPyNativeTranslationStore configured,
+        TranslationCache? cache,IReadOnlyDictionary<string,string>? exact,string targetLanguage,string destination,
+        bool overwrite,CancellationToken cancellationToken,string? creatorReport)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
         ValidateTarget(configured, targetLanguage);
         var outputPath = Path.GetFullPath(destination);
         if (!string.Equals(Path.GetExtension(outputPath), ".zip", StringComparison.OrdinalIgnoreCase))
@@ -116,10 +128,11 @@ internal sealed class RenPyNativePackageService
 
         var support = await GetSupportFilesAsync(configured, targetLanguage, cancellationToken).ConfigureAwait(false);
         var legalFiles = await GetLegalFilesAsync(cancellationToken).ConfigureAwait(false);
-        var store = await cache.SaveNativePackageAsync(cancellationToken).ConfigureAwait(false)
+        var store = cache==null ? configured : await cache.SaveNativePackageAsync(cancellationToken).ConfigureAwait(false)
             ?? throw new InvalidOperationException("当前项目没有启用 Ren'Py 原生语言包。");
         ValidateTarget(store, targetLanguage);
-        var snapshot = await store.GetStandaloneSnapshotAsync(cancellationToken).ConfigureAwait(false);
+        var snapshot = exact==null ? await store.GetStandaloneSnapshotAsync(cancellationToken).ConfigureAwait(false)
+            : store.CreatorSnapshot(exact,cancellationToken);
         var files = new SortedDictionary<string, byte[]>(StringComparer.Ordinal);
         var nativePath = $"game/tl/{store.LanguageName}/live_translator/strings.rpy";
         if (snapshot.Files.Count > 1) throw new InvalidDataException("原生语言包包含未列入白名单的译文文件。");
@@ -134,11 +147,8 @@ internal sealed class RenPyNativePackageService
         var diagnostics = snapshot.Diagnostics;
         var readme = BuildReadme(store.LanguageName, targetLanguage, diagnostics);
         if (creatorReport != null)
-        {
             files.Add("TranslatorLAB-report.txt",Utf8.GetBytes(creatorReport));
-            files.Add("game/zz_translatorlab_switch.rpy",Utf8.GetBytes(CreatorSwitch));
-            readme = "Ctrl + Shift + L  ·  切换语言 / Cycle installed TranslatorLAB languages and original\n\n"+readme;
-        }
+        files.Add("game/zz_translatorlab_switch.rpy",Utf8.GetBytes(StandaloneSwitch));
         files.Add("README.txt", Utf8.GetBytes(readme));
         files.Add("SHA256SUMS.txt", Utf8.GetBytes(string.Concat(files.Select(pair => Hash(pair.Value) + "  " + pair.Key + "\n"))));
 
@@ -192,7 +202,7 @@ internal sealed class RenPyNativePackageService
         }
         var label = NativeDisplayName(targetLanguage);
         if (languageName.Contains("_from_", StringComparison.Ordinal))
-            label += " · " + (store.SourceLanguage == "auto" ? "自动识别" : HyLanguageCatalog.Find(store.SourceLanguage)?.Label ?? store.SourceLanguage);
+            label += " · " + (store.SourceLanguage == "auto" ? "Auto" : DisplayName(store.SourceLanguage));
         var generated = RenPyLanguageSupport.GetFiles(languageName, label, font, license,
             store.ResolveSourceLayer()?.LanguageName, latinFont, latinLicense);
         var allowed = new HashSet<string>(StringComparer.Ordinal)
@@ -390,14 +400,13 @@ internal sealed class RenPyNativePackageService
             throw new ArgumentException("所选目标语言与当前原生语言包不一致。", nameof(targetLanguage));
     }
 
-    private static string DisplayName(string language) => language.ToLowerInvariant() switch
+    private static string DisplayName(string language)
     {
-        "zh" or "zh-cn" or "zh-hans" => "简体中文",
-        "zh-tw" or "zh-hk" or "zh-hant" => "繁體中文",
-        "en" => "English", "ja" => "日本語", "ko" => "한국어", "ru" => "Русский",
-        "de" => "Deutsch", "fr" => "Français", "es" => "Español", "it" => "Italiano", "pt" => "Português",
-        _ => HyLanguageCatalog.Find(language)?.EnglishName ?? language,
-    };
+        var code=HyLanguageCatalog.Normalize(language);
+        if (code is null) return language;
+        return UiPacks.Choices.FirstOrDefault(choice=>HyLanguageCatalog.Normalize(choice.Tag)==code).Label
+            ?? HyLanguageCatalog.Find(code)?.EnglishName ?? code;
+    }
 
     private static string NativeDisplayName(string language) => DisplayName(language) + (language.ToLowerInvariant() switch
     {
@@ -406,20 +415,55 @@ internal sealed class RenPyNativePackageService
         _ => " (Live Translator)",
     });
 
-    private const string CreatorSwitch = """
+    // Standalone exports only. Do not install an extra key binding into
+    // the live translation session or change a game's default language.
+    internal const string StandaloneSwitch = """
         # TranslatorLAB contributors. GPL-3.0-only. No game data is embedded.
-        init 980 python:
+        init 980 python in _lt_native_languages:
             def _translatorlab_cycle_language():
-                choices = [None] + sorted(lang for lang in renpy.known_languages() if lang and lang.startswith("live_translator_"))
-                if len(choices) > 1:
-                    current = _preferences.language
-                    index = choices.index(current) if current in choices else 0
-                    renpy.run(Language(choices[(index + 1) % len(choices)]))
-            config.underlay.append(renpy.Keymap(ctrl_shift_K_l=_translatorlab_cycle_language))
+                installed = available()
+                if not installed:
+                    return
+                current = _r.game.preferences.language
+                if current not in installed:
+                    _translatorlab_cycle_language.previous = current
+                    target = installed[0]
+                else:
+                    index = installed.index(current) + 1
+                    if index < _b.len(installed):
+                        target = installed[index]
+                    else:
+                        target = _b.getattr(_translatorlab_cycle_language, "previous", None)
+                        if target in managed_languages or target not in _api.known_languages():
+                            target = None
+                _api.run(_s.Language(target))
+
+            def _translatorlab_bind_shortcut():
+                keymap = _b.getattr(_api, "Keymap", None)
+                underlay = _b.getattr(_r.config, "underlay", None)
+                if keymap is None:
+                    keymap = _b.getattr(_r.display.behavior, "Keymap", None)
+                if not _b.callable(keymap) or not _b.hasattr(underlay, "append"):
+                    return
+                for existing in underlay:
+                    keys = _b.getattr(existing, "keymap", None)
+                    if _b.isinstance(keys, _b.dict) and "ctrl_shift_K_l" in keys:
+                        return
+                underlay.append(keymap(ctrl_shift_K_l=_translatorlab_cycle_language))
+
+            try:
+                _translatorlab_bind_shortcut()
+            except (NameError, AttributeError, TypeError):
+                # An incomplete installation or an older engine can still use its native menu.
+                pass
         """;
 
     private static string BuildReadme(string languageName, string targetLanguage, RenPyNativeSaveDiagnostics diagnostics) => $"""
         EN-CN Live Translator — 独立 Ren'Py 语言包 / Standalone Ren'Py language pack
+
+        Ctrl + Shift + L  ·  切换语言 / Switch language
+        依次切换已安装的 TranslatorLAB 语言包，再返回本次切换前的游戏语言。若先前的语言已不可用，则返回游戏原文。
+        Cycle through installed TranslatorLAB packs, then return to your previous game language or the original if unavailable.
 
         目标语言 / Target language: {DisplayName(targetLanguage)} ({targetLanguage})
         Ren'Py language identifier: {languageName}
@@ -428,7 +472,7 @@ internal sealed class RenPyNativePackageService
         其他不可导出记录 / Other omitted records: {diagnostics.SkippedEntryCount.ToString(CultureInfo.InvariantCulture)}
 
         完全退出游戏，将 ZIP 解压到另一台电脑上相同版本原版游戏的根目录，让包内 game 文件夹与原游戏 game 文件夹合并。
-        启动游戏后，从游戏自身设置页的语言控件选择以上语言；不再添加主页面悬浮入口。语言包使用 Ren'Py 自身加载和 Language() 切换，不需要运行翻译器、API、CLI 服务器或维护者账号。游戏若没有原生语言控件或使用尚未识别的自定义结构，语言仍由 Ren'Py 注册，但可使用包内注明的切换快捷键（若有），或由作者适配控件。本包不另设独立菜单。
+        启动游戏后，从游戏自身设置页的语言控件选择以上语言；不再添加主页面悬浮入口。语言包使用 Ren'Py 自身加载和 Language() 切换，不需要运行翻译器、API、CLI 服务器或维护者账号。游戏若没有原生语言控件或使用尚未识别的自定义结构，语言仍由 Ren'Py 注册，但可尝试上方快捷键。游戏拦截按键时，请使用原生语言控件。本包不另设独立菜单。
         安装前请保留已有同名文件；若有第三方语言包或同名补丁，请勿直接覆盖，先备份并确认兼容性。
         只包含本次已发现且可安全导出的译文，不代表整个游戏已全部翻译。尚未翻译、存在冲突或未被游戏标记为可翻译的文本可能继续显示原文。
         如游戏采用单独的来源语言层，包内包含保留其对白的回退翻译块。未译内容沿用该来源语言。不会打包完整游戏、媒体资源、存档、账号、设置、日志、缓存 JSON 或 rpyc。字体及其 OFL 许可放在 game/fonts/live_translator 下。
@@ -436,7 +480,7 @@ internal sealed class RenPyNativePackageService
         SHA256SUMS.txt 列出除校验文件自身外每个包内文件的 SHA256。
 
         Exit the game completely, then extract this ZIP into the root of an original game of the same version on another computer, merging its game directory.
-        Start the game and select the target language in the game's own settings language control. No floating main-menu entry is added. Ren'Py loads the translations and switches with Language(); no translator process, API, CLI server or maintainer account is needed. Games without a native selector or with an unrecognized custom selector can use the shortcut if listed above or need control integration; registered languages do not create a second menu.
+        Start the game and select the target language in the game's own settings language control. No floating main-menu entry is added. Ren'Py loads the translations and switches with Language(); no translator process, API, CLI server or maintainer account is needed. Games without a native selector or with an unrecognized custom selector can use the shortcut above. If the game intercepts it, use its native language control.
         Preserve any existing files with the same names before installation. Back up and check compatibility with third-party language packs or other patches before replacing anything.
         This exports only discovered strings with safe, unambiguous translations. It is not a claim of full-game coverage. Missing, conflicting or non-translatable game text can remain in the original language.
         If the game uses a separate source-language layer, the package includes fallback translation blocks retaining its dialogue. Untranslated text uses that source language. No complete game, media assets, saves, accounts, settings, logs, cache JSON or compiled rpyc are included. The bundled font and its OFL license are under game/fonts/live_translator.

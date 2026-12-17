@@ -6,6 +6,80 @@ namespace EnCn.LiveTranslator.App.Tests;
 public sealed class CreatorCsvTests : IDisposable
 {
     private readonly DirectoryInfo root = Directory.CreateTempSubdirectory("CreatorCsv");
+    private string Pack(bool embedded,uint flags=2,long offset=0,uint entryFlags=0)
+    {
+        var file=Path.Combine(root.FullName,embedded?"project.exe":"project.pck");
+        using var output=File.Create(file);
+        using var w=new BinaryWriter(output);
+        if(embedded)w.Write("MZ-not-code"u8);
+        long start=output.Position;
+        byte[] text=Encoding.UTF8.GetBytes("keys,en,fr\nintro,\"Hello, friend\",Bonjour\n");
+        w.Write("GDPC"u8);w.Write(3);w.Write(4);w.Write(6);w.Write(2);w.Write(flags);
+        w.Write(112L);w.Write(112L+text.Length);
+        w.Write(new byte[72]);w.Write(text);
+        w.Write(1);
+        var path=Encoding.UTF8.GetBytes("res://../../locale/messages.csv\0");
+        w.Write(path.Length);w.Write(path);w.Write(offset);w.Write((long)text.Length);
+        w.Write(new byte[16]);w.Write(entryFlags);
+        if(embedded){w.Write(output.Position-start);w.Write("GDPC"u8);}
+        return file;
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GodotV3ReadsTablesWithoutExecutingOrExtracting(bool embedded)
+    {
+        var path=Pack(embedded);
+        var before=File.ReadAllBytes(path);
+        int count=await CreatorCsv.ExportAsync(path,Zip,"auto","zh-CN",(s,_)=>{
+            Assert.Equal("Hello, friend",s);return Task.FromResult("朋友你好");
+        },default);
+        Assert.Equal(1,count);
+        Assert.Equal(before,File.ReadAllBytes(path));
+        Assert.Contains("Bonjour,\"朋友你好\"",Encoding.UTF8.GetString(Read()));
+        using var zip=ZipFile.OpenRead(Zip);
+        Assert.Equal(new[]{"messages.csv","Godot/TranslatorLAB/zh_CN.po","report.txt"},zip.Entries.Select(e=>e.FullName));
+    }
+
+    [Theory]
+    [InlineData(3,0,0)]
+    [InlineData(2,-1,0)]
+    [InlineData(2,long.MaxValue,0)]
+    [InlineData(2,0,1)]
+    [InlineData(6,0,0)]
+    public async Task InvalidOrEncryptedPacksCannotFeedTheModel(int flags,long offset,int entry)
+    {
+        var path=Pack(true,(uint)flags,offset,(uint)entry);
+        await Assert.ThrowsAsync<InvalidDataException>(()=>CreatorCsv.ExportAsync(path,Zip,"en","zh-CN",
+            (_,_)=>throw new Exception("Unexpected model call"),default));
+        Assert.False(File.Exists(Zip));
+    }
+    [Theory]
+    [InlineData(false,0)]
+    [InlineData(true,0)]
+    [InlineData(true,2)]
+    public async Task GodotV2DirectoryComesBeforeResources(bool embedded,int flags)
+    {
+        var file=Path.Combine(root.FullName,embedded?"project.exe":"project.pck");
+        using(var output=File.Create(file))
+        using(var w=new BinaryWriter(output))
+        {
+            if(embedded)w.Write("MZ-inert"u8);
+            long start=output.Position;
+            var csv="keys,en\nhello,Hello\n"u8.ToArray();
+            w.Write("GDPC"u8);w.Write(2);w.Write(4);w.Write(3);w.Write(0);w.Write(flags);
+            w.Write(192L+(flags==0?start:0));
+            w.Write(new byte[64]);w.Write(1);
+            w.Write(8);w.Write("main.csv"u8);w.Write(0L);w.Write((long)csv.Length);
+            w.Write(new byte[20]);
+            output.Position=start+192;w.Write(csv);
+            if(embedded){w.Write(output.Position-start);w.Write("GDPC"u8);}
+        }
+        Assert.Equal(1,await CreatorCsv.ExportAsync(file,Zip,"en","fr",(_,_)=>Task.FromResult("Bonjour"),default));
+        Assert.Contains("hello,Hello,Bonjour",Encoding.UTF8.GetString(Read("main.csv")));
+    }
+
     private string Csv => Path.Combine(root.FullName, "messages.csv");
     private string Zip => Path.Combine(root.FullName, "strings.zip");
     public void Dispose() => root.Delete(true);
@@ -28,8 +102,8 @@ public sealed class CreatorCsvTests : IDisposable
         var before = File.ReadAllBytes(Csv);
         Assert.Equal(1, await CreatorCsv.ExportAsync(Csv, Zip, "auto", "zh-CN", (text, _) =>
         {
-            Assert.Equal("Hi, \"Joe\"\r\n{0}", text);
-            return Task.FromResult("你好,\"Joe\"\r\n{0}");
+            Assert.Equal("Hi, \"Joe\"__RPT_0000____RPT_0001__", text);
+            return Task.FromResult("你好,\"Joe\"__RPT_0000____RPT_0001__");
         }, default));
         Assert.Equal(before, File.ReadAllBytes(Csv));
         Assert.Equal("\uFEFF" + original.Replace(",\"\",note", ",\"你好,\"\"Joe\"\"\r\n{0}\",note"), Encoding.UTF8.GetString(Read()));
@@ -56,9 +130,9 @@ public sealed class CreatorCsvTests : IDisposable
         Assert.Equal(1, await CreatorCsv.ExportAsync(Csv, Zip, "en", "ja", (text, _) =>
         {
             calls.Add(text);
-            return Task.FromResult(text == "Hello" ? "=BAD()" : text == "<b>Hi</b>" ? "<b>こんにちは</b>" : "こんにちは");
+            return Task.FromResult(text == "Hello" ? "=BAD()" : text == "__RPT_0000__Hi__RPT_0001__" ? "__RPT_0000__こんにちは__RPT_0001__" : "こんにちは");
         }, default));
-        Assert.Equal(new[] { "Hi {name}", "Hello", "Hello %s", "<b>Hi</b>" }, calls);
+        Assert.Equal(new[] { "Hi __RPT_0000__", "Hello", "Hello __RPT_0000__", "__RPT_0000__Hi__RPT_0001__" }, calls);
         Assert.Contains("Skipped rows: 7", Encoding.UTF8.GetString(Read("report.txt")));
         Assert.Contains("f,<b>Hi</b>,<b>こんにちは</b>", Encoding.UTF8.GetString(Read()));
     }

@@ -6,10 +6,11 @@ namespace EnCn.LiveTranslator.App;
 internal sealed class GameLauncher
 {
     public Process Launch(GameInfo game, int port, AppSettings settings, string cachePath, string? nativeLanguage = null,
-        string? sourceRenPyLanguage = null, Dlss5LaunchConfiguration? dlss5 = null)
+        string? sourceRenPyLanguage = null, Dlss5LaunchConfiguration? dlss5 = null, GameInfo? original = null)
     {
         GameLaunchPreflight.Validate(game);
         var startInfo = CreateStartInfo(game, port, settings, cachePath, nativeLanguage, sourceRenPyLanguage, dlss5);
+        RenPyDialogueCapture.Configure(startInfo,original ?? game);
         try
         {
             return Process.Start(startInfo) ?? throw new InvalidOperationException("游戏进程没有启动。");
@@ -31,6 +32,7 @@ internal sealed class GameLauncher
             UseShellExecute = false,
         };
 
+        startInfo.Environment.Remove(RenPyDialogueCapture.Variable);
         switch (game.Engine)
         {
             case GameEngineKind.RenPy:

@@ -30,6 +30,39 @@ public sealed class RenPyCompiledDialogueTests
         Assert.Equal(expected,Assert.Single(RenPyCompiledDialogue.Read(Sample(kind),default)));
         Assert.Empty(RenPyCompiledDialogue.Read(Sample("Python"),default));
     }
+    [Theory]
+    [InlineData("renpy.ui","_(\"Continue playing\")",true)]
+    [InlineData("renpy.ui","\"Continue playing\"",true)]
+    [InlineData("renpy.ui","calculate(\"Continue playing\")",false)]
+    [InlineData("other.ui","\"Continue playing\"",false)]
+    [InlineData("renpy.ui","\"Continue playing\"",false,"Language(None)")]
+    [InlineData("renpy.ui","\"Continue playing\"",false,"[Hide('popup'), Language ('de')]")]
+    [InlineData("renpy.ui","\"Continue playing\"",true,"Jump('Language(')")]
+    [InlineData("renpy.ui","\"Continue playing\"",true,"ChooseLanguage('en')")]
+    public void CompiledScreenOnlyReadsKnownLiteralButtons(string module,string expression,bool accepted,string? action=null)
+    {
+        using var data=new MemoryStream();
+        using var w=new BinaryWriter(data);
+        void Text(string s){w.Write((byte)0x8c);w.Write(s);}
+        void Symbol(string owner,string name){Text(owner);Text(name);w.Write((byte)0x93);}
+        w.Write(new byte[]{0x80,4});
+        Symbol("renpy.sl2.slast","SLDisplayable");
+        w.Write(new byte[]{41,0x81,125,40});
+        Text("displayable");Symbol(module,"_textbutton");
+        Text("positional");w.Write((byte)']');
+        Symbol("renpy.astsupport","PyExpr");Text(expression);
+        w.Write(new byte[]{0x85,82,97});
+        if(action!=null)
+        {
+            Text("keyword");w.Write((byte)']');Text("action");
+            Symbol("renpy.astsupport","PyExpr");Text(action);
+            w.Write(new byte[]{0x85,82,0x86,97});
+        }
+        w.Write(new byte[]{117,98,46});
+        var lines=RenPyCompiledDialogue.Read(data.ToArray(),default);
+        if(accepted)Assert.Equal("Continue playing",Assert.Single(lines));
+        else Assert.Empty(lines);
+    }
     [Fact]
     public void RejectIncompleteAndUnsupportedWithoutReturningEarlierStrings()
     {

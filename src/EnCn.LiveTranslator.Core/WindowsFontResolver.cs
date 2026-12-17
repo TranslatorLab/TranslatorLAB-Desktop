@@ -10,15 +10,19 @@ internal static class WindowsFontResolver
     {
         fontsDirectory ??= Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "Fonts");
         Face[] latin = [new("Segoe UI", "segoeui.ttf"),new("Arial", "arial.ttf"),new("Tahoma", "tahoma.ttf")];
-        Face[] cjk = targetLanguage.Replace('_','-').ToLowerInvariant().Split('-')[0] switch
+        Face[] regional = targetLanguage.Replace('_','-').ToLowerInvariant().Split('-')[0] switch
         {
             "ja" => [new("Yu Gothic", "YuGothR.ttc"),new("Meiryo", "meiryo.ttc"),new("Microsoft YaHei", "msyh.ttc")],
             "ko" => [new("Malgun Gothic", "malgun.ttf"),new("Microsoft YaHei", "msyh.ttc")],
             "zh" => [new("Microsoft YaHei", "msyh.ttc"),new("Microsoft JhengHei", "msjh.ttc"),new("SimSun", "simsun.ttc")],
+            "hi" or "mr" or "bn" or "gu" or "ta" or "te" => [new("Nirmala UI", "Nirmala.ttc"),new("Nirmala UI", "Nirmala.ttf")],
+            "th" or "km" => [new("Leelawadee UI", "LeelawUI.ttf")],
+            "my" => [new("Myanmar Text", "mmrtext.ttf")],
+            "bo" => [new("Microsoft Himalaya", "himalaya.ttf")],
             _ => [],
         };
         Face[] symbols = [new("Segoe UI Symbol", "seguisym.ttf"),new("Segoe UI Emoji", "seguiemj.ttf")];
-        return cjk.Concat(latin).Concat(symbols).Where(face => File.Exists(Path.Combine(fontsDirectory, face.FileName))).ToArray();
+        return regional.Concat(latin).Concat(symbols).Where(face => File.Exists(Path.Combine(fontsDirectory, face.FileName))).ToArray();
     }
     internal static void Apply(System.Diagnostics.ProcessStartInfo startInfo, string targetLanguage)
     {

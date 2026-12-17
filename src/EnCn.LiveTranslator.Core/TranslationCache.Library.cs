@@ -92,7 +92,7 @@ internal sealed partial class TranslationCache
                         var quality = doc.Qualities.GetValueOrDefault(item.Key, TranslationResultQuality.CodexFinal);
                         if (rpg && doc.RpgMakerTextSyntaxVersion < RpgMakerTextSyntax.Version
                             && doc.ExplicitGeneratedKeys.Contains(item.Key) && quality != TranslationResultQuality.Curated
-                            && RpgMakerTextSyntax.HasLegacyProtectionResidue(item.Key.Split('\u001e')[^1], item.Value, target)) continue;
+                            && RpgMakerTextSyntax.HasLegacyProtectionResidue(item.Key.Split('\u001e')[^1], item.Value, target, doc.RpgMakerTextSyntaxVersion)) continue;
                         Add(item.Key, item.Value, quality);
                     }
                     foreach (var item in doc.SharedUi)
@@ -139,6 +139,10 @@ internal sealed partial class TranslationCache
             }
             key = prior;
         }
+        if (UsesRpgMakerTextSyntax && _memory.ExplicitGeneratedKeys.Contains(key)
+            && _memory.Qualities.GetValueOrDefault(key)!=TranslationResultQuality.Curated
+            && RpgMakerTextSyntax.HasLegacyProtectionResidue(text,value,target,_memory.RpgMakerTextSyntaxVersion))
+            return false;
         return Publish(source, target, kind, context, text, value,
             _memory.Qualities.GetValueOrDefault(key, TranslationResultQuality.CodexFinal), false).StateChanged;
     }

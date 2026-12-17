@@ -622,6 +622,20 @@ internal sealed class GameTextCatalogScanner
         return entries;
     }
 
+    internal void ScanUnityAssetsOnly(string root,string dataDirectory,ICollection<CatalogEntry> entries,CancellationToken token)
+    {
+        ScanUnityBundles(root,dataDirectory,entries,token);
+        ScanStandaloneUnityAssets(root,dataDirectory,entries,token);
+    }
+
+    internal IReadOnlyList<CatalogEntry> UnityProject(GameInfo game,CancellationToken token)
+    {
+        if(game.Engine!=GameEngineKind.UnityMono)throw new InvalidDataException("Unity Mono x64 required.");
+        var entries=new List<CatalogEntry>();
+        ScanUnityMono(game.RootDirectory,game.DataDirectory,entries,token);
+        return NormalizeEntries(entries);
+    }
+
     private void ScanUnityMono(
         string root,
         string dataDirectory,
@@ -646,8 +660,7 @@ internal sealed class GameTextCatalogScanner
             }
         }
 
-        ScanUnityBundles(root, dataDirectory, entries, cancellationToken);
-        ScanStandaloneUnityAssets(root, dataDirectory, entries, cancellationToken);
+        ScanUnityAssetsOnly(root,dataDirectory,entries,cancellationToken);
     }
 
     private static bool IsGameManagedAssemblyName(string fileName)
@@ -1235,7 +1248,7 @@ internal sealed class GameTextCatalogScanner
 
     private static int Align4(int value) => (value + 3) & ~3;
 
-    private static void ScanUnityTextAssetContent(
+    internal static void ScanUnityTextAssetContent(
         string name,
         byte[] script,
         string source,
@@ -1243,6 +1256,10 @@ internal sealed class GameTextCatalogScanner
         ICollection<CatalogEntry> entries,
         CancellationToken cancellationToken)
     {
+        var text = DecodeUtf8Text(script);
+        if (!string.IsNullOrEmpty(text) && CreatorCsv.ReadUnityDisplayTable(name,text,cancellationToken,
+            (value,row,column)=>AddCandidate(entries,InferKind(name,value,"text"),value,
+                $"TextAsset:{name}",source,$"PathID:{pathId}/m_Script/row:{row}/column:{column}")))return;
         if (name.Length > 0)
         {
             AddCandidate(
@@ -1254,7 +1271,6 @@ internal sealed class GameTextCatalogScanner
                 $"PathID:{pathId}/m_Name");
         }
 
-        var text = DecodeUtf8Text(script);
         if (text is null || text.Length == 0)
         {
             return;
@@ -2068,7 +2084,8 @@ internal sealed class GameTextCatalogScanner
         var path = relativePath.Replace('\\', '/').TrimStart('/');
         return path.StartsWith("tl/", StringComparison.OrdinalIgnoreCase)
             || path.StartsWith("game/tl/", StringComparison.OrdinalIgnoreCase)
-            || Path.GetFileName(path).StartsWith("zz_live_translator_", StringComparison.OrdinalIgnoreCase);
+            || Path.GetFileName(path).StartsWith("zz_live_translator_", StringComparison.OrdinalIgnoreCase)
+            || Path.GetFileName(path).StartsWith("zz_translatorlab_", StringComparison.OrdinalIgnoreCase);
     }
 
     // Read data only: the primitive RPA index reader never resolves pickle globals.
@@ -2078,6 +2095,12 @@ internal sealed class GameTextCatalogScanner
     {
         using var stream = new FileStream(archivePath, FileMode.Open, FileAccess.Read,
             FileShare.ReadWrite | FileShare.Delete, 128 * 1024, FileOptions.RandomAccess);
+        return ReadRenPyArchiveData(stream,include,cancellationToken,includeCompiled);
+    }
+
+    internal static IReadOnlyDictionary<string, byte[]?> ReadRenPyArchiveData(
+        Stream stream, Func<string, bool> include, CancellationToken cancellationToken, bool includeCompiled)
+    {
         var parts = ReadAsciiHeaderLine(stream, 256).Split(' ', StringSplitOptions.RemoveEmptyEntries);
         if (parts.Length < 2 || parts[0] is not ("RPA-2.0" or "RPA-3.0")
             || !long.TryParse(parts[1], NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out var offset)
@@ -2110,7 +2133,7 @@ internal sealed class GameTextCatalogScanner
         return result;
     }
 
-    private void ScanRenPy(
+    internal void ScanRenPy(
         string root,
         string dataDirectory,
         ICollection<CatalogEntry> entries,
@@ -2123,7 +2146,7 @@ internal sealed class GameTextCatalogScanner
 
         var layer = _sourceLayer ?? (string.IsNullOrWhiteSpace(_sourceLanguage) ? null
             : RenPySourceLanguageLayer.Load(dataDirectory, _sourceLanguage, cancellationToken));
-        var baseEntries = layer is null ? entries : new List<CatalogEntry>();
+        var baseEntries = new List<CatalogEntry>();
         foreach (var path in EnumerateFiles(dataDirectory, cancellationToken))
         {
             // Translation output is never input for another translation pass.
@@ -2142,12 +2165,43 @@ internal sealed class GameTextCatalogScanner
                 ScanRenPyArchive(root, path, baseEntries, cancellationToken);
             }
         }
+        RemovePairedOccurrences(baseEntries);
+        foreach (var entry in baseEntries)
+            if (layer is null || layer.ShouldKeepBaseEntry(entry)) entries.Add(entry);
         if (layer is not null)
-        {
-            foreach (var entry in baseEntries)
-                if (layer.ShouldKeepBaseEntry(entry)) entries.Add(entry);
             foreach (var entry in layer.CatalogEntries) entries.Add(entry);
+    }
+
+    // Loose bytecode can accompany archived source (and vice versa). Prefer
+    // source for an identical occurrence, never collapse distinct script lines.
+    private static void RemovePairedOccurrences(List<CatalogEntry> rows)
+    {
+        if (!rows.Any(row=>row.Context=="compiled-ast")) return;
+        var paths = new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
+        var compiled = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var row in rows)
+        {
+            if (paths.ContainsKey(row.Source)) continue;
+            var path = row.Source[(row.Source.LastIndexOf('!')+1)..].TrimStart('.', '/');
+            if (path.StartsWith("game/",StringComparison.OrdinalIgnoreCase)) path=path[5..];
+            if (path.EndsWith(".rpyc",StringComparison.OrdinalIgnoreCase))
+            {
+                path=path[..^1];
+                compiled.Add(path);
+            }
+            paths.Add(row.Source,path.ToUpperInvariant());
         }
+        var source = new HashSet<(string Path,string Node,string Kind,string Text)>();
+        foreach (var row in rows)
+        {
+            if (!row.Source.EndsWith(".rpy",StringComparison.OrdinalIgnoreCase)) continue;
+            var path=paths[row.Source];
+            if (compiled.Contains(path))
+                source.Add((path,row.Node,row.Kind,TextIdentity.Canonicalize(row.Text)));
+        }
+        if (source.Count>0)
+            rows.RemoveAll(row=>row.Context=="compiled-ast" &&
+                source.Contains((paths[row.Source],row.Node,row.Kind,TextIdentity.Canonicalize(row.Text))));
     }
 
     private static void ScanRenPyFile(
@@ -2183,90 +2237,10 @@ internal sealed class GameTextCatalogScanner
         CancellationToken cancellationToken,
         int lineOffset = 0)
     {
-        var context = initialContext;
-        var menuIndent = -1;
-        var lineNumber = lineOffset;
-        foreach (var rawLine in lines)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            lineNumber++;
-            var line = StripLineComment(rawLine, '#');
-            var trimmed = line.Trim();
-            if (trimmed.Length == 0)
-            {
-                continue;
-            }
-
-            var indent = CountIndent(line);
-            if (menuIndent >= 0 && indent <= menuIndent
-                && !trimmed.StartsWith("menu", StringComparison.Ordinal))
-            {
-                menuIndent = -1;
-            }
-
-            if (TryReadRenPyBlockName(trimmed, "label", out var label))
-            {
-                context = $"label:{label}";
-            }
-            else if (TryReadRenPyBlockName(trimmed, "screen", out var screen))
-            {
-                context = $"screen:{screen}";
-            }
-
-            if (trimmed.StartsWith("menu", StringComparison.Ordinal)
-                && trimmed.EndsWith(':'))
-            {
-                menuIndent = indent;
-            }
-
-            var quoted = ExtractQuotedTexts(line);
-            if (quoted.Count == 0)
-            {
-                continue;
-            }
-
-            var node = $"line:{lineNumber}";
-            if (trimmed.StartsWith("textbutton ", StringComparison.Ordinal))
-            {
-                AddCandidate(entries, "menu", quoted[0].Text, context, source, node);
-                continue;
-            }
-
-            if (StartsWithRenPyScreenTextStatement(trimmed)
-                || IsRenPyShownText(line, quoted[0]))
-            {
-                AddCandidate(entries, "ui", quoted[0].Text, context, source, node);
-                continue;
-            }
-
-            if (ContainsRenPyTranslationCall(line))
-            {
-                foreach (var value in quoted)
-                {
-                    AddCandidate(entries, "ui", value.Text, context, source, node);
-                }
-
-                continue;
-            }
-
-            if (menuIndent >= 0 && StartsWithQuote(trimmed)
-                && HasColonAfterFirstQuotedText(line, quoted[0]))
-            {
-                AddCandidate(entries, "menu", quoted[0].Text, context, source, node);
-                continue;
-            }
-
-            if (trimmed.StartsWith("new ", StringComparison.Ordinal))
-            {
-                continue;
-            }
-
-            if (trimmed.StartsWith("old ", StringComparison.Ordinal)
-                || IsRenPyDialogueStatement(line, quoted[0]))
-            {
-                AddCandidate(entries, "dialogue", quoted[0].Text, context, source, node);
-            }
-        }
+        using var iterator = lines.GetEnumerator();
+        RenPySourceReader.Scan(() => iterator.MoveNext() ? iterator.Current : null, initialContext,
+            cancellationToken, (text, kind, context, number) =>
+                AddCandidate(entries, kind, text, context, source, $"line:{lineOffset + number}"));
     }
 
     private void ScanRenPyArchive(
@@ -2357,7 +2331,7 @@ internal sealed class GameTextCatalogScanner
                     }
                     else
                     {
-                        ScanRenPyCompiledBytes(content, source, entries, cancellationToken);
+                        ScanRenPyCompiledBytes(content, source, entries, cancellationToken, !index.ContainsKey(pair.Key[..^1]));
                     }
                 }
                 catch (Exception exception) when (IsRecoverableCatalogException(exception))
@@ -2397,7 +2371,7 @@ internal sealed class GameTextCatalogScanner
                 File.ReadAllBytes(path),
                 source,
                 entries,
-                cancellationToken);
+                cancellationToken, !File.Exists(path[..^1]));
         }
         catch (Exception exception) when (IsRecoverableCatalogException(exception))
         {
@@ -2424,8 +2398,10 @@ internal sealed class GameTextCatalogScanner
         byte[] bytes,
         string source,
         ICollection<CatalogEntry> entries,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool includeStructure)
     {
+        HashSet<string>? structured = null;
         foreach (var (slot, payload) in ReadRpc2Payloads(bytes, source))
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -2443,13 +2419,47 @@ internal sealed class GameTextCatalogScanner
                     pickle = payload;
                 }
 
-                foreach (var (offset, text) in ExtractSafePickleStrings(
-                             pickle,
-                             source,
-                             payloadNode))
+                if (includeStructure && structured is null && slot is null or 1 or 2)
                 {
+                    try
+                    {
+                        var rows = RenPyCompiledDialogue.ReadVisible(pickle, cancellationToken);
+                        if (rows.Count > 0)
+                        {
+                            structured = new(StringComparer.Ordinal);
+                            foreach (var row in rows)
+                            {
+                                cancellationToken.ThrowIfCancellationRequested();
+                                var normalized = NormalizeText(row.Text);
+                                if (!IsPlayerVisibleCandidate(normalized)) continue;
+                                var position = row.Line > 0 ? $"line:{row.Line}" : $"pickle@0x{row.Offset:X}";
+                                entries.Add(new CatalogEntry(row.Kind, normalized, "compiled-ast", source, position));
+                                structured.Add(normalized);
+                            }
+                        }
+                    }
+                    catch (Exception error) when (IsRecoverableCatalogException(error))
+                    {
+                        // Older payloads and partial graphs still use the bounded literal reader.
+                    }
+                }
+
+                foreach (var (offset, text, marked, spoken) in ExtractSafePickleStrings(
+                             pickle, source, payloadNode, cancellationToken))
+                {
+                    if (marked < 0)
+                    {
+                        ScanRenPyCompiledCodeContainer(text, offset, source, entries, mixed:true, displayCalls:marked==-2);
+                        continue;
+                    }
+                    if (marked > 0)
+                    {
+                        AddCandidate(entries, spoken?"dialogue":"ui", text, "compiled-marked", source, $"pickle@0x{offset:X}/marked:{marked}");
+                        continue;
+                    }
                     if (TryReadWholeRenPyStringLiteral(text, out var literal))
                     {
+                        if (structured?.Contains(NormalizeText(literal)) == true) continue;
                         AddCandidate(
                             entries,
                             "ui",
@@ -2484,7 +2494,7 @@ internal sealed class GameTextCatalogScanner
                     // and so on). A quoted SL2 expression is handled above;
                     // unresolved one-word content is learned from the visible
                     // Text runtime instead of spending catalog work on metadata.
-                    if (BareIdentifierRegex.IsMatch(text))
+                    if (structured?.Contains(text) == true || BareIdentifierRegex.IsMatch(text))
                     {
                         continue;
                     }
@@ -2513,7 +2523,7 @@ internal sealed class GameTextCatalogScanner
         string text,
         int offset,
         string source,
-        ICollection<CatalogEntry> entries)
+        ICollection<CatalogEntry> entries, bool mixed=false, bool displayCalls=false)
     {
         var quoted = ExtractQuotedTexts(text);
         if (!LooksLikeRenPyCodeContainer(text, quoted))
@@ -2526,9 +2536,19 @@ internal sealed class GameTextCatalogScanner
             RenPyVisibleCollectionAssignmentRegex.IsMatch(text);
         var allowsUnscopedVisibleLiterals =
             text.IndexOfAny(['\r', '\n']) < 0 || isVisibleCollection;
+        int cursor=0, depth=0;
         for (var index = 0; index < quoted.Count; index++)
         {
             var value = quoted[index];
+            if (displayCalls)
+            {
+                // Python comments can contain unmatched quotes or parentheses.
+                // Avoid falling back across them with this simpler lexer.
+                if (text.AsSpan(cursor,value.Start-cursor).Contains('#')) break;
+                RenPySourceReader.AdvanceDisplayScope(text,ref cursor,value.Start,ref depth);
+                cursor=value.End;
+                if (depth>0) continue;
+            }
             if (IsTripleQuoted(text, value)
                 || HasUnsupportedPythonStringPrefix(text, value.Start))
             {
@@ -2544,6 +2564,22 @@ internal sealed class GameTextCatalogScanner
             }
 
             var field = ReadRenPyLiteralField(text, value.Start);
+            if (mixed)
+            {
+                // Marked arguments were already checked by the statement reader.
+                // Keep adjacent ordinary catalog fields without adding the whole
+                // program or accepting identifiers inside rejected marker calls.
+                var prefix = text.AsSpan(0,value.Start).TrimEnd();
+                if (field is "password" or "secret" or "token" or "api_key") continue;
+                if (prefix.EndsWith("_(".AsSpan(),StringComparison.Ordinal))
+                {
+                    var parent = prefix[..^2].TrimEnd();
+                    if (parent.IsEmpty || parent[^1] is not ('(' or ',' or '[')
+                        || following.IsEmpty || following[0]!=')') continue;
+                    var tail = following[1..].TrimStart();
+                    if (!tail.IsEmpty && tail[0] is not (',' or ')' or ']')) continue;
+                }
+            }
             if (field.Length > 0 && RenPyControlLiteralFields.Contains(field))
             {
                 continue;
@@ -2792,7 +2828,7 @@ internal sealed class GameTextCatalogScanner
         return BareIdentifierRegex.IsMatch(field) ? field : string.Empty;
     }
 
-    private static bool TryReadWholeRenPyStringLiteral(string text, out string value)
+    internal static bool TryReadWholeRenPyStringLiteral(string text, out string value)
     {
         value = string.Empty;
         var trimmed = text.Trim();
@@ -2866,7 +2902,7 @@ internal sealed class GameTextCatalogScanner
     }
 
     private static byte[]? ReadRpaEntry(
-        FileStream archive,
+        Stream archive,
         IReadOnlyList<RpaChunk> chunks,
         uint key)
     {
@@ -2969,15 +3005,16 @@ internal sealed class GameTextCatalogScanner
         }
     }
 
-    private IReadOnlyList<(int Offset, string Text)> ExtractSafePickleStrings(
+    private IReadOnlyList<(int Offset, string Text, int Marked, bool Spoken)> ExtractSafePickleStrings(
         byte[] pickle,
         string source,
-        string payloadNode)
+        string payloadNode, CancellationToken token)
     {
-        var result = new List<(int Offset, string Text)>();
+        var result = new List<(int Offset, string Text, int Marked, bool Spoken)>();
         var position = 0;
         while (position < pickle.Length)
         {
+            if ((position & 4095) == 0) token.ThrowIfCancellationRequested();
             var opcodeOffset = position;
             var opcode = pickle[position++];
             switch (opcode)
@@ -2990,7 +3027,7 @@ internal sealed class GameTextCatalogScanner
                         opcodeOffset,
                         result,
                         source,
-                        payloadNode);
+                        payloadNode, token);
                     break;
                 case 0x8C:
                     CapturePicklePayload(
@@ -3000,7 +3037,7 @@ internal sealed class GameTextCatalogScanner
                         opcodeOffset,
                         result,
                         source,
-                        payloadNode);
+                        payloadNode, token);
                     break;
                 case 0x8D:
                 case 0x8E:
@@ -3012,7 +3049,7 @@ internal sealed class GameTextCatalogScanner
                         opcodeOffset,
                         result,
                         source,
-                        payloadNode);
+                        payloadNode, token);
                     break;
                 case (byte)'T':
                 case (byte)'B':
@@ -3023,7 +3060,7 @@ internal sealed class GameTextCatalogScanner
                         opcodeOffset,
                         result,
                         source,
-                        payloadNode);
+                        payloadNode, token);
                     break;
                 case (byte)'U':
                 case (byte)'C':
@@ -3034,7 +3071,7 @@ internal sealed class GameTextCatalogScanner
                         opcodeOffset,
                         result,
                         source,
-                        payloadNode);
+                        payloadNode, token);
                     break;
                 case (byte)'V':
                 case (byte)'S':
@@ -3042,7 +3079,7 @@ internal sealed class GameTextCatalogScanner
                     var text = opcode == (byte)'S' ? TrimMatchingQuotes(line) : UnescapeQuotedText(line);
                     if (IsPlayerVisibleCandidate(NormalizeText(text)))
                     {
-                        result.Add((opcodeOffset, NormalizeText(text)));
+                        result.Add((opcodeOffset, NormalizeText(text), 0,false));
                     }
 
                     break;
@@ -3101,9 +3138,9 @@ internal sealed class GameTextCatalogScanner
         ref int position,
         long length,
         int opcodeOffset,
-        ICollection<(int Offset, string Text)> result,
+        ICollection<(int Offset, string Text, int Marked, bool Spoken)> result,
         string source,
-        string payloadNode)
+        string payloadNode, CancellationToken token)
     {
         if (length < 0 || length > pickle.Length - position)
         {
@@ -3118,6 +3155,43 @@ internal sealed class GameTextCatalogScanner
                 "oversized_pickle_value",
                 $"{payloadNode}/pickle@0x{opcodeOffset:X}",
                 length);
+        }
+
+        // Inspect UI markers and display calls only in bounded Unicode opcodes.
+        // Never scan binary data or translate the program as a whole.
+        if (pickle[opcodeOffset] is (byte)'X' or 0x8C or 0x8D &&
+            length <= RenPySourceReader.MaxContainerBytes &&
+            (pickle.AsSpan(position,(int)length).IndexOf("_("u8) >= 0 ||
+             RenPySourceReader.HasDisplayCall(pickle.AsSpan(position,(int)length))))
+        {
+            int ordinal=0;
+            try
+            {
+                var code=StrictUtf8.GetString(pickle,position,(int)length);
+                bool call=RenPySourceReader.ReadMarkedContainer(code,token,
+                    value=>result.Add((opcodeOffset,value,++ordinal,false)),
+                    value=>result.Add((opcodeOffset,value,++ordinal,true)));
+                if (call)
+                {
+                    // Keep sibling display fields. Never use an argument
+                    // from a prompt as a fallback translation candidate.
+                    if (length<=MaximumCatalogTextChars)
+                        result.Add((opcodeOffset,code,-2,false));
+                    position+=(int)length;
+                    return;
+                }
+            }
+            catch (DecoderFallbackException) { }
+            if (ordinal>0)
+            {
+                if (length<=MaximumCatalogTextChars)
+                    result.Add((opcodeOffset,NormalizeText(StrictUtf8.GetString(pickle,position,(int)length)),-1,false));
+                position+=(int)length;
+                return;
+            }
+        }
+        if (length > MaximumCatalogTextChars)
+        {
             position += checked((int)length);
             return;
         }
@@ -3127,7 +3201,7 @@ internal sealed class GameTextCatalogScanner
             var text = NormalizeText(StrictUtf8.GetString(pickle, position, (int)length));
             if (IsPlayerVisibleCandidate(text))
             {
-                result.Add((opcodeOffset, text));
+                result.Add((opcodeOffset, text, 0,false));
             }
         }
         catch (DecoderFallbackException)
@@ -3275,83 +3349,6 @@ internal sealed class GameTextCatalogScanner
 
         return builder.ToString().Trim();
     }
-
-    private static bool TryReadRenPyBlockName(string line, string keyword, out string name)
-    {
-        name = string.Empty;
-        if (!line.StartsWith(keyword + " ", StringComparison.Ordinal)
-            || !line.EndsWith(':'))
-        {
-            return false;
-        }
-
-        var candidate = line[(keyword.Length + 1)..^1].Trim();
-        var end = candidate.IndexOfAny([' ', '(', '[']);
-        name = end >= 0 ? candidate[..end] : candidate;
-        return name.Length > 0 && name.All(character =>
-            char.IsLetterOrDigit(character) || character is '_' or '.');
-    }
-
-    private static bool ContainsRenPyTranslationCall(string line)
-    {
-        var index = line.IndexOf("_(", StringComparison.Ordinal);
-        if (index < 0)
-        {
-            return false;
-        }
-
-        return index == 0 || !char.IsLetterOrDigit(line[index - 1]) && line[index - 1] != '_';
-    }
-
-    private static bool StartsWithRenPyScreenTextStatement(string line)
-    {
-        return line.StartsWith("text ", StringComparison.Ordinal)
-               || line.StartsWith("label ", StringComparison.Ordinal)
-               || line.StartsWith("tooltip ", StringComparison.Ordinal);
-    }
-
-    private static bool IsRenPyShownText(string line, QuotedText quoted)
-    {
-        var prefix = line.AsSpan(0, quoted.Start).Trim();
-        if (prefix.SequenceEqual("show text")) return true;
-        // Read only the first literal argument. An expression such as
-        // Text("Part " + name) must be captured after the engine renders it.
-        var suffix = line.AsSpan(quoted.End).TrimStart();
-        return prefix.SequenceEqual("show expression Text(")
-            && !suffix.IsEmpty && suffix[0] is ')' or ',';
-    }
-
-    private static bool IsRenPyDialogueStatement(string line, QuotedText quoted)
-    {
-        var prefix = line[..quoted.Start].Trim();
-        if (prefix.Length == 0)
-        {
-            return true;
-        }
-
-        if (prefix is "extend" or "centered")
-        {
-            return true;
-        }
-
-        if (prefix.Contains('=') || prefix.Contains('(') || prefix.Contains(')') || prefix.Contains(':'))
-        {
-            return false;
-        }
-
-        var first = prefix.Split(' ', StringSplitOptions.RemoveEmptyEntries)[0];
-        return first is not ("$" or "call" or "default" or "define" or "hide" or "image"
-            or "init" or "jump" or "new" or "old" or "pause" or "play" or "python"
-            or "queue" or "return" or "scene" or "show" or "stop" or "style"
-            or "transform" or "translate" or "voice" or "window" or "with");
-    }
-
-    private static bool HasColonAfterFirstQuotedText(string line, QuotedText quoted)
-    {
-        return line.AsSpan(quoted.End).TrimStart().StartsWith(":", StringComparison.Ordinal);
-    }
-
-    private static bool StartsWithQuote(string text) => text[0] is '\'' or '"';
 
     private static IReadOnlyList<QuotedText> ExtractQuotedTexts(string line)
     {
@@ -3823,7 +3820,7 @@ internal sealed class GameTextCatalogScanner
     private static bool ContainsAny(string value, params string[] needles) =>
         needles.Any(needle => value.Contains(needle, StringComparison.Ordinal));
 
-    private static bool IsPlayerVisibleCandidate(string text)
+    internal static bool IsPlayerVisibleCandidate(string text)
     {
         if (!IsStructurallyValidText(text)
             || GuidRegex.IsMatch(text)
@@ -4099,27 +4096,7 @@ internal sealed class GameTextCatalogScanner
             : $"{parent}['{property.Replace("'", "\\'", StringComparison.Ordinal)}']";
     }
 
-    private static int CountIndent(string line)
-    {
-        var count = 0;
-        foreach (var character in line)
-        {
-            if (character == ' ')
-            {
-                count++;
-            }
-            else if (character == '\t')
-            {
-                count += 4;
-            }
-            else
-            {
-                break;
-            }
-        }
 
-        return count;
-    }
 
     private static string StripLineComment(string line, char comment)
     {

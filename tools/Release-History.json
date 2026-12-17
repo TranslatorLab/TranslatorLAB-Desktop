@@ -1,5 +1,26 @@
 [
   {
+    "Version": "1.4.131",
+    "Date": "2026-12-17",
+    "Text": {
+      "zh-Hans": [
+        "修复部分 Ren’Py 任务通知和名称漏译，改进语言包导出。",
+        "新增部分游戏的独立字幕包，改进画面文字识别。",
+        "此次更新包含字幕阅读器，下载量较大。"
+      ],
+      "zh-Hant": [
+        "修正部分 Ren’Py 任務通知與名稱漏譯，改善語言包匯出。",
+        "新增部分遊戲的獨立字幕包，改善畫面文字辨識。",
+        "這次更新包含字幕閱讀器，下載量較大。"
+      ],
+      "en": [
+        "Ren’Py exports now include more quest notifications and names.",
+        "Create standalone caption packs for selected games and get improved screen text recognition.",
+        "This larger update includes the standalone caption viewer."
+      ]
+    }
+  },
+  {
     "Version": "1.4.88",
     "Date": "2026-12-17",
     "Text": {

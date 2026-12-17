@@ -8,9 +8,9 @@ namespace EnCn.LiveTranslator.App;
 internal static partial class CreatorRenPy
 {
     private static readonly UTF8Encoding Utf8 = new(false, true);
-    private const string Id = @"[A-Za-z_][A-Za-z0-9_]*";
+    internal const string Id = @"[A-Za-z_][A-Za-z0-9_]*";
     private const string Literal = "\"(?:[^\"\\\\]|\\\\.)*\"";
-    private static Regex Pattern(string pattern) => new(@"\A" + pattern + @"\z",
+    internal static Regex Pattern(string pattern) => new(@"\A" + pattern + @"\z",
         RegexOptions.CultureInvariant | RegexOptions.NonBacktracking, TimeSpan.FromSeconds(1));
     private static readonly Regex Language = Pattern(Id);
     private static readonly Regex Header = Pattern($@"translate +(?<lang>{Id}) +(?<block>{Id}): *(?:#.*)?");
@@ -22,6 +22,8 @@ internal static partial class CreatorRenPy
     // An SDK say line may have a speaker name, but never a statement keyword instead of a speaker.
     private static readonly HashSet<string> Statements = new(
         "python init early define default image transform screen style label jump call return pass if IF elif else while menu show hide scene play queue stop voice sound pause with translate old new rpy testcase testsuite config window camera layeredimage nvl renpy say expression text add use key button textbutton timer input run".Split(' '));
+
+    internal static bool IsStatement(string keyword) => Statements.Contains(keyword);
 
     private sealed record Slot(int Line, int Start, string Source);
     private sealed record Template(string Path, string[] Lines, List<Slot> Slots);
@@ -233,39 +235,39 @@ internal static partial class CreatorRenPy
     {
         // Decode only escapes emitted by the SDK. Never evaluate interpolation or provider content.
         if (source.Length > 8192) return null;
-        var decoded = new StringBuilder();
-        for (var i = 0; i < source.Length; i++)
-        {
-            if (source[i] != '\\') { decoded.Append(source[i]); continue; }
-            char c = source[++i] switch
-            {
-                '"' => '"', '\\' => '\\', 'n' => '\n', 't' => '\t', ' ' => ' ', '\'' => '\'', _ => '\0'
-            };
-            if (c == '\0') return null;
-            decoded.Append(c);
-        }
-        return await TranslateCheckedAsync(decoded.ToString(), translate, token, escape:true).ConfigureAwait(false);
+        var decoded=Unquote(source);
+        return decoded==null?null:await TranslateCheckedAsync(decoded,translate,token,escape:true).ConfigureAwait(false);
     }
 
-    private static async Task<string?> TranslateCheckedAsync(string text, Func<string,CancellationToken,Task<string>> translate,
-        CancellationToken token, bool escape)
+    internal static ProtectedText? PrepareForTranslation(string text)
     {
+        if(text.Length>8192 || text.Any(c=>char.IsControl(c) && c is not ('\n' or '\t')))return null;
         var protectedText = RenPyTextProtector.Protect(text, renPySyntax: true);
-        if (protectedText.Tokens.Count > 128 || !RenPyTextProtector.HasSameRenPyInterpolations(text, text)
+        if (protectedText.Tokens.Count > 128 || !RenPyTextProtector.HasSameRenPyControls(text, text)
             || protectedText.Text.IndexOfAny(['[', '{']) >= 0 || string.IsNullOrWhiteSpace(text)) return null;
+        return protectedText;
+    }
+
+    internal static async Task<string?> TranslateCheckedAsync(string text, Func<string,CancellationToken,Task<string>> translate,
+        CancellationToken token, bool escape, ProtectedText? prepared=null)
+    {
+        var protectedText=prepared??PrepareForTranslation(text);
+        if(protectedText==null)return null;
         var proposal = await translate(protectedText.Text, token).ConfigureAwait(false);
         if (string.IsNullOrWhiteSpace(proposal) || proposal.Length > 32768 || proposal.IndexOfAny(['[', '{']) >= 0)
             return null;
         var restored = RenPyTextProtector.Restore(proposal, protectedText);
-        if (restored is null || !RenPyTextProtector.Protect(restored, renPySyntax: true).Tokens.Values
-            .SequenceEqual(protectedText.Tokens.Values)) return null;
+        if (restored is null) return null;
+        restored=text[..(text.Length-text.TrimStart().Length)]+restored.Trim()+text[text.TrimEnd().Length..];
+        if(restored.Length>32768 || restored.IndexOfAny(['\u2028','\u2029','\uFEFF'])>=0)return null;
+        if (!RenPyTextProtector.Protect(restored,renPySyntax:true).Tokens.Values.SequenceEqual(protectedText.Tokens.Values))return null;
         if (!escape) return restored.Any(c=>char.IsControl(c) && c is not ('\n' or '\t')) ? null : restored;
         var output = new StringBuilder();
         foreach (var c in restored)
         {
             if (c is '"' or '\\' || c == ' ' && output.Length > 0 && output[^1] == ' ') output.Append('\\');
             if (c == '\n') output.Append("\\n");
-            else if (c == '\t') output.Append("\\t");
+            else if (c == '\t') output.Append("\\u0009");
             else if (char.IsControl(c) || c is '\u2028' or '\u2029' or '\uFEFF') return null;
             else output.Append(c);
         }

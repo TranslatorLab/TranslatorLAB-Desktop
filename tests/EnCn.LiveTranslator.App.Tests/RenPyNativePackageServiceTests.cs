@@ -55,6 +55,36 @@ public sealed class RenPyNativePackageServiceTests
     }
 
     [Fact]
+    public async Task EveryTargetRegistersItsNativeLabelAndSharesOneShortcut()
+    {
+        using var fixture = new Fixture();
+        var languages = new HashSet<string>();
+        var tables = new HashSet<string>();
+        foreach(var target in HyLanguageCatalog.Languages)
+        {
+            var source=target.Code=="en" ? "zh-CN" : "en";
+            var store=new RenPyNativeTranslationStore(fixture.Game,source,target.Code,sourceLayerResolved:true);
+            Assert.True(languages.Add(store.LanguageName));
+            var output=Path.Combine(fixture.Root,target.Code+".zip");
+            await fixture.Service.ExportCreatorAsync(store,new Dictionary<string,string>{
+                ["Welcome, [name]!"]="Test "+target.Code+" [name]!"
+            },output,"synthetic",default);
+            var review=CreatorReview.Load(output,default);
+            Assert.Equal(target.Code,review.Target);
+            Assert.Equal("Test "+target.Code+" [name]!",Assert.Single(review.Rows).Value);
+            using var archive=ZipFile.OpenRead(output);
+            var targetName=UiPacks.Choices.Single(pair=>HyLanguageCatalog.Normalize(pair.Tag)==target.Code).Label;
+            Assert.Contains(targetName,Read(archive,"README.txt"));
+            var script=Read(archive,"game/zz_live_translator_language_"+store.LanguageName+".rpy");
+            Assert.Contains("managed_languages.add(\""+store.LanguageName+"\")",script);
+            Assert.Contains(System.Text.Json.JsonSerializer.Serialize(targetName)[1..^1],script);
+            Assert.Equal(RenPyNativePackageService.StandaloneSwitch,Read(archive,"game/zz_translatorlab_switch.rpy"));
+            Assert.True(tables.Add(archive.Entries.Single(e=>e.Name=="strings.rpy").FullName));
+        }
+        Assert.Equal(38,languages.Count);
+    }
+
+    [Fact]
     public async Task OwnedLatinPendingUpgradeRecoversAndHumanEditsRemainProtected()
     {
         using var fixture = new Fixture();
@@ -366,12 +396,15 @@ public sealed class RenPyNativePackageServiceTests
 
         Assert.Equal(2, result.TranslatedStrings);
         Assert.Equal(1, result.ConflictingSources);
-        Assert.Equal(10, result.FileCount);
+        Assert.Equal(11, result.FileCount);
         Assert.Equal(Path.GetFullPath(output), result.Path);
         Assert.Equal(legacyBefore, File.ReadAllBytes(fixture.CachePath));
         Assert.True(File.Exists(Path.Combine(fixture.Store.ManagedDirectory, "strings.rpy")));
         using var archive = ZipFile.OpenRead(output);
-        Assert.Equal(10, archive.Entries.Count);
+        Assert.Equal(11, archive.Entries.Count);
+        Assert.Equal(RenPyNativePackageService.StandaloneSwitch,Read(archive,"game/zz_translatorlab_switch.rpy"));
+        Assert.Contains("Ctrl + Shift + L", Read(archive,"README.txt"));
+        Assert.False(File.Exists(fixture.GameFile("zz_translatorlab_switch.rpy")));
         Assert.Contains("GNU GENERAL PUBLIC LICENSE", Read(archive, "LANGUAGE-PACK-LICENSE.txt"), StringComparison.Ordinal);
         Assert.NotEmpty(Read(archive, "LANGUAGE-PACK-NOTICE.txt"));
         Assert.All(archive.Entries, entry => Assert.DoesNotContain("..", entry.FullName, StringComparison.Ordinal));

@@ -196,7 +196,7 @@ internal sealed partial class TranslationCache
                 || quality is not (TranslationResultQuality.MachineDraft or TranslationResultQuality.CodexFinal)) return false;
             var parts = pair.Key.Split('\u001e');
             return parts.Length is 4 or 5
-                && RpgMakerTextSyntax.HasLegacyProtectionResidue(parts[^1], pair.Value, parts[1]);
+                && RpgMakerTextSyntax.HasLegacyProtectionResidue(parts[^1], pair.Value, parts[1], document.RpgMakerTextSyntaxVersion);
         }).Select(pair => pair.Key).ToArray();
         if (rejected.Length == 0) return (0, null);
         if (originalJson is null) throw new IOException("缺少原始缓存字节，未继续隔离 RPG Maker 旧译文。");
@@ -707,7 +707,7 @@ internal sealed partial class TranslationCache
         if (!_libraryRenPy && (_nativeStore is null || !_nativeStore.OwnsKey(key))) return true;
         var parts = key.Split('\u001e');
         return parts.Length is 4 or 5
-            && RenPyTextProtector.HasSameRenPyInterpolations(parts[^1], translation);
+            && RenPyTextProtector.HasSameRenPyControls(parts[^1], translation);
     }
 
     private static void NotifyTranslationPublished(

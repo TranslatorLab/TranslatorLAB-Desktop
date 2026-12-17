@@ -6,9 +6,12 @@
 
 [Engine coverage · 引擎支持](ENGINES.md) · [Create a language pack · 制作语言包](CREATOR.md) · [Report a bug · 反馈问题](https://github.com/TranslatorLab/TranslatorLAB-Desktop/issues/new) · [Support development · 自愿赞助](https://ko-fi.com/translatorlab)
 
-> **Version note · 版本说明**  
-> The public source snapshot is **1.4.88**. **1.4.131** has been tested locally and is not included here. Check the [project version](src/EnCn.LiveTranslator.Core/EnCn.LiveTranslator.Core.csproj) before reproducing a bug. [Signed updates](https://github.com/TranslatorLab/Updates) require a matching installed client.  
-> 当前公开源码为 **1.4.88**。**1.4.131** 已完成本机测试，尚未同步到此仓库。反馈时请注明实际版本。增量补丁需要匹配的旧版客户端，不能单独安装。
+> **1.4.131** · [What changed · 更新内容](RELEASE_NOTES_v1.4.131.md)  
+> [Signed updates](https://github.com/TranslatorLab/Updates) require a matching installed client. 增量补丁需要匹配的旧版客户端，不能单独安装。
+
+### Creator guides · 开发者语言包指南
+
+[Ren’Py](CREATOR_RENPY.md) · [SDK dialogue tables](CREATOR_DIALOGUE.md) · [RPG Maker](CREATOR_RPGMAKER.md) · [Unity](CREATOR_UNITY.md) · [Godot](CREATOR_GODOT.md) · [Twine](CREATOR_TWINE.md) · [Standalone captions · 独立字幕](CREATOR_CAPTIONS.md)
 
 ## Where to contribute · 从哪里参与
 
@@ -44,7 +47,7 @@ Review the diff before opening a [pull request](https://github.com/TranslatorLab
 
 ## Build the desktop solution
 
-Use Windows x64, PowerShell and the .NET SDK selected by global.json. Restore NuGet packages and run from the repository root.
+Use Windows x64, PowerShell and the .NET 8 SDK selected by global.json. Building the standalone viewer separately requires .NET 10 SDK 10.0.300 or a compatible feature band. Run its build from src/TranslatorLab.Captions. Restore NuGet packages and run from the repository root.
 
 ~~~powershell
 dotnet build EnCn.LiveTranslator.sln -c Release -p:Platform=x64

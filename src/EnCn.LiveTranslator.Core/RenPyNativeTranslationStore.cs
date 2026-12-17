@@ -230,6 +230,51 @@ internal sealed class RenPyNativeTranslationStore
         finally { _gate.Release(); }
     }
 
+    // Exact keys are required for Ren'Py old/new lookup. The live cache
+    // deliberately trims keys, so the creator and reviewer bypass that cache.
+    internal RenPyStandaloneSnapshot CreatorSnapshot(IReadOnlyDictionary<string,string> exact,CancellationToken token)
+    {
+        var bytes=CreatorTable(SourceLanguage,TargetLanguage,LanguageName,exact,token);
+        return new([new RenPyStandaloneFile($"game/tl/{LanguageName}/live_translator/{FileName}",bytes)],
+            new(exact.Count,exact.Count));
+    }
+
+    internal static byte[] CreatorTable(string source,string target,string language,
+        IReadOnlyDictionary<string,string> exact,CancellationToken token)
+    {
+        if(exact.Count is 0 or >250000)throw new InvalidDataException("No usable translations or too many entries.");
+        var text=new StringBuilder(StandaloneHeader).Append('\n').Append(PairPrefix).Append(source)
+            .Append(" -> ").Append(target).Append("\n\ntranslate ").Append(language).Append(" strings:\n");
+        foreach(var (key,value) in exact.OrderBy(k=>k.Key,StringComparer.Ordinal))
+        {
+            token.ThrowIfCancellationRequested();
+            if(!CreatorReview.Safe(key,value))throw new InvalidDataException("Unsafe translation in project.");
+            text.Append("\n    old ").Append(QuoteExact(key)).Append("\n    new ").Append(QuoteExact(value)).Append('\n');
+            if(text.Length>64*1024*1024)throw new InvalidDataException("Translation table too large for review.");
+        }
+        var output=text.ToString();
+        if(Utf8.GetByteCount(output)>64*1024*1024)throw new InvalidDataException("Translation table too large for review.");
+        return Utf8.GetBytes(output);
+    }
+
+    private static string QuoteExact(string value)
+    {
+        var literal=Quote(value);
+        if(!value.Contains("  ",StringComparison.Ordinal) && !value.Contains('\t'))return literal;
+        var result=new StringBuilder(literal.Length);
+        for(int i=0;i<literal.Length;i++)
+        {
+            if(literal[i]=='\\' && i+1<literal.Length)
+            {
+                if(literal[++i]=='t')result.Append("\\u0009");
+                else result.Append('\\').Append(literal[i]);
+            }
+            else if(literal[i]==' ' && i>0 && literal[i-1]==' ')result.Append("\\u0020");
+            else result.Append(literal[i]);
+        }
+        return result.ToString();
+    }
+
     private Parsed Parse(byte[] bytes)
     {
         var text = Utf8.GetString(bytes);
@@ -431,7 +476,7 @@ internal sealed class RenPyNativeTranslationStore
         && (!entry.SharedUi || entry.Key.Split('\u001e')[2] == TranslationCache.NativeUiCacheKind)
         && GetSource(entry) is { Length: > 0 } source
         && !string.IsNullOrWhiteSpace(entry.Translation)
-        && RenPyTextProtector.HasSameRenPyInterpolations(source, entry.Translation)
+        && RenPyTextProtector.HasSameRenPyControls(source, entry.Translation)
         && !source.Any(character => char.IsControl(character) && character is not '\n' and not '\t')
         && !entry.Translation.Any(character => char.IsControl(character) && character is not '\n' and not '\t');
 
@@ -486,7 +531,7 @@ internal sealed class RenPyNativeTranslationStore
         return result.ToString();
     }
 
-    private static string ReadString(string literal, int line)
+    internal static string ReadString(string literal, int line)
     {
         if (!literal.StartsWith('"') || !literal.EndsWith('"')) throw SyntaxError(line);
         try { return JsonSerializer.Deserialize<string>(literal) ?? throw SyntaxError(line); }
@@ -585,7 +630,7 @@ internal sealed class RenPyNativeTranslationStore
             throw new ArgumentException("语言代码格式无效。", nameof(code));
     }
 
-    private static string StandardLanguageName(string language) => language.ToLowerInvariant() switch
+    internal static string StandardLanguageName(string language) => language.ToLowerInvariant() switch
     {
         "zh" or "zh-cn" or "zh-hans" => "schinese",
         "zh-tw" or "zh-hk" or "zh-hant" => "tchinese",

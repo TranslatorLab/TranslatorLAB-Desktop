@@ -2106,7 +2106,7 @@ public sealed class CoreTests
         System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
     private static string UnityPureTagLdstrFixture() => "<b>";
 
-    private static void CreateRpa3(string path, string entryName, byte[] content)
+    internal static void CreateRpa3(string path, string entryName, byte[] content)
     {
         var headerLength = Encoding.ASCII.GetByteCount("RPA-3.0 0000000000000000 00000000\n");
         var dataOffset = headerLength;

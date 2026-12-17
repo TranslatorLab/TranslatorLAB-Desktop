@@ -132,6 +132,41 @@ class NativeFontResolverTests(unittest.TestCase):
         self.renpy = renpy
         self.native_font = self.namespace["font"]
 
+    def test_script_routing_requires_actual_glyph_and_reuses_cache(self):
+        ns = self.namespace
+        for text, face in (("हिन्दीमराठीবাংলাગુજરાતીதமிழ்తెలుగు", "Nirmala.ttc"),
+                           ("ខ្មែរไทย", "LeelawUI.ttf"), ("မြန်မာဘာသာ", "mmrtext.ttf"),
+                           ("བོད་ཡིག", "himalaya.ttf")):
+            probe = mock.Mock(side_effect=lambda name, code: name == face)
+            ns["installed_has_character"] = probe
+            for ch in text:
+                self.assertEqual(face, ns["character_font"](ord(ch)))
+            count = probe.call_count
+            for ch in text:
+                self.assertEqual(face, ns["character_font"](ord(ch)))
+            self.assertEqual(count, probe.call_count)
+
+    def test_missing_script_face_continues_fallback_and_preserves_original_if_no_match(self):
+        ns = self.namespace
+        ns["installed_has_character"] = lambda name, code: name == "Nirmala.ttf"
+        self.assertEqual("Nirmala.ttf", ns["character_font"](ord("क")))
+        ns["installed_has_character"] = lambda name, code: False
+        self.assertEqual(self.native_font, ns["character_font"](ord("ब")))
+        self.assertIn(ord("ब"), ns["font_caches"]().missing)
+        self.assertEqual((), ns["script_candidates"](ord("界")))
+
+    def test_bundled_fonts_do_not_expose_at_in_game_path_to_face_index_parser(self):
+        ns = self.namespace
+        ns["_r"].config.gamedir = "C:/Games/@creator/game"
+        ns["installed_cmap"] = lambda name: True
+        group = ns["NativeFontGroup"]("original.ttf")
+        for face in ("fonts/live_translator/NotoSansCJKsc-Regular.otf", "fonts/live_translator/NotoSans-Regular.ttf"):
+            self.assertIn("@", ns["font_location"](face))
+            self.assertEqual([(face, "a")], list(group.source_segments(face, "a")))
+        ns["_font_dir"] = "C:/Windows/Fonts"
+        self.assertEqual([("C:/Windows/Fonts/Nirmala.ttc", "क")],
+                         list(group.source_segments("Nirmala.ttc", "क")))
+
     def install(self):
         self.namespace["prepare_font_inventory"]()
         self.namespace["install_font_resolver"]()

@@ -176,7 +176,7 @@ internal sealed class CatalogSourceBatchIndex
     {
         var canonical = TextIdentity.Canonicalize(sourceText ?? string.Empty);
         var normalizedKind = NormalizeKind(kind);
-        var sourceFromLocation = TryResolveHint(locationHint, out var source);
+        var sourceFromLocation = TryResolveHint(locationHint, out var source, normalizedKind, canonical);
         if (!sourceFromLocation
             && !TryResolveUniqueTextSource(normalizedKind, canonical, out source))
         {
@@ -293,6 +293,22 @@ internal sealed class CatalogSourceBatchIndex
         return false;
     }
 
+    // CreateSourceOrderKey puts numbered nodes first in ascending order.
+    // Do not walk an entire chapter for each line of live dialogue.
+    private static IEnumerable<CatalogPositionedEntry> AtLine(CatalogSourceBatch batch, int line)
+    {
+        var rows = batch.PositionedEntries;
+        int lo = 0, hi = rows.Count;
+        while (lo < hi)
+        {
+            int mid = lo + (hi - lo) / 2;
+            if (TryNodeLine(rows[mid].Entry.Node, out var value) && value < line) lo = mid + 1;
+            else hi = mid;
+        }
+        while (lo < rows.Count && TryNodeLine(rows[lo].Entry.Node, out var number) && number == line)
+            yield return rows[lo++];
+    }
+
     private static bool TryResolveOrdinal(
         CatalogSourceBatch batch,
         string kind,
@@ -315,9 +331,7 @@ internal sealed class CatalogSourceBatchIndex
 
         if (runtimeLine is { } currentLine)
         {
-            var atLine = batch.PositionedEntries.Where(value =>
-                string.Equals(value.Entry.Kind, kind, StringComparison.Ordinal)
-                && TryNodeLine(value.Entry.Node, out var nodeLine) && nodeLine == currentLine).ToArray();
+            var atLine = AtLine(batch, currentLine).Where(value => value.Entry.Kind == kind).ToArray();
             var exactAtLine = atLine.Where(value =>
                 string.Equals(value.Entry.Text, text, StringComparison.Ordinal)).ToArray();
             if (exactAtLine.Length == 1 || atLine.Length == 1)
@@ -351,10 +365,7 @@ internal sealed class CatalogSourceBatchIndex
 
         if (runtimeLine is { } line)
         {
-            var lineMatches = batch.PositionedEntries
-                .Where(value => TryNodeLine(value.Entry.Node, out var nodeLine)
-                                && nodeLine == line)
-                .ToArray();
+            var lineMatches = AtLine(batch, line).ToArray();
             if (lineMatches.Length == 1)
             {
                 ordinal = lineMatches[0].Ordinal;
@@ -530,43 +541,46 @@ internal sealed class CatalogSourceBatchIndex
         }
     }
 
-    private bool TryResolveHint(string? locationHint, out string source)
+    private bool TryResolveHint(string? locationHint, out string source,
+        string? kind = null, string? text = null)
     {
         source = string.Empty;
         if (!TryRuntimeLogicalLocation(
                 locationHint,
                 out var runtimeLocation,
-                out _,
+                out var line,
                 out _))
         {
             return false;
         }
 
-        var matchingLocations = _sourcesByLogicalLocation
-            .Where(pair => string.Equals(
-                               runtimeLocation,
-                               pair.Key,
-                               StringComparison.OrdinalIgnoreCase)
-                           || runtimeLocation.EndsWith(
-                               "/" + pair.Key,
-                               StringComparison.OrdinalIgnoreCase))
-            .ToArray();
-        if (matchingLocations.Length == 0)
+        // Use the longest path suffix, including when a bridge reports an
+        // absolute location. A filename lookup should not scan every source.
+        var suffix = runtimeLocation;
+        HashSet<string>? matches;
+        while (!_sourcesByLogicalLocation.TryGetValue(suffix, out matches))
         {
-            return false;
-        }
-
-        var maximumLocationLength = matchingLocations.Max(pair => pair.Key.Length);
-        var matches = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var pair in matchingLocations.Where(
-                     pair => pair.Key.Length == maximumLocationLength))
-        {
-            matches.UnionWith(pair.Value);
+            var separator = suffix.IndexOf('/');
+            if (separator < 0) return false;
+            suffix = suffix[(separator + 1)..];
         }
 
         if (matches.Count != 1)
         {
-            return false;
+            // An RPA may contain both source and bytecode for one logical path.
+            // Only the exact occurrence can disambiguate overlapping sources.
+            if (line is not { } number || kind is null || string.IsNullOrEmpty(text)) return false;
+            string? found = null;
+            foreach (var candidate in matches)
+            {
+                if (!AtLine(_batchesBySource[candidate], number)
+                    .Any(row => row.Entry.Kind == kind && row.Entry.Text == text)) continue;
+                if (found != null) return false;
+                found = candidate;
+            }
+            if (found == null) return false;
+            source = found;
+            return true;
         }
 
         source = matches.Single();

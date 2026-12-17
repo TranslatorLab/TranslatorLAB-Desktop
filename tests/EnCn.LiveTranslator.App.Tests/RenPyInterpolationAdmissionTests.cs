@@ -7,6 +7,12 @@ namespace EnCn.LiveTranslator.App.Tests;
 public sealed class RenPyInterpolationAdmissionTests
 {
     [Theory]
+    [InlineData("Hello", "你好{w=5}")]
+    [InlineData("Hello", "你好{a=jump:elsewhere}点这里{/a}")]
+    [InlineData("Hello", "你好{size=72}")]
+    [InlineData("Hello", "你好{")]
+    [InlineData("Hello", "你好{}")]
+    [InlineData("Hello {b}there{/b}", "你好__RPT_0000__朋友__RPT_0001__{nw}")]
     [InlineData("Hello", "你好，[主角]！")]
     [InlineData("Hello [mc]", "你好__RPT_0000__[主角]")]
     [InlineData("Hello [mc]", "你好__RPT_0000__[mc]")]
@@ -16,6 +22,26 @@ public sealed class RenPyInterpolationAdmissionTests
     {
         var protectedText = RenPyTextProtector.Protect(source, renPySyntax: true);
         Assert.Null(RenPyTextProtector.Restore(result, protectedText));
+    }
+
+    [Theory]
+    [InlineData("Hello {w=1}", "你好{w=2}")]
+    [InlineData("{i}Hello{/i}", "你好")]
+    [InlineData("{i}Hello{/i}", "{/i}你好{i}")]
+    [InlineData("{b}Hello{/b}", "{{b}你好{/b}")]
+    [InlineData("Hello", "你好{image=side.png}")]
+    [InlineData("{a=[url]}Open{/a}", "{a=elsewhere}打开{/a}[url]")]
+    public async Task DamagedTagCannotReachOwnedCacheOrNativeExport(string source,string result)
+    {
+        using var temporary=new TemporaryDirectory();
+        var store=new RenPyNativeTranslationStore(Path.Combine(temporary.Path,"game"),"en","zh-CN");
+        var cache=new TranslationCache(Path.Combine(temporary.Path,"translations.json"),store);
+        Assert.False(cache.TrySetIfAbsent("en","zh-CN","dialogue","",source,result));
+        var key=TranslationCache.Key("en","zh-CN","dialogue",source);
+        await store.SaveAsync(new Dictionary<string,string>{[key]=result},
+            new Dictionary<string,TranslationResultQuality>(),new Dictionary<string,string>(),1,default);
+        Assert.Equal(1,store.LastSaveDiagnostics.SkippedEntryCount);
+        Assert.False(CreatorReview.Safe(source,result));
     }
 
     [Fact]
@@ -31,6 +57,10 @@ public sealed class RenPyInterpolationAdmissionTests
     }
 
     [Theory]
+    [InlineData("Hello", "你好{{字面文字}")]
+    [InlineData("Hello {i}[mc]{/i}{w=.2}", "你好 {i}[mc]{/i}{w=.2}")]
+    [InlineData("Hello {a=player's page}link{/a}", "你好 {a=player's page}链接{/a}")]
+    [InlineData("Hello {color=[pal['}']]}X{/color}", "你好 {color=[pal['}']]}X{/color}")]
     [InlineData("Hello", "你好[[主角]")]
     [InlineData("Hello [[literal]", "你好[[主角]")]
     [InlineData("Hello [[[mc]]", "你好[[[mc]]")]
@@ -47,7 +77,7 @@ public sealed class RenPyInterpolationAdmissionTests
     [InlineData("Hello [mc] [friend]", "你好[friend] [mc]")]
     public void InterpolationPairGuardPreservesEscapesFormatsAndExistingExpressions(string source, string result)
     {
-        Assert.True(RenPyTextProtector.HasSameRenPyInterpolations(source, result));
+        Assert.True(RenPyTextProtector.HasSameRenPyControls(source, result));
         var protectedText = RenPyTextProtector.Protect(source, renPySyntax: true);
         Assert.Equal(source.Replace("Hello", "你好"), RenPyTextProtector.Restore(
             protectedText.Text.Replace("Hello", "你好"), protectedText));
@@ -63,7 +93,7 @@ public sealed class RenPyInterpolationAdmissionTests
     [InlineData("Hello [func()", "你好[func()")]
     public void InterpolationPairGuardRejectsChangedOrMalformedExpressionsWithoutEvaluation(string source, string result)
     {
-        Assert.False(RenPyTextProtector.HasSameRenPyInterpolations(source, result));
+        Assert.False(RenPyTextProtector.HasSameRenPyControls(source, result));
     }
 
     [Fact]
@@ -161,14 +191,16 @@ public sealed class RenPyInterpolationAdmissionTests
     }
 
     [Theory]
-    [InlineData("Hello")]
-    [InlineData("Hello [mc]")]
-    public async Task ActualCoordinatorRejectsInventedStreamingExpressionBeforeWaiterCacheAndProgress(string source)
+    [InlineData("Hello", "[主角]")]
+    [InlineData("Hello [mc]", "[主角]")]
+    [InlineData("Hello", "{w=10}")]
+    [InlineData("Hello {i}[mc]{/i}", "{nw}")]
+    public async Task ActualCoordinatorRejectsInventedStreamingExpressionBeforeWaiterCacheAndProgress(string source,string extra)
     {
         using var temporary = new TemporaryDirectory();
         var cache = new TranslationCache(Path.Combine(temporary.Path, "translations.json"),
             new RenPyNativeTranslationStore(Path.Combine(temporary.Path, "game"), "en", "zh-CN"));
-        var provider = new GatedProvider();
+        var provider = new GatedProvider(extra);
         await using var coordinator = new TranslationCoordinator(cache, provider,
             new AppSettings { PrimaryTranslationEngine = "test", SourceLanguage = "en", TargetLanguage = "zh-CN", WorkerParallelism = 1 },
             minimumRequestInterval: TimeSpan.Zero);
@@ -206,7 +238,7 @@ public sealed class RenPyInterpolationAdmissionTests
         Assert.False(File.Exists(native) && File.ReadAllText(native).Contains("[主角]"));
     }
 
-    private sealed class GatedProvider : IStreamingTranslationProvider, ITranslationProviderResultQuality
+    private sealed class GatedProvider(string extra) : IStreamingTranslationProvider, ITranslationProviderResultQuality
     {
         public TaskCompletionSource WrongResultEmitted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -218,7 +250,7 @@ public sealed class RenPyInterpolationAdmissionTests
         public async Task<IReadOnlyDictionary<string, string>> TranslateStreamingAsync(IReadOnlyList<TranslationRequestItem> items, AppSettings settings,
             Action<TranslationRequestProgress>? progress, Action<TranslationProviderItem>? completed, CancellationToken token)
         {
-            foreach (var item in items) completed?.Invoke(new(item.Id, item.Text.Replace("Hello", "你好") + "[主角]", DefaultResultQuality));
+            foreach (var item in items) completed?.Invoke(new(item.Id, item.Text.Replace("Hello", "你好") + extra, DefaultResultQuality));
             WrongResultEmitted.TrySetResult();
             await Release.Task.WaitAsync(token);
             foreach (var item in items) completed?.Invoke(new(item.Id, item.Text.Replace("Hello", "你好"), DefaultResultQuality));

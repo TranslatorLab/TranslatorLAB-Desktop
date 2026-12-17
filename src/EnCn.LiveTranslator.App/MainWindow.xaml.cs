@@ -387,8 +387,11 @@ public partial class MainWindow : Window
 
     private void DetectClicked(object sender, RoutedEventArgs eventArgs) => DetectGame();
 
-    private bool DetectGame()
+    private bool DetectGame()=>DetectGame(out _);
+
+    private bool DetectGame(out CaptionRoute? captions)
     {
+        captions=null;
         if (_previewMode)
         {
             UpdateStatus("界面预览：示例引擎信息不代表已检测真实游戏。");
@@ -415,6 +418,14 @@ public partial class MainWindow : Window
         }
         catch (Exception exception)
         {
+            if(exception is InvalidOperationException && CaptionRoute.Find(GamePathTextBox.Text) is {} source)
+            {
+                captions=source;
+                DetectionTextBlock.Text=UiText("没有匹配的文字桥。可自行打开游戏，再选择游戏窗口使用区域字幕。");
+                GameEngineBadgeTextBlock.Text=source.Label+" · OCR";
+                UpdateStatus(DetectionTextBlock.Text);
+                return false;
+            }
             DetectionTextBlock.Text = UiText(exception.Message);
             GameEngineBadgeTextBlock.Text = "尚未识别";
             UpdateStatus("无法识别游戏：" + exception.Message);
@@ -448,9 +459,22 @@ public partial class MainWindow : Window
                 || _runtime is not null
                 || _startupTask is not null
                 || _stopTask is not null
-                || _selectedProject is null
-                || !DetectGame())
+                || _selectedProject is null)
             {
+                return;
+            }
+            if(!DetectGame(out var captions))
+            {
+                if(!offline && adapter==null && captions!=null)
+                {
+                    var projectId=_selectedProject.Id;
+                    // The modal caption session must run outside the runtime gate.
+                    DispatcherQueue.TryEnqueue(async ()=>
+                    {
+                        if(_selectedProject?.Id==projectId && CanUpdate)
+                            await RunScreenTextAsync(captions);
+                    });
+                }
                 return;
             }
 

@@ -47,20 +47,27 @@ namespace EnCn.LiveTranslator.UnityPlugin
         private void Awake()
         {
             int port;
-            if (!int.TryParse(Environment.GetEnvironmentVariable("EN_CN_LT_PORT"), out port)
-                || port < IPEndPoint.MinPort
-                || port > IPEndPoint.MaxPort)
+            var controller = Environment.GetEnvironmentVariable("EN_CN_LT_PORT");
+            bool standalone = string.IsNullOrEmpty(controller);
+            string cachePath;
+            if (standalone)
             {
-                Logger.LogWarning("EN-CN Live Translator: no controller port; bridge is idle.");
-                enabled = false;
-                return;
+                port = 0;
+                cachePath = null;
+                _cache = CacheStore.OpenStandalone(Path.Combine(Paths.ConfigPath,"TranslatorLAB-Mono.json"),
+                    Path.GetFileName(Application.dataPath),out _sourceLanguage,out _targetLanguage);
+                if (_cache == null) { enabled = false; return; }
             }
-
-            _sourceLanguage = Environment.GetEnvironmentVariable("EN_CN_LT_SOURCE_LANGUAGE") ?? "en";
-            _targetLanguage = Environment.GetEnvironmentVariable("EN_CN_LT_TARGET_LANGUAGE") ?? "zh-CN";
-            var cachePath = Environment.GetEnvironmentVariable("EN_CN_LT_CACHE_PATH") ?? string.Empty;
+            else
+            {
+                if (!int.TryParse(controller,out port) || port<=0 || port>IPEndPoint.MaxPort)
+                { enabled = false; return; }
+                _sourceLanguage = Environment.GetEnvironmentVariable("EN_CN_LT_SOURCE_LANGUAGE") ?? "en";
+                _targetLanguage = Environment.GetEnvironmentVariable("EN_CN_LT_TARGET_LANGUAGE") ?? "zh-CN";
+                cachePath = Environment.GetEnvironmentVariable("EN_CN_LT_CACHE_PATH") ?? string.Empty;
+                _cache = new CacheStore(cachePath, _sourceLanguage, _targetLanguage);
+            }
             var fontFamily = Environment.GetEnvironmentVariable("EN_CN_LT_FONT_FAMILY") ?? "Microsoft YaHei";
-            _cache = new CacheStore(cachePath, _sourceLanguage, _targetLanguage);
             _network = new NetworkBridge(port);
             _fontFallback = new FontFallback(fontFamily, _targetLanguage, Logger,
                 detail => _network.Send(new WireMessage { Type = "bridge_status", Id = "unity-font", Kind = "status", Text = detail }));
@@ -231,6 +238,44 @@ namespace EnCn.LiveTranslator.UnityPlugin
         private List<TemplateEntry> _templates;
         private FileStamp _stamp;
         private bool _hasStamp;
+
+        internal static CacheStore OpenStandalone(string path,string dataName,out string source,out string target)
+        {
+            source=target=null;
+            try
+            {
+                var file=new FileInfo(path);
+                if (!file.Exists || file.Length>64*1024*1024 || (file.Attributes&FileAttributes.ReparsePoint)!=0) return null;
+                using (var stream=file.OpenRead())
+                    return ReadStandalone(stream,dataName,out source,out target);
+            }
+            catch (Exception) { return null; }
+        }
+
+        internal static CacheStore ReadStandalone(Stream stream,string dataName,out string source,out string target)
+        {
+            source=target=null;
+            try
+            {
+                var doc=JsonCodec.CreateSerializer(typeof(CacheDocument)).ReadObject(stream) as CacheDocument;
+                if (doc==null || doc.Format!="TranslatorLAB-Mono-1" || string.IsNullOrEmpty(dataName) ||
+                    !string.Equals(doc.DataName,dataName,StringComparison.OrdinalIgnoreCase) ||
+                    string.IsNullOrEmpty(doc.Source) || string.IsNullOrEmpty(doc.Target) || doc.Source==doc.Target ||
+                    doc.Entries==null || doc.Entries.Count==0 || doc.Entries.Count>200000) return null;
+                var prefix=doc.Source+"\u001e"+doc.Target+"\u001edialogue\u001e";
+                foreach(var pair in doc.Entries)
+                    if(!pair.Key.StartsWith(prefix,StringComparison.Ordinal) ||
+                       pair.Key.IndexOf('\u001e',prefix.Length)>=0 || string.IsNullOrEmpty(pair.Value)) return null;
+                source=doc.Source;
+                target=doc.Target;
+                var store=new CacheStore("",source,target);
+                store._entries=doc.Entries;
+                store._byText=store.BuildTextIndex(store._entries);
+                store._templates=store.BuildTemplateIndex(store._entries);
+                return store;
+            }
+            catch (Exception) { return null; }
+        }
 
         public CacheStore(string path, string sourceLanguage, string targetLanguage)
         {
@@ -1049,6 +1094,10 @@ namespace EnCn.LiveTranslator.UnityPlugin
     [DataContract]
     internal sealed class CacheDocument
     {
+        [DataMember(Name="format")] public string Format { get; set; }
+        [DataMember(Name="dataName")] public string DataName { get; set; }
+        [DataMember(Name="source")] public string Source { get; set; }
+        [DataMember(Name="target")] public string Target { get; set; }
         [DataMember(Name = "entries")]
         public Dictionary<string, string> Entries { get; set; }
 

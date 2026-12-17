@@ -6,7 +6,43 @@ namespace EnCn.LiveTranslator.App;
 // literal backslash text in Ren'Py must not acquire these semantics.
 internal static class RpgMakerTextSyntax
 {
-    internal const int Version = 1;
+    internal const int Version = 2;
+
+    // Standalone narration is distinct from an escape's argument or a
+    // variable expression. Require prose ending in sentence punctuation.
+    internal static bool TryNarration(string source, out int start, out int end)
+    {
+        start=end=0;
+        if (!source.Contains('[')) return false;
+        int i=0;
+        while (i<source.Length)
+        {
+            if (source[i]==' ') { i++; continue; }
+            if (source[i]=='\\' && i+1<source.Length && source[i+1] is '.' or '!' or '|' or '^' or '>' or '<')
+            { i+=2; continue; }
+            break;
+        }
+        int j=source.Length-1;
+        while(j>i && source[j]==' ') j--;
+        if(j<=i+2 || source[i]!='[' || source[j]!=']') return false;
+        start=i+1;
+        end=j;
+        while(start<end && source[start]==' ') start++;
+        while(end>start && source[end-1]==' ') end--;
+        var body=source.AsSpan(start,end-start);
+        if(body.IsEmpty || body[^1] is not ('.' or '!' or '?' or '…' or '。' or '！' or '？')) return false;
+        if(!SafeNarrationBody(body))return false;
+        bool letters=false;
+        foreach(var ch in body)
+        {
+            if(char.IsLetter(ch))letters=true;
+            if(ch is '=' or '_' or '/' or '$' or '@' or ':' or '(' or ')' or '*')return false;
+        }
+        return letters && !ResourceName.IsMatch(source[start..end]);
+    }
+
+    internal static bool SafeNarrationBody(ReadOnlySpan<char> text) =>
+        !text.Trim().IsEmpty && text.IndexOfAny("[]\\{}<>%\r\n\t")<0;
     internal readonly record struct NameBox(int PrefixLength, int BodyLength)
     {
         public int Length => PrefixLength + BodyLength + 1;
@@ -81,12 +117,26 @@ internal static class RpgMakerTextSyntax
 
     internal static bool HasVisibleName(string body)
     {
-        if (ResourceName.IsMatch(NonNameText.Replace(body, ""))) return false;
-        return NonNameText.Replace(body, "").Any(char.IsLetter);
+        // Do not strip a drive or UNC path into what looks like a speaker.
+        if (body.Contains(@":\",StringComparison.Ordinal) || body.StartsWith(@"\\",StringComparison.Ordinal))
+            return false;
+        var visible=NonNameText.Replace(body,"");
+        return !ResourceName.IsMatch(visible) && visible.Any(char.IsLetter);
     }
 
-    internal static bool HasLegacyProtectionResidue(string source, string translated, string targetLanguage) =>
-        HasResidue(source, translated, targetLanguage, legacy: true);
+    internal static bool HasLegacyProtectionResidue(string source, string translated, string targetLanguage, int previousVersion=0) =>
+        (previousVersion<1 && HasResidue(source, translated, targetLanguage, legacy: true))
+        || (previousVersion<2 && UntranslatedNarration(source,translated,targetLanguage));
+
+    private static bool UntranslatedNarration(string source,string translated,string targetLanguage)
+    {
+        if(!string.Equals(source,translated,StringComparison.Ordinal) ||
+            !TryNarration(source,out var start,out var end)) return false;
+        var target=targetLanguage.Split('-','_')[0].ToLowerInvariant();
+        return target is "zh" or "ja" or "ko" or "ru"
+            && source[start..end].Any(char.IsAsciiLetter)
+            && !source[start..end].Any(ch=>char.IsLetter(ch) && !char.IsAsciiLetter(ch));
+    }
 
     internal static bool HasUntranslatedVisibleText(string source, string translated, string targetLanguage) =>
         HasResidue(source, translated, targetLanguage, legacy: false);

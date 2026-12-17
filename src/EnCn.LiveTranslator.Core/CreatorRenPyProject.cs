@@ -5,25 +5,138 @@ namespace EnCn.LiveTranslator.App;
 
 internal static partial class CreatorRenPy
 {
-    // Treat scripts and archives as data. Only candidate display strings enter the provider.
-    private const string StringToken = """(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')""";
-    private static readonly Regex ProjectLine = Pattern(
-        $@"(?:(?<screen>textbutton|text|label|tooltip) +|(?<actor>{StringToken}|{Id}(?:\.{Id})*)(?: +@? *-?{Id})* +)?" +
-        $@"(?<marked>_+\( *)?(?<body>{StringToken})(?<tail>.*)");
-    private static readonly Regex PythonBlock = Pattern(@"(?:init(?: +-?\d+)? +)?python(?: +.*)? *: *(?:#.*)?");
-    private static readonly Regex SayTail = Pattern($@"(?: +nointeract)?(?: +id +{Id})?(?: +with +{Id})? *(?:#.*)?");
-    private static readonly Regex ChoiceTail = Pattern(@"(?: +if +.+)? *: *(?:#.*)?");
-
     internal static async Task<int> ProjectAsync(string input,string output,string source,string target,
-        Func<string,CancellationToken,Task<string>> translate,CancellationToken token,string? fonts)
+        CreatorBatch batch,CancellationToken token,string? fonts,string? previousPack,bool dialogue=false)
     {
-        var project=new DirectoryInfo(input);
-        var game=new DirectoryInfo(Path.Combine(project.FullName,"game"));
-        ValidateParents(game);
+        var project=new DirectoryInfo(dialogue?Path.GetDirectoryName(Path.GetFullPath(input))!:input);
+        ValidateParents(dialogue?project:new DirectoryInfo(Path.Combine(project.FullName,"game")));
         if(GameLibrary.Inside(project.FullName,output) || GameLibrary.Inside(project.FullName,GameLibrary.Root))
             throw new IOException("Choose a project outside the translator and a ZIP outside the project.");
-        var report=new StringBuilder("TranslatorLAB | Ren'Py source scan\nReview machine drafts. Compiled scripts cover recognized dialogue and choices only. Dynamic text, Python and existing tl folders are excluded.\n");
+        var scan=await (dialogue?ScanDialogueAsync(input,token):ScanProjectAsync(input,token)).ConfigureAwait(false);
+        var (lines,locations,report,_)=scan;
+        var fixedButtons=scan.ResolveButtons(source,target);
+        if(lines.Count==0)throw new InvalidDataException("No supported Ren'Py source in project/game/. Select the project root or import an SDK dialogue.tab.");
+        string scratch=Path.Combine(GameLibrary.Root,"Exports",Guid.NewGuid().ToString("N"));
+        GameLibrary.Guard(scratch);
+        try
+        {
+            var data=Directory.CreateDirectory(Path.Combine(scratch,"game")).FullName;
+            var store=new RenPyNativeTranslationStore(data,source,target,sourceLayerResolved:true);
+            var table=new Dictionary<string,string>(StringComparer.Ordinal);
+            int unchanged=0,rejected=0,reused=0,menuCount=0;
+            var previous=new Dictionary<string,string>(StringComparer.Ordinal);
+            if(previousPack!=null)
+            {
+                var review=CreatorReview.LoadPrevious(previousPack,token,
+                    line=>report.AppendLine($"Previous table line {line}: empty tag or runtime placeholder, not reused"));
+                if(review.Source!=source || review.Target!=target)
+                    throw new InvalidDataException("The previous ZIP must use the same source and target languages.");
+                foreach(var row in review.Rows)
+                {
+                    token.ThrowIfCancellationRequested();
+                    if(!row.AutomaticMenu && row.Original!=row.Value)previous.Add(row.Original,row.Value);
+                }
+            }
+            IEnumerable<string> Pending()
+            {
+                foreach(var text in lines.Keys)
+                {
+                    token.ThrowIfCancellationRequested();
+                    if(!previous.ContainsKey(text) && !fixedButtons.ContainsKey(text) && PrepareForTranslation(text) is {} entry)
+                        yield return batch.ProjectInput(entry);
+                }
+            }
+            await batch.PrepareAsync(Pending(),token).ConfigureAwait(false);
+            foreach(var (text,where) in lines)
+            {
+                token.ThrowIfCancellationRequested();
+                if(!RenPyTextProtector.HasSameRenPyControls(text,text))
+                {
+                    rejected++;
+                    report.AppendLine($"{where}: check source text tags or runtime placeholders, original retained");
+                    continue;
+                }
+                string? value;
+                if(previous.TryGetValue(text,out var approved))
+                {
+                    value=approved;
+                    reused++;
+                }
+                else if(fixedButtons.TryGetValue(text,out var button))
+                {
+                    value=button;
+                    menuCount++;
+                }
+                else value=await batch.TranslateProjectAsync(text,token).ConfigureAwait(false);
+                if(value==text)
+                {
+                    unchanged++;
+                    report.AppendLine($"{where}: unchanged, original retained");
+                    continue;
+                }
+                if(string.IsNullOrWhiteSpace(value) || !CreatorReview.Safe(text,value))
+                {
+                    rejected++;
+                    report.AppendLine($"{where}: unsupported syntax or unsafe translation, original retained");
+                    continue;
+                }
+                if(text.Length<=24)report.AppendLine($"{where}: review | {text.ReplaceLineEndings(" ")} => {value.ReplaceLineEndings(" ")}");
+                var location=string.Join(" | ",locations[text]);
+                if(!previous.ContainsKey(text) && fixedButtons.ContainsKey(text))
+                    CreatorReview.AppendMenu(report,text,value);
+                CreatorReview.AppendLocation(report,text,location);
+                table.Add(text,value);
+            }
+            report.AppendLine($"System buttons from reviewed menu dictionary: {menuCount}");
+            report.AppendLine($"Reused from previous ZIP: {reused} | Written: {table.Count} | Original retained: {unchanged} | Needs review: {rejected}");
+            var result=await new RenPyNativePackageService(fonts).ExportCreatorAsync(store,table,output,report.ToString(),token).ConfigureAwait(false);
+            return result.TranslatedStrings;
+        }
+        finally { if(Directory.Exists(scratch))Directory.Delete(scratch,true); }
+    }
+
+    internal sealed record ProjectScan(Dictionary<string,string> Lines,Dictionary<string,List<string>> Locations,
+        StringBuilder Report,HashSet<string> SystemButtons)
+    {
+        internal Dictionary<string,string> ResolveButtons(string source,string target)
+        {
+            var result=new Dictionary<string,string>(StringComparer.Ordinal);
+            if (!CommonGameUiTranslations.English(source) || SystemButtons.Count==0) return result;
+            var labels=CommonGameUiTranslations.Labels(target);
+            foreach(var text in SystemButtons)
+            {
+                if(!CommonGameUiTranslations.TryResolve(text,out var key,out _,out var prefix,out var suffix)
+                    || !labels.TryGetValue(key,out var translated)) continue;
+                string value=text[..(text.Length-text.TrimStart().Length)]+prefix+translated+suffix+text[text.TrimEnd().Length..];
+                if(CreatorReview.Safe(text,value)) result.Add(text,value);
+            }
+            return result;
+        }
+    }
+
+    internal static async Task<ProjectScan> ScanProjectAsync(string input,CancellationToken token)
+    {
+        var game=new DirectoryInfo(Path.Combine(Path.GetFullPath(input),"game"));
+        ValidateParents(game);
+        var report=new StringBuilder("TranslatorLAB | Ren'Py source scan\nReview machine drafts. Compiled scripts cover recognized dialogue, choices and literal screen labels only. Explicitly marked static display fields and literal notification, input and confirmation prompts are included. Dynamic expressions, other unmarked Python and existing tl folders are excluded.\n");
         var lines=new Dictionary<string,string>(StringComparer.Ordinal);
+        var locations=new Dictionary<string,List<string>>(StringComparer.Ordinal);
+        var systemButtons=new HashSet<string>(StringComparer.Ordinal);
+        void Record(string text,string where,bool systemButton=false)
+        {
+            if(string.IsNullOrWhiteSpace(text))return;
+            if(!locations.TryGetValue(text,out var list))
+            {
+                lines.Add(text,where);
+                locations.Add(text,list=[]);
+                if(systemButton)systemButtons.Add(text);
+            }
+            // The native strings table is global. One non-button occurrence,
+            // including an unclassified compiled occurrence, vetoes a fixed label.
+            if(!systemButton)systemButtons.Remove(text);
+            if(lines.Count>250000)throw new InvalidDataException("Too many distinct strings.");
+            if(list.Count<5 && !list.Contains(where))list.Add(where);
+        }
         long bytes=0;
         int files=0, skipped=0;
         var scanner=new GameTextCatalogScanner();
@@ -84,7 +197,7 @@ internal static partial class CreatorRenPy
                     {
                         if((bytes+=text.Length*2L)>192L*1024*1024 || lines.Count>=250000)
                             throw new IOException("Too much compiled text.");
-                        lines.TryAdd(text,rel);
+                        Record(text,rel);
                     }
                     files++;
                 }
@@ -97,99 +210,40 @@ internal static partial class CreatorRenPy
             }
             files++;
             using var reader=new StringReader(Utf8.GetString(content).TrimStart('\uFEFF'));
-            int block=-1,screen=-1,n=0;
-            string? triple=null;
-            while(reader.ReadLine() is { } raw)
-            {
-                token.ThrowIfCancellationRequested();
-                n++;
-                var line=raw.TrimStart();
-                if(line.Length>16384){skipped++;continue;}
-                if(triple!=null)
-                {
-                    if(line.Contains(triple,StringComparison.Ordinal))triple=null;
-                    continue;
-                }
-                if(line.Length==0 || line[0]=='#')continue;
-                int indent=raw.Length-line.Length;
-                if(block>=0 && indent>block)continue;
-                block=-1;
-                if(indent<=screen)screen=-1;
-                if(line.StartsWith("screen ",StringComparison.Ordinal))
-                { screen=indent; continue; }
-                if(PythonBlock.IsMatch(line) || line.StartsWith("translate ",StringComparison.Ordinal) ||
-                    line.StartsWith("testcase ",StringComparison.Ordinal) || line.StartsWith("testsuite ",StringComparison.Ordinal) ||
-                    line.StartsWith("style ",StringComparison.Ordinal))
-                { block=indent; continue; }
-                if(line.Contains("\"\"\"") || line.Contains("'''"))
-                {
-                    var q=line.Contains("\"\"\"")?"\"\"\"":"'''";
-                    if(line.IndexOf(q,StringComparison.Ordinal)==line.LastIndexOf(q,StringComparison.Ordinal))triple=q;
-                    skipped++;
-                    continue;
-                }
-                if(line[0]=='$'){skipped++;continue;}
-                var m=ProjectLine.Match(line);
-                if(!m.Success)continue;
-                // Screen language has properties that resemble character dialogue.
-                // Only display statements qualify, and language names stay native.
-                if(screen>=0 && !m.Groups["screen"].Success)continue;
-                if(m.Groups["screen"].Value=="textbutton" &&
-                    Regex.IsMatch(m.Groups["tail"].Value,@"\bLanguage\s*\(",RegexOptions.CultureInvariant))continue;
-                var actor=m.Groups["actor"].Value;
-                if(Statements.Contains(actor.Split('.')[0]) && actor!="extend")continue;
-                var tail=m.Groups["tail"].Value;
-                if(m.Groups["marked"].Success)
-                {
-                    if(!tail.TrimStart().StartsWith(')'))continue;
-                    tail=tail.TrimStart()[1..];
-                }
-                if(!m.Groups["screen"].Success && !SayTail.IsMatch(tail) && !ChoiceTail.IsMatch(tail))
-                {skipped++;continue;}
-                var literal=m.Groups["body"].Value;
-                var text=Unquote(literal[1..^1]);
-                if(string.IsNullOrWhiteSpace(text) || text.Length>8192 || !text.Any(char.IsLetter))continue;
-                lines.TryAdd(text,$"{rel}:{n}");
-                if(lines.Count>250000)throw new InvalidDataException("Too many distinct strings.");
-            }
+            skipped+=RenPySourceReader.Scan(reader.ReadLine,rel,token,
+                (text,_,_,n)=>Record(text,$"{rel}:{n}"),
+                (text,n)=>Record(text,$"{rel}:{n}",true));
         }
-        if(lines.Count==0)throw new InvalidDataException("No supported Ren'Py source in project/game/. Select the project root.");
         report.AppendLine($"Source files: {files} | Unique candidates: {lines.Count} | Skipped statements: {skipped}");
-        string scratch=Path.Combine(GameLibrary.Root,"Exports",Guid.NewGuid().ToString("N"));
-        GameLibrary.Guard(scratch);
-        try
-        {
-            var data=Directory.CreateDirectory(Path.Combine(scratch,"game")).FullName;
-            var store=new RenPyNativeTranslationStore(data,source,target,sourceLayerResolved:true);
-            var cache=new TranslationCache(Path.Combine(scratch,"strings.json"),store);
-            foreach(var (text,where) in lines)
-            {
-                token.ThrowIfCancellationRequested();
-                var value=await TranslateCheckedAsync(text,translate,token,false).ConfigureAwait(false);
-                if(string.IsNullOrWhiteSpace(value) || value==text)
-                {
-                    report.AppendLine($"{where}: skipped or unchanged");
-                    continue;
-                }
-                if(text.Length<=24)report.AppendLine($"{where}: review | {text.ReplaceLineEndings(" ")} => {value.ReplaceLineEndings(" ")}");
-                cache.Set(source,target,"dialogue",text,value);
-            }
-            var result=await new RenPyNativePackageService(fonts).ExportAsync(cache,target,output,
-                cancellationToken:token,creatorReport:report.ToString()).ConfigureAwait(false);
-            return result.TranslatedStrings;
-        }
-        finally { if(Directory.Exists(scratch))Directory.Delete(scratch,true); }
+        return new(lines,locations,report,systemButtons);
     }
 
-    private static string? Unquote(string literal)
+    // Normal (non-raw) Ren'Py literals collapse spaces BEFORE decoding escapes.
+    internal static string? Unquote(string literal)
     {
+        if(literal.Contains("  ",StringComparison.Ordinal))literal=Regex.Replace(literal," {2,}"," ");
         var result=new StringBuilder();
         for(int i=0;i<literal.Length;i++)
         {
             if(literal[i]!='\\'){result.Append(literal[i]);continue;}
-            char c=literal[++i] switch { 'n'=>'\n','t'=>'\t',' '=>' ','\\'=>'\\','"'=>'"','\''=>'\'',_=>'\0' };
-            if(c=='\0')return null;
-            result.Append(c);
+            if(++i>=literal.Length)return null;
+            switch(literal[i])
+            {
+                case '[': result.Append("[[");break;
+                case '{': result.Append("{{");break;
+                case '%': result.Append("%%");break;
+                case 'n': result.Append('\n');break;
+                case 'u':
+                    int start=i+1;
+                    while(i+1<literal.Length && i+1<start+4 && char.IsAsciiHexDigit(literal[i+1]))i++;
+                    if(i<start)return null;
+                    var ch=(char)int.Parse(literal.AsSpan(start,i-start+1),System.Globalization.NumberStyles.HexNumber,
+                        System.Globalization.CultureInfo.InvariantCulture);
+                    if(char.IsSurrogate(ch) || char.IsControl(ch) && ch is not ('\n' or '\t'))return null;
+                    result.Append(ch);
+                    break;
+                default:result.Append(literal[i]);break;
+            }
         }
         return result.ToString();
     }

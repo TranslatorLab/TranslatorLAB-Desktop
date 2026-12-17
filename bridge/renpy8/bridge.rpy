@@ -78,6 +78,8 @@ init 999 python hide:
 
         def __init__(self):
             self.port = self._read_port()
+            self._dialogue_destination = os.environ.pop("EN_CN_LT_DIALOGUE_TAB_UTF8", "")
+            self._dialogue_job = None
             self.source_language = os.environ.get("EN_CN_LT_SOURCE_LANGUAGE", "en")
             self.target_language = os.environ.get("EN_CN_LT_TARGET_LANGUAGE", "zh-CN")
             self.native_language = os.environ.get("EN_CN_LT_NATIVE_LANGUAGE", "")
@@ -530,8 +532,16 @@ init 999 python hide:
             if not isinstance(translation, _lt_text_types) or not translation:
                 return False
             source_signature = self._native_interpolation_signature(source)
-            return (source_signature is not None
-                    and source_signature == self._native_interpolation_signature(translation))
+            if source_signature is None or source_signature != self._native_interpolation_signature(translation):
+                return False
+            if "{" not in source and "{" not in translation:
+                return True
+            # Owned cache data can outlive the process that admitted it. Check
+            # tags again here without changing the game's own translations.
+            expected, actual = [], []
+            return (self._fallback_interpolation_signature(source, expected) is not None
+                    and self._fallback_interpolation_signature(translation, actual) is not None
+                    and expected == actual)
 
         @staticmethod
         def _system_menu_active():
@@ -1255,14 +1265,27 @@ init 999 python hide:
                 for part in parts))
 
         @staticmethod
-        def _fallback_interpolation_signature(text):
+        def _fallback_interpolation_signature(text, tags=None):
             # Data-only compatibility parser for engines without substitutions.parse.
             # Keep entire expressions, conversions and formats, including duplicate
             # occurrences. Never resolve names or evaluate future game state.
             fields, index, size = [], 0, len(text)
             flags = "rstiqulc!"
+            tag = None
             while index < size:
                 if text[index] != "[":
+                    if tags is not None:
+                        if tag is not None:
+                            if text[index] == "}":
+                                if index == tag + 1:
+                                    return None
+                                tags.append(text[tag:index + 1])
+                                tag = None
+                        elif text[index] == "{":
+                            if text[index:index + 2] == "{{":
+                                index += 2
+                                continue
+                            tag = index
                     index += 1
                     continue
                 if text[index:index + 2] == "[[":
@@ -1329,6 +1352,8 @@ init 999 python hide:
                     return None
                 fields.append((expression, conversion or "", formatting or ""))
                 index += 1
+            if tag is not None:
+                return None
             return sorted(fields)
 
         def _native_interpolation_signature(self, text):
@@ -1661,6 +1686,106 @@ init 999 python hide:
                 "active": True, "language": current,
                 "expected_language": expected}))
 
+        @staticmethod
+        def _loaded_nodes(script):
+            nodes = getattr(script, "all_stmts", None)
+            if nodes:
+                return iter(nodes)
+            mapping = getattr(script, "namemap", None)
+            if not mapping:
+                mapping = getattr(getattr(script, "translator", None), "default_translates", {})
+            values = getattr(mapping, "itervalues", None)
+            return values() if values is not None else iter(mapping.values())
+
+        def _loaded_dialogue_rows(self, script):
+            # Walk only parsed literals. Never call lookup, execute, predict or evaluate
+            # an expression. Exclude translated Say children even if also in all_stmts.
+            excluded = _lt_python_set()
+            for node in self._loaded_nodes(script):
+                yield None
+                if (node.__class__.__name__ == "Translate"
+                        and getattr(node, "language", None) is not None):
+                    for child in getattr(node, "block", ()) or ():
+                        excluded.add(id(child))
+                        yield None
+            for node in self._loaded_nodes(script):
+                yield None
+                if getattr(node, "language", None) is not None:
+                    continue
+                children = (getattr(node, "block", ()) or ()
+                            if node.__class__.__name__ == "Translate" else (node,))
+                for child in children:
+                    yield None
+                    kind = child.__class__.__name__
+                    if (kind not in ("Say", "TranslateSay", "Menu") or id(child) in excluded
+                            or getattr(child, "language", None) is not None):
+                        continue
+                    filename = getattr(child, "filename", None)
+                    if (not self._game_owned_language_file(filename)
+                            or "tl" in filename.replace("\\", "/").lower().split("/")):
+                        continue
+                    if kind == "Menu":
+                        for item in getattr(child, "items", ()) or ():
+                            yield item[0] if isinstance(item, (tuple, _lt_python_list)) and item else None
+                    else:
+                        yield getattr(child, "what", None)
+
+        def _write_loaded_dialogue(self, destination):
+            path = base64.b64decode(destination).decode("utf-8")
+            if (not os.path.isabs(path) or os.path.basename(os.path.dirname(path)) != "Dialogue"
+                    or not re.match(r"^[0-9]{8}-[0-9]{6}-[0-9a-f]{32}\.tab\Z", os.path.basename(path))):
+                raise ValueError("Unexpected capture destination")
+            partial = path + ".part"
+            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+            handle = os.open(partial, flags, 384)
+            try:
+                seen = _lt_python_set()
+                with os.fdopen(handle, "wb") as output:
+                    output.write(b"Identifier\tCharacter\tDialogue\tFilename\tLine Number\n")
+                    for text in self._loaded_dialogue_rows(renpy.game.script):
+                        yield None
+                        if (not isinstance(text, _lt_text_types) or len(text) > 8192
+                                or not text.strip() or text in seen
+                                or re.search(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]", text)):
+                            continue
+                        if len(seen) >= 250000:
+                            raise ValueError("Too many rows")
+                        seen.add(text)
+                        value = text.replace("\\", "\\\\").replace("\t", "\\t").replace("\n", "\\n")
+                        line = ("\t\t" + value + "\tloaded.rpy\t" + str(len(seen)) + "\n").encode("utf-8")
+                        if output.tell() + len(line) > 67108864:
+                            raise ValueError("Table too large")
+                        output.write(line)
+                if not seen or os.path.exists(path):
+                    raise ValueError("No rows or target already exists")
+                os.rename(partial, path)
+                self._dialogue_status("Ren’Py dialogue.tab · " + str(len(seen)))
+            finally:
+                try:
+                    os.remove(partial)
+                except OSError:
+                    pass
+
+        def _dialogue_status(self, text):
+            self.outbound.put({"type": "bridge_status", "id": "0", "kind": "status", "text": text})
+
+        def _capture_dialogue_slice(self):
+            try:
+                if self._dialogue_destination:
+                    destination = self._dialogue_destination
+                    self._dialogue_destination = ""
+                    self._dialogue_job = self._write_loaded_dialogue(destination)
+                deadline = self._clock() + 0.002
+                for index in range(1024):
+                    next(self._dialogue_job)
+                    if index % 16 == 0 and self._clock() >= deadline:
+                        break
+            except StopIteration:
+                self._dialogue_job = None
+            except Exception:
+                self._dialogue_job = None
+                self._dialogue_status("Ren’Py dialogue.tab · export unavailable")
+
         def pump(self):
             if not self.enabled:
                 return
@@ -1677,6 +1802,8 @@ init 999 python hide:
                 self._apply_message(message)
             self._submit_stable_text()
             self._heartbeat_visible_untranslated()
+            if getattr(self, "_dialogue_destination", "") or getattr(self, "_dialogue_job", None) is not None:
+                self._capture_dialogue_slice()
 
         def _apply_message(self, message):
             if not getattr(self, "enabled", True):

@@ -92,6 +92,33 @@ private sealed record PreviewBitmapMetrics(
     }
     private async Task PreviewAboutAsync(string directory, string language)
     {
+        var sample=new CreatorReview("en","zh-CN",[
+            new("Leave","离开","script.rpy:18 | story.rpy:42"),
+            new("Stay","留下","script.rpy:19"),
+            new("Hello [player]","你好 [player]","story.rpy:7")]);
+        var editor=ReviewDialog(sample);
+        var editing=editor.ShowAsync();
+        try
+        {
+            await SettlePreviewLayoutAsync();
+            var reviewPanel=(StackPanel)((ScrollViewer)editor.Content).Content;
+            var boxes=reviewPanel.Children.OfType<TextBox>().ToArray();
+            boxes[0].Text="Hello";
+            await SettlePreviewLayoutAsync();
+            boxes[2].Text="你好";
+            await SettlePreviewLayoutAsync();
+            AssertPreview("review-blocks-damage-"+language,!editor.IsPrimaryButtonEnabled && !boxes[0].IsEnabled,
+                "Removing a variable blocks saving and navigation.");
+            boxes[2].Text="欢迎回来，[player]";
+            await SettlePreviewLayoutAsync();
+            AssertPreview("review-correction-"+language,editor.IsPrimaryButtonEnabled && boxes[0].IsEnabled &&
+                boxes[1].Text=="Hello [player]" && sample.Rows[2].Value==boxes[2].Text,
+                "Search selects the correct line and permits a corrected translation.");
+            boxes[0].Text="";
+            await SettlePreviewLayoutAsync();
+            await CaptureDialogContentAsync(editor,directory,language+"-review.png");
+        }
+        finally { editor.Hide(); await editing; }
         var dialog = CreateAboutDialog();
         var shown = dialog.ShowAsync();
         try

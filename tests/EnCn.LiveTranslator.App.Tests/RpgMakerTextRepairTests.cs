@@ -12,6 +12,35 @@ public sealed class RpgMakerTextRepairTests : IDisposable
     private string Backups => Path.Combine(_root, "LiveTranslatorData", "rpgmaker-text-repairs");
 
     [Theory]
+    [InlineData(@"\.[Are you ready?]")]
+    [InlineData("[Wait!]")]
+    [InlineData("[もう帰る？]")]
+    public void BracketedDialogueReachesOfflineModelWithFrameIntact(string source)
+    {
+        var p=RenPyTextProtector.Protect(source,rpgMakerSyntax:true);
+        var plan=OfflineTextPlan.Create([new("m","dialogue",p.Text,ProtectedPlaceholderPrefix:p.PlaceholderPrefix)],
+            sourceLanguage:"en",targetLanguage:"zh-CN");
+        Assert.Equal(source[(source.IndexOf('[')+1)..^1],Assert.Single(plan.Texts));
+        var msg=plan.Restore(["准备好了"])["m"];
+        Assert.Equal(source[..(source.IndexOf('[')+1)]+"准备好了]",RenPyTextProtector.Restore(msg,p));
+        Assert.Null(RenPyTextProtector.Restore(msg.Replace("准备好了","插入]额外["),p));
+        Assert.Null(RenPyTextProtector.Restore(msg.Replace("准备好了",@"插入\V[8]"),p));
+    }
+
+    [Theory]
+    [InlineData(@"\V[12]")]
+    [InlineData(@"\Plugin[Open the door.]")]
+    [InlineData("[actor.name]")]
+    [InlineData("[image.png]")]
+    [InlineData("[hero]")]
+    [InlineData("[stats[index]]")]
+    public void OpaqueBracketArgumentsStayProtected(string text)
+    {
+        var p=RenPyTextProtector.Protect(text,rpgMakerSyntax:true);
+        Assert.Equal(text,Assert.Single(p.Tokens.Values));
+    }
+
+    [Theory]
     [InlineData(@"\fbWho else?", @"\fb", "Who else?")]
     [InlineData(@"\FIHello", @"\FI", "Hello")]
     [InlineData(@"\frReset", @"\fr", "Reset")]
@@ -164,7 +193,7 @@ public sealed class RpgMakerTextRepairTests : IDisposable
         Assert.True(repaired.TryGet("en", "fr", "dialogue", @"\fbWho else?", out _));
         await repaired.SavePendingAsync(default);
         using var persisted = JsonDocument.Parse(File.ReadAllBytes(CachePath));
-        Assert.Equal(1, persisted.RootElement.GetProperty("rpgMakerTextSyntaxVersion").GetInt32());
+        Assert.Equal(2, persisted.RootElement.GetProperty("rpgMakerTextSyntaxVersion").GetInt32());
         var again = new TranslationCache(CachePath, repairRpgMakerText: true);
         Assert.Equal(0, again.RejectedRpgMakerEntryCount);
         Assert.Null(again.RpgMakerRepairBackupPath);
@@ -197,6 +226,23 @@ public sealed class RpgMakerTextRepairTests : IDisposable
         Assert.Equal(1, first.RejectedRpgMakerEntryCount);
         Assert.Equal(first.RpgMakerRepairBackupPath, second.RpgMakerRepairBackupPath);
         Assert.Single(Directory.GetFiles(Backups));
+    }
+
+    [Fact]
+    public void VersionTwoRepairsOnlyGeneratedOpaqueNarrationAndKeepsVersionOneBrands()
+    {
+        const string text=@"\.[What happened?]";
+        const string brand=@"\fbSteam";
+        const string manual="[Keep this.]";
+        var bytes=WriteCache(new(){[Key(text)]=text,[Key(brand)]=brand,[Key(manual)]=manual},
+            new(){[Key(text)]=TranslationResultQuality.MachineDraft,[Key(brand)]=TranslationResultQuality.CodexFinal,
+                [Key(manual)]=TranslationResultQuality.Curated},marker:1);
+        var cache=new TranslationCache(CachePath,repairRpgMakerText:true);
+        Assert.Equal(1,cache.RejectedRpgMakerEntryCount);
+        Assert.Equal(bytes,File.ReadAllBytes(cache.RpgMakerRepairBackupPath!));
+        Assert.False(cache.TryGet("en","zh-CN","dialogue",text,out _));
+        Assert.True(cache.TryGet("en","zh-CN","dialogue",brand,out _));
+        Assert.True(cache.TryGet("en","zh-CN","dialogue",manual,out _));
     }
 
     [Fact]
@@ -264,6 +310,37 @@ public sealed class RpgMakerTextRepairTests : IDisposable
         Assert.Equal("node-7", provider.Item.NodeId);
         Assert.True(cache.TryGet("en", "zh-CN", "dialogue", "original scene", text, out _));
         Assert.False(cache.TryGet("en", "zh-CN", "dialogue", provider.Item.Context, text, out _));
+    }
+
+    [Fact]
+    public async Task LiveNarrationSurvivesCoordinatorAndCacheRoundTrip()
+    {
+        const string source=@"\.[Wait for me!]";
+        var cache=new TranslationCache(CachePath,repairRpgMakerText:true);
+        var provider=new NarrationProvider();
+        await using var coordinator=new TranslationCoordinator(cache,provider,
+            new AppSettings{PrimaryTranslationEngine="test",SourceLanguage="en",TargetLanguage="zh-CN",WorkerParallelism=1},
+            minimumRequestInterval:TimeSpan.Zero);
+        Assert.Equal(@"\.[等我！]",await coordinator.RequestAsync("dialogue",source).WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal("Wait for me!",provider.Received);
+        await cache.SavePendingAsync(default);
+        var reload=new TranslationCache(CachePath,repairRpgMakerText:true);
+        Assert.True(reload.TryGet("en","zh-CN","dialogue",source,out var value));
+        Assert.Equal(@"\.[等我！]",value);
+    }
+
+    private sealed class NarrationProvider : ITranslationProvider
+    {
+        public string? Received {get;private set;}
+        public string DisplayName=>"Narration fixture";
+        public TimeSpan MinimumRequestInterval(AppSettings settings)=>TimeSpan.Zero;
+        public Task<IReadOnlyDictionary<string,string>> TranslateAsync(IReadOnlyList<TranslationRequestItem> items,
+            AppSettings settings,Action<TranslationRequestProgress>? progress,CancellationToken token)
+        {
+            var plan=OfflineTextPlan.Create(items,sourceLanguage:"en",targetLanguage:"zh-CN");
+            Received=Assert.Single(plan.Texts);
+            return Task.FromResult<IReadOnlyDictionary<string,string>>(plan.Restore(["等我！"]));
+        }
     }
 
     private sealed class NameContextProvider : ITranslationProvider

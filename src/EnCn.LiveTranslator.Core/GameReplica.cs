@@ -60,7 +60,7 @@ internal static class GameReplica
         {
             Add(rel);
             digest.AppendData(BitConverter.GetBytes(file.Length));
-            if (file.Extension.ToLowerInvariant() is ".rpy" or ".rpyc" or ".json" or ".js" or ".py" or ".exe" or ".dll")
+            if ((game.Engine==GameEngineKind.Godot && file.Extension.Equals(".pck",StringComparison.OrdinalIgnoreCase)) || file.Extension.ToLowerInvariant() is ".rpy" or ".rpyc" or ".json" or ".js" or ".py" or ".exe" or ".dll")
             {
                 using var stream = file.OpenRead();
                 digest.AppendData(SHA256.HashData(stream));

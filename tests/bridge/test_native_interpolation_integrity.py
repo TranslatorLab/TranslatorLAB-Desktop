@@ -23,6 +23,21 @@ class NativeInterpolationIntegrityTests(unittest.TestCase):
         bridge.enabled = True
         return bridge, translator, engine
 
+    def test_owned_cache_checks_ordered_tags_with_and_without_engine_parser(self):
+        for native in (True, False):
+            bridge, _, _ = self.fixture(native)
+            check = bridge._cache_interpolation_compatible
+            for source, target in (("Next", "继续{nw}"), ("Wait{w=2}", "等{w=4}"),
+                                   ("{b}Hi{/b}", "{/b}嗨{b}"), ("Hi", "你好{"),
+                                   ("Name", "姓名{}"), ("{i}Hi{/i}", "你好"),
+                                   ("{a=[url]}Read{/a}", "{a=other}读取{/a}[url]")):
+                self.assertFalse(check(source, target))
+            for source, target in (("Hi {{literal}", "嗨 {{文字}"),
+                                   ("{a=[url]}Read{/a}", "{a=[url]}读取{/a}"),
+                                   ("{i}[mc]{/i}", "{i}[mc]{/i}"),
+                                   ("Hello [data['}']]", "你好 [data['}']]")):
+                self.assertTrue(check(source, target))
+
     def node(self, kind, **fields):
         def forbidden(unused):
             raise AssertionError('Guard must not execute/predict game statements')

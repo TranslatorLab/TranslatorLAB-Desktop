@@ -74,6 +74,7 @@ namespace EnCn.LiveTranslator.UnityPlugin
         private FieldInfo _dialogueLinePrompts;
         private FieldInfo _promptText;
         private FieldInfo _promptTooltip;
+        private readonly bool _standalone;
 
         public DirectoryTranslationHooks(
             CacheStore cache,
@@ -89,8 +90,9 @@ namespace EnCn.LiveTranslator.UnityPlugin
             _log = log;
             _status = status;
             _harmony = new Harmony(HarmonyId);
-            _misses = new RuntimeMissRecorder(BuildMissPath(cachePath), log);
-            _progress = new RuntimeProgressRecorder(BuildProgressPath(cachePath), log);
+            _standalone = cachePath==null;
+            _misses = new RuntimeMissRecorder(cachePath==null ? null : BuildMissPath(cachePath), log);
+            _progress = new RuntimeProgressRecorder(cachePath==null ? null : BuildProgressPath(cachePath), log);
             _active = this;
         }
 
@@ -597,6 +599,7 @@ namespace EnCn.LiveTranslator.UnityPlugin
 
         private void QueueGenericProgress(object target, string source, MethodBase originalMethod)
         {
+            if (_standalone) return;
             var unityTarget = target as UnityEngine.Object;
             var canonical = TextIdentity.Canonicalize(source);
             if (unityTarget == null)
@@ -947,6 +950,7 @@ namespace EnCn.LiveTranslator.UnityPlugin
 
         private void QueueGenericMiss(object target, string source, MethodBase originalMethod)
         {
+            if (_standalone) return;
             var unityTarget = target as UnityEngine.Object;
             var canonical = TextIdentity.Canonicalize(source);
             if (unityTarget == null
@@ -2110,6 +2114,7 @@ namespace EnCn.LiveTranslator.UnityPlugin
 
             public bool Record(string kind, string text, string context, string location)
             {
+                if (_path==null) return false;
                 if (kind != "dialogue" && kind != "menu" && kind != "ui" && kind != "script")
                 {
                     return false;
@@ -2228,6 +2233,7 @@ namespace EnCn.LiveTranslator.UnityPlugin
 
             public void Record(string kind, string text, string source)
             {
+                if (_path==null) return;
                 if (string.IsNullOrEmpty(kind)
                     || string.IsNullOrEmpty(text)
                     || string.IsNullOrEmpty(source))
