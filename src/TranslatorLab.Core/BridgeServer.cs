@@ -1,4 +1,4 @@
-using System.Collections.Concurrent;
+﻿using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
@@ -461,7 +461,7 @@ internal sealed class BridgeServer : IAsyncDisposable
                     {
                         if (ready && lookup.Version == 1 && lookup.Skipping is { } skipping
                             && AcceptsLanguage(lookup))
-                            PlaybackStateObserved?.Invoke(new(skipping, connectionId));
+                            PlaybackStateObserved?.Invoke(new(skipping, connectionId, lookup.WaitingInput == true, lookup.WaitingChoice == true));
                         continue;
                     }
                     if (lookup.Type == "native_language_state")
@@ -1062,6 +1062,12 @@ internal sealed class BridgeServer : IAsyncDisposable
 
         [JsonPropertyName("skipping")]
         public bool? Skipping { get; set; }
+
+        [JsonPropertyName("waiting_input")]
+        public bool? WaitingInput { get; set; }
+
+        [JsonPropertyName("waiting_choice")]
+        public bool? WaitingChoice { get; set; }
 
         [JsonPropertyName("active")]
         public bool? Active { get; set; }

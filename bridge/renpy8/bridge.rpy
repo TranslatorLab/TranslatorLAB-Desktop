@@ -274,9 +274,16 @@ init 999 python hide:
             result = {}
             groups = {}
             self.cache_fallback_groups = groups
+            self._base_captions = {}
             if not isinstance(entries, _lt_python_dict):
                 return result
             parsed = []
+            # Only a matching translator-owned overlay may inherit exact,
+            # unambiguous base-language captions. Never share UI or names.
+            layer = self._native_source_layer()
+            tag = {"zh-cn":"schinese", "zh-tw":"tchinese", "ja":"japanese"}.get(
+                (self.target_language or "").lower().replace("_", "-"))
+            inherit = tag and layer == "live_translator_" + tag + "_from_" + self.source_language.lower().replace("-", "_")
             for key, value in entries.items():
                 if not isinstance(key, _lt_text_types) or not isinstance(value, _lt_text_types):
                     continue
@@ -287,6 +294,13 @@ init 999 python hide:
                     or parts[1] != self.target_language
                 ):
                     continue
+                if (inherit and len(parts) == 5 and parts[2] in ("menu", "dialogue")
+                        and parts[3].startswith("renpy-native-v1::")):
+                    identity = (parts[2], parts[-1])
+                    if parts[3] != "renpy-native-v1::" or self._base_captions.get(identity, value) != value:
+                        self._base_captions[identity] = None
+                    else:
+                        self._base_captions[identity] = value
                 if (parts[2] != "shared_ui"
                         and not self._cache_context_in_native_scope(parts[3] if len(parts) == 5 else None)):
                     continue
@@ -517,6 +531,8 @@ init 999 python hide:
                     value = self.cache_by_text.get(kind + "\x1f" + canonical)
                 if not value:
                     value = self.cache_by_text.get("*\x1f" + canonical)
+                if not value and kind in ("menu", "dialogue"):
+                    value = getattr(self, "_base_captions", {}).get((kind, canonical))
                 return value if self._cache_interpolation_compatible(text, value) else None
             except Exception:
                 return None
@@ -1162,6 +1178,22 @@ init 999 python hide:
             self.outbound.put(self._language_identity(message))
             return message["id"]
 
+        def _waiting_during_skip(self):
+            # The skip-after-choices preference can keep skipping true for
+            # the entire choice interaction, including a held Ctrl key.
+            if getattr(self, "menu_depth", 0) and getattr(self, "menu_sources", None):
+                return True
+            if getattr(self, "called_choice_screen", None) is not None:
+                for binding in self.ui_bindings.values():
+                    if binding.get("called_screen") is not None and self._screen_menu_binding_active(binding):
+                        return True
+            current = getattr(self, "current_dialogue", None)
+            if not current or current.get("binding_stale") or self._clock() - current.get("stable_since", self._clock()) < 0.5:
+                return False
+            widget = self._resolve_widget(current)
+            return (widget is not None and current.get("expected_display") is not None
+                    and self._dialogue_current_text(widget) == current.get("expected_display"))
+
         def _report_playback_state(self, force=False):
             self._report_native_language_state()
             # Read only the game engine's own skipping state, never OS keyboard state.
@@ -1173,13 +1205,36 @@ init 999 python hide:
                     skipping = _lt_builtins.bool(renpy.config.skipping)
                 else:
                     return False
-                if not force and skipping == getattr(self, "_reported_skipping", None):
+                waiting = skipping and self._waiting_during_skip()
+                choice = waiting and _lt_builtins.bool(getattr(self, "menu_depth", 0)
+                        or getattr(self, "called_choice_screen", None) is not None)
+                was_skipping = getattr(self, "_reported_skipping", None)
+                was_waiting = getattr(self, "_reported_waiting", False)
+                if not force and skipping == was_skipping and waiting == was_waiting and choice == getattr(self, "_reported_choice", False):
                     return False
+                self._reported_choice = choice
                 self._reported_skipping = skipping
+                self._reported_waiting = waiting
                 if skipping:
                     self._route_continuation = None
                     self._route_continuation_reply = None
-                self.outbound.put(self._language_identity({"type": "playback_state", "version": 1, "skipping": skipping}))
+                message = {"type": "playback_state", "version": 1, "skipping": skipping}
+                if waiting:
+                    message["waiting_input"] = True
+                if choice:
+                    message["waiting_choice"] = True
+                self.outbound.put(self._language_identity(message))
+                if was_skipping and (not skipping or waiting and not was_waiting):
+                    # Replay visible misses on the next pump, even without
+                    # a new render, rollback or change of focus.
+                    current = getattr(self, "current_dialogue", None)
+                    if current is not None:
+                        current["next_capture_at"] = 0.0
+                    for item in getattr(self, "menu_waiting", {}).values():
+                        item["next_capture_at"] = 0.0
+                    for binding in getattr(self, "ui_bindings", {}).values():
+                        if binding.get("kind") == "menu":
+                            binding["next_capture_at"] = 0.0
                 return True
             except Exception:
                 return False
@@ -3229,10 +3284,18 @@ init 999 python hide:
                 menu_binding = binding.get("kind") == "menu"
                 cached = (self._cached("menu", source, binding.get("context"))
                           if menu_binding else self._cached_ui(source, binding.get("system_menu", False)))
+                if (menu_binding and widget is not None and cached is not None
+                        and cached != binding.get("translation") and now >= binding.get("retry_not_before", 0.0)
+                        and self._screen_menu_binding_active(binding)
+                        and self._ui_current_text(widget) == binding.get("expected")):
+                    binding["retry_not_before"] = now + self.failed_retry_delay
+                    self._apply_ui_binding(binding, cached)
+                    sent += 1
+                    continue
                 if (widget is None or not isinstance(source, _lt_text_types)
                         or not source
-                        or now - binding.get("last_seen_at", 0.0)
-                            > self.capture_heartbeat_visible_ttl
+                        or (not menu_binding and now - binding.get("last_seen_at", 0.0)
+                            > self.capture_heartbeat_visible_ttl)
                         or now < binding.get("next_capture_at", 0.0)
                         or cached is not None
                         or (menu_binding and not self._screen_menu_binding_active(binding))
@@ -3703,8 +3766,15 @@ init 999 python hide:
             if choice is not None and choice.get("called_screen") is not None:
                 if self._screen_menu_binding_active(choice):
                     return
-            if not self.directory_mode or self.menu_depth:
+            if not self.directory_mode:
                 return
+            if self.menu_depth:
+                # A system menu can be stacked above a pending choice.
+                try:
+                    if not getattr(renpy.context(), "_menu", False):
+                        return
+                except Exception:
+                    return
             actual = self._ui_snapshot(widget)
             if actual is None:
                 return
@@ -3766,6 +3836,16 @@ init 999 python hide:
                 return
             binding["system_menu"] = self._system_menu_active()
             cached = self._cached_ui(source, binding["system_menu"])
+            if cached is None and not binding["system_menu"]:
+                # History is a screen, but an exact history entry is dialogue.
+                # Never send arbitrary system controls through the story cache.
+                try:
+                    if (renpy.get_screen("history") is not None
+                            and any(getattr(row, "what", None) == source
+                                    for row in getattr(renpy.store, "_history_list", ()))):
+                        cached = self._cached("dialogue", source)
+                except Exception:
+                    pass
             if cached is not None:
                 self._apply_ui_binding(binding, cached)
                 return
@@ -3860,7 +3940,10 @@ init 999 python hide:
                     binding["checked_state"] = self.cache_state
                     if cached is not None and cached != binding.get("translation"):
                         if not self._apply_ui_binding(binding, cached):
-                            self.ui_bindings.pop(widget_id, None)
+                            if binding.get("kind") == "menu" and self._screen_menu_binding_active(binding):
+                                binding["retry_not_before"] = self._clock() + self.failed_retry_delay
+                            else:
+                                self.ui_bindings.pop(widget_id, None)
                 except Exception:
                     pass
 
@@ -3934,6 +4017,13 @@ init 999 python hide:
             # runtime resolver function, never in the game's save/store data.
             try:
                 native = self._font_provider()
+                if native is None:
+                    # Some games register the resolver in a later init block.
+                    store = getattr(globals().get("renpy"), "store", None)
+                    lazy = getattr(getattr(store, "_lt_native_languages", None), "native_font_enabled", None)
+                    if callable(lazy):
+                        lazy.live_bridge = weakref.ref(self)
+                    return
                 enabled = getattr(native, "native_font_enabled", None)
                 if callable(enabled):
                     enabled.live_bridge = weakref.ref(self)

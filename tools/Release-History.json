@@ -1,5 +1,23 @@
 [
   {
+    "Version": "1.4.135",
+    "Date": "2026-12-18",
+    "Text": {
+      "zh-Hans": [
+        "按住 Ctrl 快进到剧情选项时，翻译器会优先翻译当前选项，不必再用滚轮回退。",
+        "修复部分 Ren’Py 游戏已有译文却仍显示英文的问题。快进途中暂停时，也会检查当前对白。"
+      ],
+      "zh-Hant": [
+        "按住 Ctrl 快轉到劇情選項時，翻譯器會優先翻譯目前選項，不必再用滾輪倒退。",
+        "修正部分 Ren’Py 遊戲已有譯文卻仍顯示英文的問題。快轉途中停下時，也會檢查目前對白。"
+      ],
+      "en": [
+        "Ren’Py choices now get translated while you hold Ctrl to skip. No need to roll back to see the options in your language.",
+        "Fixed missed translations in some Ren’Py games. The translator also checks the current line when skipping pauses."
+      ]
+    }
+  },
+  {
     "Version": "1.4.134",
     "Date": "2026-12-18",
     "Text": {

@@ -6,7 +6,7 @@
     <ApplicationIcon>..\TranslatorLab.Launcher\Logo.ico</ApplicationIcon>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <Version>1.4.134</Version>
+    <Version>1.4.135</Version>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <PublishSingleFile>true</PublishSingleFile>
     <SelfContained>true</SelfContained>

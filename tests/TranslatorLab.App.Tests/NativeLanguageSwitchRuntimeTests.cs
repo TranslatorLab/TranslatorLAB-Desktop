@@ -8,6 +8,47 @@ namespace TranslatorLab.App.Tests;
 
 public sealed class NativeLanguageSwitchRuntimeTests
 {
+    [Fact]
+    public async Task HeldCtrlTranslatesBothVisibleChoicesWithoutRollbackOrKeyUp()
+    {
+        await using var fixture = new Fixture();
+        await fixture.Start();
+        await fixture.State("live_translator_schinese_from_auto", 1);
+        await fixture.WaitState(1);
+        Task Skip(bool waiting) => fixture.Send(new { type="playback_state", version=1, skipping=true,
+            waiting_input=waiting, waiting_choice=waiting, language_session_id="native-session", language_revision=1 });
+        await Skip(false);
+        await fixture.Capture("Intermediate line", 1);
+        await Task.Delay(650);
+        Assert.Empty(fixture.Provider.Starts);
+        await Skip(true);
+        await Task.Delay(120);
+        await fixture.Menu("Male perspective", 1);
+        await fixture.Menu("Female perspective", 1);
+        await fixture.WaitCached("Male perspective");
+        await fixture.WaitCached("Female perspective");
+        Assert.Equal(new[] { "Female perspective", "Male perspective" }, fixture.Provider.Starts.Order().ToArray());
+    }
+
+    [Fact]
+    public void HeldChoiceAllowsOnlyLiveAndResumingSkipRetiresChoice()
+    {
+        var state = new RuntimePlaybackState();
+        var gate = new RuntimePlaybackBufferGate();
+        var now = DateTimeOffset.UtcNow;
+        state.Observe(new(true,"test"), now);
+        var revision = state.Snapshot.StartedRevision;
+        state.Observe(new(true,"test",true), now.AddSeconds(1));
+        gate.ObserveState(state.Snapshot);
+        Assert.False(gate.BlocksLive(now.AddSeconds(2)));
+        Assert.False(gate.CanPrefetch(now.AddSeconds(2)));
+        Assert.Equal(revision,state.Snapshot.StartedRevision);
+        state.Observe(new(true,"test"), now.AddSeconds(3));
+        gate.ObserveState(state.Snapshot);
+        Assert.True(gate.BlocksLive(now.AddSeconds(4)));
+        Assert.Equal(revision+1,state.Snapshot.StartedRevision);
+    }
+
     [Theory]
     [InlineData("")]
     [InlineData("english")]

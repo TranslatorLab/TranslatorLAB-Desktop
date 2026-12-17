@@ -1516,6 +1516,7 @@ internal sealed class TranslationRuntime : IAsyncDisposable
         var bufferGate = new RuntimePlaybackBufferGate(settleDelay);
         RuntimeFocusUpdate? latestFocusUpdate = null;
         long handledSkipStart = 0;
+        DateTimeOffset? handledChoice = null;
 
         while (!cancellationToken.IsCancellationRequested)
         {
@@ -1576,7 +1577,21 @@ internal sealed class TranslationRuntime : IAsyncDisposable
                     if (latestFocusUpdate is not null)
                         focusSettler.Replace(latestFocusUpdate, playback.ChangedAt);
                 }
-                focusSettler.Hold(playback.IsSkipping || playback.Disconnected, playback.ChangedAt);
+                // The choice signal can arrive one poll before its captions.
+                // Do not promote the previously held line in that gap.
+                if (playback.Choice && handledChoice != playback.ChangedAt)
+                {
+                    handledChoice = playback.ChangedAt;
+                    if (latestFocusUpdate?.CurrentScreen.Any(x => x.Observation.Kind == "menu") != true)
+                    {
+                        latestFocusUpdate = null;
+                        focusSettler.DiscardPending();
+                    }
+                    foreach (var obsolete in candidates.Values.Where(x => !x.InFlight
+                        && x.Priority == RuntimeMissWorkPriority.Immediate && x.Kind == "dialogue").ToArray())
+                        candidates.Remove(obsolete.Key);
+                }
+                focusSettler.Hold(playback.HoldLive, playback.ChangedAt);
                 NativeProgressReadStarting?.Invoke();
                 var fileProgress = ReadRuntimeProgressUpdates(
                     progressPath,
@@ -1770,7 +1785,7 @@ internal sealed class TranslationRuntime : IAsyncDisposable
                             && !pageTextIds!.Contains(_coordinator.TextId(candidate.Kind, candidate.SourceText, candidate.Context)));
                     var inferredSkipStart = !sameRpgMakerPage && !awaitingFocusCaptureDrain && !followsCompletedProjectBuffer
                         && bufferGate.ObserveFocus(focusUpdate, progressObservedAt, followsPrediction);
-                    if (awaitingFocusCaptureDrain || focusSettler.HasPending || playback.IsSkipping)
+                    if (awaitingFocusCaptureDrain || focusSettler.HasPending || playback.HoldLive)
                     {
                         // The inbox may already hold the next capture while this
                         // drained screen is still being classified. Retain it
@@ -1958,7 +1973,7 @@ internal sealed class TranslationRuntime : IAsyncDisposable
                     }
 
                     foreach (var resolved in bufferGate.BlocksLive(DateTimeOffset.UtcNow)
-                                 ? [] : focusUpdateToApply.CurrentScreen)
+                                 ? [] : focusUpdateToApply.CurrentScreen.Where(x => !playback.Choice || x.Observation.Kind != "dialogue"))
                     {
                         AddOrPromoteCurrentCandidate(
                             resolved.Observation,
@@ -1988,7 +2003,7 @@ internal sealed class TranslationRuntime : IAsyncDisposable
                 // A stopped player's current sentence is Live immediately; only its future window
                 // waits for the 500 ms quiet period. Fast-forward's intermediate frames stay observations.
                 if (focusSettler.HasPending && latestFocusUpdate is not null && !bufferGate.BlocksLive(DateTimeOffset.UtcNow))
-                    foreach (var resolved in latestFocusUpdate.CurrentScreen.Where(value => value.Observation.ScreenId.Length == 0
+                    foreach (var resolved in latestFocusUpdate.CurrentScreen.Where(value => !playback.Choice || value.Observation.Kind != "dialogue").Where(value => value.Observation.ScreenId.Length == 0
                         || _rpgMakerScreens.IsLatest(value.Observation.ScreenId, value.Observation.ScreenRevision)))
                         AddOrPromoteCurrentCandidate(resolved.Observation,
                             resolved.Anchor?.Batch.Source ?? "current-screen", resolved.Anchor?.Ordinal ?? -1,
@@ -3938,6 +3953,8 @@ internal sealed class TranslationRuntime : IAsyncDisposable
 
         public bool HasPending => _pending is not null;
 
+        internal void DiscardPending() => _pending = null;
+
         internal void Hold(bool held, DateTimeOffset changedAt)
         {
             if (_held && !held && _pending is not null) _lastUpdatedAt = changedAt;
@@ -4339,7 +4356,7 @@ internal sealed class TranslationRuntime : IAsyncDisposable
     {
         if (Volatile.Read(ref _disposed) == 0 && _playbackState.Observe(state, DateTimeOffset.UtcNow))
         {
-            if (state.IsSkipping) _coordinator.ClearPlaybackHistory();
+            if (state.IsSkipping && !state.WaitingInput) _coordinator.ClearPlaybackHistory();
             _progressSignal.Notify();
         }
     }

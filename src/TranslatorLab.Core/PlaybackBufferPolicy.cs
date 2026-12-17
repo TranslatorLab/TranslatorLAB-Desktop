@@ -1,8 +1,11 @@
 namespace TranslatorLab.App;
 
-internal sealed record BridgePlaybackState(bool IsSkipping, string ConnectionId);
+internal sealed record BridgePlaybackState(bool IsSkipping, string ConnectionId, bool WaitingInput = false, bool Choice = false);
 internal sealed record BridgeConnectionState(string ConnectionId, bool Connected);
-internal readonly record struct PlaybackStateSnapshot(bool Known, bool IsSkipping, long StartedRevision, DateTimeOffset ChangedAt, bool Disconnected = false);
+internal readonly record struct PlaybackStateSnapshot(bool Known, bool IsSkipping, long StartedRevision, DateTimeOffset ChangedAt, bool Disconnected = false, bool WaitingInput = false, bool Choice = false)
+{
+    internal bool HoldLive => Disconnected || (IsSkipping && !WaitingInput);
+}
 
 /// <summary>Coalesces state heartbeats, retaining a start edge even if start/stop arrive in one drain.</summary>
 internal sealed class RuntimePlaybackState
@@ -37,8 +40,12 @@ internal sealed class RuntimePlaybackState
         {
             if (_state.Disconnected || _connection is not null && _connection != state.ConnectionId) return false;
             _connection ??= state.ConnectionId;
-            if (_state.Known && _state.IsSkipping == state.IsSkipping) return false;
-            _state = new(true, state.IsSkipping, _state.StartedRevision + (state.IsSkipping ? 1 : 0), now);
+            var waiting = state.IsSkipping && state.WaitingInput;
+            var choice = waiting && state.Choice;
+            if (_state.Known && _state.IsSkipping == state.IsSkipping && _state.WaitingInput == waiting && _state.Choice == choice) return false;
+            // Resuming fast travel after a choice invalidates that menu's pending work.
+            var started = state.IsSkipping && !waiting && (!_state.IsSkipping || _state.WaitingInput);
+            _state = new(true, state.IsSkipping, _state.StartedRevision + (started ? 1 : 0), now, WaitingInput: waiting, Choice: choice);
             return true;
         }
     }
@@ -86,7 +93,7 @@ internal sealed class RuntimePlaybackBufferGate
         return started;
     }
 
-    internal bool BlocksLive(DateTimeOffset now) => _state.Disconnected || _state.IsSkipping || _inferredSkipping && now < _readyAt;
+    internal bool BlocksLive(DateTimeOffset now) => _state.HoldLive || _inferredSkipping && now < _readyAt;
     internal bool CanPrefetch(DateTimeOffset now) => !_state.Disconnected && !_state.IsSkipping && now >= _readyAt;
     internal TimeSpan TimeUntilPrefetch(DateTimeOffset now) => _state.Disconnected || _state.IsSkipping ? _quietDelay
         : _readyAt > now ? _readyAt - now : _quietDelay;
