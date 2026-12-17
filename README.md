@@ -10,6 +10,16 @@
 
 **[查游戏名 · Tested games](GAMES.md)**　·　[查引擎 · Engines](#engines)　·　[反馈问题 · Report a bug](https://github.com/TranslatorLab/TranslatorLAB-Desktop/issues/new?template=compatibility.yml)　·　[自愿赞助 · Support](https://ko-fi.com/translatorlab)
 
+## 翻译后，游戏里看到什么？ · Before and after
+
+![一起上车还是留下？ · The last choice | English → 简体中文](docs/showcase/night-10.png)
+
+左边是英文原文，右边是中文语言包。**对白和两个选项一起变成中文**，原来的画面和按钮位置不变。[看其余 9 组实机对比 ↓](#gallery)
+
+这是原创 Godot 游戏样例《Night Line 03》的运行截图。译文由 TranslatorLAB 本地模型生成，导出语言包后在游戏中加载。具体游戏可能采用不同方式，有些只能显示独立字幕。
+
+These are in-engine screenshots of our original Godot demo, *Night Line 03*. The right side uses a Chinese pack exported by TranslatorLAB. Games using screen OCR show separate captions.
+
 ## 我玩的游戏能翻译吗？ · Will it work with my game?
 
 先在 [游戏索引](GAMES.md) 按 **Ctrl + F** 搜游戏名。没搜到也可以看下表，或直接选择游戏的启动文件试试。能否读取文字取决于游戏版本和制作方式。
@@ -37,6 +47,12 @@ Examples are based on read-only data tests. See [what was checked for each game]
 
 Extract the ZIP, open **`TranslatorLAB/TranslatorLAB.exe`** and choose your language. Download the default model in the app (about 1.13 GB), choose your translation languages and select the game executable.
 
+**软件界面 · TranslatorLAB for Windows**
+
+![TranslatorLAB 1.4.132 软件主界面，展示游戏列表、原文和本地译文记录](docs/showcase/desktop.png)
+
+*新版客户端的界面预览，使用内置示例记录。App preview with sample data.*
+
 **游戏能打开，但没有译文？** 试试「区域字幕」，框住对白区域。它从画面识别文字，适合无法直接读取的对白。字幕单独显示，不会替换画面里的原文。
 
 **No translation appears?** Select the dialogue area for screen OCR. Translations appear as separate captions.
@@ -44,6 +60,54 @@ Extract the ZIP, open **`TranslatorLAB/TranslatorLAB.exe`** and choose your lang
 **旧版用户**：从 1.4.131 升级到 1.4.132 请下载上方 ZIP 并解压到新文件夹，保留旧目录和资料库。For 1.4.131 → 1.4.132, extract the full ZIP into a separate folder and keep the original installation.
 
 **检查后续更新** 打开「帮助 → 检查更新」。Getting an update? Open **Help → Check for updates**. [更新内容 · What's new](RELEASE_NOTES_v1.4.132.md)
+
+---
+
+<a id="gallery"></a>
+
+## 更多实机对比 · In-game gallery
+
+以下 9 组与页首 1 组来自同一款示例游戏。每组均在 Godot 4.5.1 中分别截取英文和中文画面，再并排加上语言标记。30 条文字中，人工校对了第 3 组的“联系站长”。点击图片可查看大图。
+
+These nine pairs and the opening example show ten scenes from the same game. Each pair combines two Godot captures. One of the 30 translations was edited for clarity (“Call the station master”). Click an image to enlarge it.
+
+### 末班车的出发时间 · Last departure
+
+![末班车的出发时间 · Last departure | English → 简体中文](docs/showcase/night-01.png)
+
+### 轨道旁的银钥匙 · The silver key
+
+![轨道旁的银钥匙 · The silver key | English → 简体中文](docs/showcase/night-02.png)
+
+### 红灯与下一步行动 · Red signal
+
+![红灯与下一步行动 · Red signal | English → 简体中文](docs/showcase/night-03.png)
+
+### 单程车票 · One-way ticket
+
+![单程车票 · One-way ticket | English → 简体中文](docs/showcase/night-04.png)
+
+### 隧道积水，绕路还是返回？ · Flooded tunnel
+
+![隧道积水，绕路还是返回？ · Flooded tunnel | English → 简体中文](docs/showcase/night-05.png)
+
+### 远处的灯塔 · The lighthouse
+
+![远处的灯塔 · The lighthouse | English → 简体中文](docs/showcase/night-06.png)
+
+### 燃料与路线 · Fuel and route
+
+![燃料与路线 · Fuel and route | English → 简体中文](docs/showcase/night-07.png)
+
+### 一封来信 · The letter
+
+![一封来信 · The letter | English → 简体中文](docs/showcase/night-08.png)
+
+### 风暴过后的车厢 · After the storm
+
+![风暴过后的车厢 · After the storm | English → 简体中文](docs/showcase/night-09.png)
+
+[⬇ 下载 Windows 版 · Download for Windows](https://github.com/TranslatorLab/TranslatorLAB-Desktop/releases/latest/download/TranslatorLAB-Windows-x64.zip) · [查看其他游戏测试记录 · Tested games](GAMES.md)
 
 ---
 
