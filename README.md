@@ -1,10 +1,38 @@
 # TranslatorLAB · 边玩边译
 
-Free, local-first game translation for Windows x64. Play in your own language, prepare translations ahead of a scene, or export a standalone language pack for a Ren’Py project.
+**Translate games as you play, or build a language pack for your own Ren’Py project.** TranslatorLAB is a free, open-source Windows x64 app. Use a local model or choose an API for a session. The goal is to let players follow dialogue and choices without leaving the game, and give creators a translation they can review and share.
 
-免费开源的游戏翻译工具。可使用本机 HY 模型，也可为单次游戏选择兼容的 API。程序保留原始游戏，工作数据放在本机资料库中。欢迎用自己制作的最小样例报告问题。
+**边玩边译是一款免费开源的 Windows 游戏翻译工具。** 玩家可以用本机模型翻译对白和选项，也可以为当次游戏选择在线 API。Ren’Py 作者可以把自己的项目翻译成另一种语言，校对后导出独立语言包。
 
-[Create language packs · 制作语言包](CREATOR.md) · [Developers](CONTRIBUTING.md) · [Engine support](ENGINES.md) · [Language packs](https://github.com/TranslatorLab/Languages) · [Model adapters](https://github.com/TranslatorLab/Models) · [Signed updates](https://github.com/TranslatorLab/Updates) · [Optional tips](https://ko-fi.com/translatorlab)
+[Engine coverage · 引擎支持](ENGINES.md) · [Create a language pack · 制作语言包](CREATOR.md) · [Report a bug · 反馈问题](https://github.com/TranslatorLab/TranslatorLAB-Desktop/issues/new) · [Support development · 自愿赞助](https://ko-fi.com/translatorlab)
+
+> **Version note · 版本说明**  
+> The public source snapshot is **1.4.88**. **1.4.131** has been tested locally and is not included here. Check the [project version](src/EnCn.LiveTranslator.Core/EnCn.LiveTranslator.Core.csproj) before reproducing a bug. [Signed updates](https://github.com/TranslatorLab/Updates) require a matching installed client.  
+> 当前公开源码为 **1.4.88**。**1.4.131** 已完成本机测试，尚未同步到此仓库。反馈时请注明实际版本。增量补丁需要匹配的旧版客户端，不能单独安装。
+
+## Where to contribute · 从哪里参与
+
+| I want to… · 我想… | Start here · 入口 |
+| --- | --- |
+| Fix missing dialogue or choices · 修复漏译 | [Engine map](ENGINES.md) → [Core](src/EnCn.LiveTranslator.Core) → [Tests](tests/EnCn.LiveTranslator.App.Tests) |
+| Improve a local or paid API connection · 改进模型接口 | [ChatAdapter.cs and offline tests](https://github.com/TranslatorLab/Models/tree/main/adapter) · Run `dotnet run --project adapter` from the Models repository with fake responses and no key. |
+| Recommend a model · 推荐新模型 | [Model proposal](https://github.com/TranslatorLab/Models/issues/new?template=model.yml) · Include a model card, license, language pair and a short original example. |
+| Correct one button or translate the app · 修改菜单或界面译文 | [Game menus](https://github.com/TranslatorLab/Languages/tree/main/menus) · [Interface](https://github.com/TranslatorLab/Languages/tree/main/locales) |
+| Help without writing code · 不写代码也能参与 | [Open an issue](https://github.com/TranslatorLab/TranslatorLAB-Desktop/issues/new) with the app version, engine, language pair, a made-up example and the expected result. |
+
+## Working with an AI assistant · 用 AI 协助开发
+
+Open a fork in your coding assistant. Start with [AGENTS.md](AGENTS.md), [contribution guidelines](CONTRIBUTING.md) and [security guidance](SECURITY.md). Try this prompt with a small example of your own.
+
+> Read AGENTS.md and ENGINES.md. Trace one Ren’Py choice from capture to display. Add a synthetic test for “Open [door]” → “打开 [door]” that checks the placeholder survives exactly once. If it fails, fix the responsible module. Run the relevant tests and show the diff, results and remaining limits. Do not run a game, call a paid service or publish anything.
+
+在自己的分叉中打开项目，可以把下面这段交给 AI。把例句换成你遇到的问题，提交前亲自检查改动。
+
+> 阅读 AGENTS.md 和 ENGINES.md，追踪一条 Ren’Py 选项从读取到显示的过程。用自写例句“Open [door]”→“打开 [door]”添加测试，确认占位符原样保留且只出现一次。若测试失败，修复负责的模块。运行相关测试，列出改动、结果和未验证范围。不要启动游戏、调用付费服务或发布文件。
+
+Review the diff before opening a [pull request](https://github.com/TranslatorLab/TranslatorLAB-Desktop/compare). Include the test command and outcome. Keep games, saves, API keys, private logs and personal paths out of prompts and commits. The maintainer reviews contributions and signs official releases.
+
+请在 PR 中附上测试命令和结果。不要把游戏文件、存档、密钥、私人日志或个人路径发给 AI 或提交到仓库。维护者负责审核合并及官方签名发布。反馈和贡献均免费，赞助完全自愿。欢迎按 GPL-3.0-only 分叉，请保留署名并明确标示非官方版本。
 
 ## Start here
 
