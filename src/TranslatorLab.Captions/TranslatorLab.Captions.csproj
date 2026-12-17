@@ -3,10 +3,10 @@
     <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
     <OutputType>WinExe</OutputType>
     <UseWindowsForms>true</UseWindowsForms>
-    <ApplicationIcon>..\EnCn.LiveTranslator.Launcher\Logo.ico</ApplicationIcon>
+    <ApplicationIcon>..\TranslatorLab.Launcher\Logo.ico</ApplicationIcon>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <Version>1.4.131</Version>
+    <Version>1.4.132</Version>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <PublishSingleFile>true</PublishSingleFile>
     <SelfContained>true</SelfContained>
@@ -15,8 +15,8 @@
     <DebugType>none</DebugType>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="..\EnCn.LiveTranslator.App\ScreenTextCapture.cs" Link="ScreenTextCapture.cs"/>
-    <Compile Include="..\EnCn.LiveTranslator.App\ScreenTextReader.cs" Link="ScreenTextReader.cs"/>
-    <Compile Include="..\EnCn.LiveTranslator.Core\CaptionLookup.cs" Link="CaptionLookup.cs"/>
+    <Compile Include="..\TranslatorLab.App\ScreenTextCapture.cs" Link="ScreenTextCapture.cs"/>
+    <Compile Include="..\TranslatorLab.App\ScreenTextReader.cs" Link="ScreenTextReader.cs"/>
+    <Compile Include="..\TranslatorLab.Core\CaptionLookup.cs" Link="CaptionLookup.cs"/>
   </ItemGroup>
 </Project>

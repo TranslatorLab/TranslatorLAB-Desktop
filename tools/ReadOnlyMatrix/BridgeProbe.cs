@@ -1,8 +1,8 @@
 using System.Diagnostics;
-using EnCn.LiveTranslator.App;
+using TranslatorLab.App;
 using System.Text;
 using System.Text.Json;
-using EnCn.LiveTranslator.UnityPlugin;
+using TranslatorLab.UnityPlugin;
 
 internal static class BridgeProbe
 {

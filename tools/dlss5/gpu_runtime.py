@@ -66,7 +66,7 @@ class Dlss5GpuWorker:
         self.backend, self.bridge_pid = backend, bridge_pid
         scripts = Path(__file__).resolve().parent
         native_root = scripts.parent if scripts.name == "scripts" else scripts
-        self.dll_path = Path(dll_path or native_root / "native/EnCn.Dlss5.Gpu.dll").resolve()
+        self.dll_path = Path(dll_path or native_root / "native/TranslatorLab.Dlss5.Gpu.dll").resolve()
         self.worker = self.verifier = self.verifier_identity = None
         self.dll = None
         self.last_fence = 0

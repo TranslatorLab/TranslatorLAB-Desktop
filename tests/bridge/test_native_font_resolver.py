@@ -16,7 +16,7 @@ from unittest import mock
 
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-TEMPLATE_SOURCE = ROOT / "src" / "EnCn.LiveTranslator.Core" / "RenPyLanguageSupport.cs"
+TEMPLATE_SOURCE = ROOT / "src" / "TranslatorLab.Core" / "RenPyLanguageSupport.cs"
 
 
 def native_template_python():

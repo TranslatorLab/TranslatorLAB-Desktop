@@ -30,10 +30,10 @@ foreach ($name in $sourceNames) {
     Copy-Item -LiteralPath $sourceFile -Destination (Join-Path $outputPath $name) -Force
     $sourceHashes += [ordered]@{path=$name; sha256=(Get-FileHash -LiteralPath $sourceFile -Algorithm SHA256).Hash.ToLowerInvariant()}
 }
-$dllPath = Join-Path $outputPath 'EnCn.Dlss5.Gpu.dll'
+$dllPath = Join-Path $outputPath 'TranslatorLab.Dlss5.Gpu.dll'
 $compileArguments = @('-std=c++20','-O2','-shared','-static','-static-libgcc','-static-libstdc++',
     '-Wl,--dynamicbase,--nxcompat,--high-entropy-va,--no-insert-timestamp',
-    'gpu_transport.cpp','gpu.res.o','-o','EnCn.Dlss5.Gpu.dll','-ld3d12','-ldxgi','-lopengl32','-lgdi32','-luser32','-ldxguid')
+    'gpu_transport.cpp','gpu.res.o','-o','TranslatorLab.Dlss5.Gpu.dll','-ld3d12','-ldxgi','-lopengl32','-lgdi32','-luser32','-ldxguid')
 $previousPath = $env:PATH
 try {
     $env:PATH = (Split-Path -Parent $CompilerPath) + [IO.Path]::PathSeparator + $previousPath

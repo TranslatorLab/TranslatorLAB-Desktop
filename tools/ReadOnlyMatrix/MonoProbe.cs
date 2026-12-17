@@ -1,7 +1,7 @@
 using System.IO.Compression;
 using System.Reflection;
 using System.Text.Json;
-using EnCn.LiveTranslator.App;
+using TranslatorLab.App;
 
 internal static class MonoProbe
 {
@@ -25,7 +25,7 @@ internal static class MonoProbe
         // TL_MATRIX_MONO must point at our own trusted build, never the game.
         if(!Path.IsPathFullyQualified(runtime) || GameLibrary.Inside(game.RootDirectory,runtime))throw new InvalidDataException();
         var dll=Path.Combine(runtime,"BepInEx","plugins",UnityLoaderInstaller.PluginName);
-        var type=Assembly.Load(File.ReadAllBytes(dll)).GetType("EnCn.LiveTranslator.UnityPlugin.CacheStore")!;
+        var type=Assembly.Load(File.ReadAllBytes(dll)).GetType("TranslatorLab.UnityPlugin.CacheStore")!;
         var read=type.GetMethod("ReadStandalone",BindingFlags.Static|BindingFlags.NonPublic)!;
         var get=type.GetMethods().Single(m=>m.Name=="TryGet" && m.GetParameters().Length==4);
         var rows=new GameTextCatalogScanner().UnityProject(game,token);

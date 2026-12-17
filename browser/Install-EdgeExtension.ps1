@@ -26,7 +26,7 @@ $utf8 = New-Object System.Text.UTF8Encoding($false)
 [IO.File]::WriteAllText((Join-Path $hostDirectory 'host-config.json'), (@{ extensionId = $extensionId; runtimeRoot = $RuntimeRoot } | ConvertTo-Json), $utf8)
 [IO.File]::WriteAllText($nativeManifest, (@{
     name = 'com.encn_translator.local'; description = 'EN-CN local browser translation'; type = 'stdio'
-    path = (Join-Path $hostDirectory 'EnCn.LiveTranslator.BrowserHost.exe')
+    path = (Join-Path $hostDirectory 'TranslatorLab.BrowserHost.exe')
     allowed_origins = @("chrome-extension://$extensionId/")
 } | ConvertTo-Json), $utf8)
 $keyName = 'Software\Microsoft\Edge\NativeMessagingHosts\com.encn_translator.local'

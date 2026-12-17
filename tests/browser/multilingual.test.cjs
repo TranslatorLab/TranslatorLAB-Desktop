@@ -74,7 +74,7 @@ function contentFixture(html, options, translate = items => items.map(item => ({
 test('browser offers the same 38 source and 20 target languages as native HY', async () => {
   const f = await backgroundFixture();
   try {
-    const native = fs.readFileSync(path.join(__dirname, '../../src/EnCn.LiveTranslator.Core/HyLanguageCatalog.cs'), 'utf8');
+    const native = fs.readFileSync(path.join(__dirname, '../../src/TranslatorLab.Core/HyLanguageCatalog.cs'), 'utf8');
     const entries = [...native.matchAll(/new\("([^"]+)"[^\r\n]*?\)/g)];
     assert.equal(f.policy.LANGUAGES.length, 38);
     assert.equal(f.policy.LANGUAGES.filter(language => language.target).length, 20);

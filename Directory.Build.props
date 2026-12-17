@@ -5,7 +5,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Deterministic>true</Deterministic>
   </PropertyGroup>
-  <PropertyGroup Condition="$(MSBuildProjectName.StartsWith('EnCn.LiveTranslator.')) Or '$(MSBuildProjectName)' == 'TranslatorLab.Updater'">
+  <PropertyGroup Condition="$(MSBuildProjectName.StartsWith('TranslatorLab.')) Or '$(MSBuildProjectName)' == 'TranslatorLab.Updater'">
     <Product>TranslatorLAB</Product>
     <Company>TranslatorLAB</Company>
     <Copyright>Copyright (c) TranslatorLAB</Copyright>

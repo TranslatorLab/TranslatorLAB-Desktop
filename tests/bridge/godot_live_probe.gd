@@ -11,7 +11,7 @@ func _initialize() -> void:
     call_deferred("exercise")
 
 func exercise() -> void:
-    var bridge = root.get_node_or_null("EnCnLiveTranslator")
+    var bridge = root.get_node_or_null("TranslatorLab")
     if not bridge:
         print("FAIL missing autoload")
         quit(2)

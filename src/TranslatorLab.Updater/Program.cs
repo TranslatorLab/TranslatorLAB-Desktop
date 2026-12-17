@@ -2,14 +2,14 @@ using System.Diagnostics;
 using System.IO.Compression;
 using System.Runtime.InteropServices;
 using System.Text.Json;
-using EnCn.LiveTranslator.App;
-using static EnCn.LiveTranslator.App.UpdateProtocol;
+using TranslatorLab.App;
+using static TranslatorLab.App.UpdateProtocol;
 
 var work = new DirectoryInfo(AppContext.BaseDirectory);
 if (args.Length != 1 || !int.TryParse(args[0],out int pid) || !work.Name.StartsWith(".update-")
     || !Guid.TryParseExact(work.Name[8..],"N",out _) || work.Attributes.HasFlag(FileAttributes.ReparsePoint)) return 2;
 string root = work.Parent!.FullName;
-var launcher = Safe(root,"EnCn.LiveTranslator.exe");
+var launcher = Safe(root,"TranslatorLAB.exe");
 var result = Path.Combine(work.FullName,"result.txt");
 bool exited = false;
 try

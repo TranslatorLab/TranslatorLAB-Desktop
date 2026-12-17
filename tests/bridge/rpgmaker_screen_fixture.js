@@ -39,7 +39,7 @@ function packetBudgetProbe(bridge) {
 
 function runScreenProbe(request) {
     request = request || {};
-    const bridge = request.bridgePath || path.resolve(__dirname, '../../bridge/rpgmaker/EN_CN_LiveTranslator_RPGMaker.js');
+    const bridge = request.bridgePath || path.resolve(__dirname, '../../bridge/rpgmaker/TranslatorLab_RPGMaker.js');
     if (request.packetBudgetProbe) return packetBudgetProbe(bridge);
     const root = path.resolve('./fixtures/virtual-game');
     const cachePath = path.join(root, 'translations.json');

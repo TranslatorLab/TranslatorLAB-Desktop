@@ -73,7 +73,7 @@ init 999 python hide:
         r'^\s*\{\s*"version"\s*:\s*\d+\s*,\s*"revision"\s*:\s*(\d+)\s*,\s*"entries"\s*:')
 
 
-    class _EnCnLiveTranslatorBridge(object):
+    class _TranslatorLabBridge(object):
         """Ren'Py bridge for dialogue, menus, and visible Screen Language text."""
 
         def __init__(self):
@@ -423,7 +423,7 @@ init 999 python hide:
 
         @staticmethod
         def _literal_translation(value):
-            decoded = _EnCnLiveTranslatorBridge._literal_text(value)
+            decoded = _TranslatorLabBridge._literal_text(value)
             if decoded is not None:
                 return decoded
             if not isinstance(value, _lt_text_types):
@@ -1136,7 +1136,7 @@ init 999 python hide:
             })
             self.thread = threading.Thread(
                 target=self._network_loop,
-                name="EnCnLiveTranslatorRenPyBridge",
+                name="TranslatorLabRenPyBridge",
             )
             self.thread.daemon = True
             self.thread.start()
@@ -2043,7 +2043,7 @@ init 999 python hide:
             try:
                 context = renpy.game.context()
                 current = getattr(context, "current", None)
-                if _EnCnLiveTranslatorBridge._is_ast_node(current):
+                if _TranslatorLabBridge._is_ast_node(current):
                     return current
                 return renpy.game.script.lookup(current)
             except Exception:
@@ -4920,9 +4920,9 @@ init 999 python hide:
     _lt_private_namespace["__renpy__set__"] = _lt_python_set
     if "renpy" not in _lt_private_namespace and "renpy" in globals():
         _lt_private_namespace["renpy"] = globals()["renpy"]
-    _lt_bind_private_class(_EnCnLiveTranslatorBridge, _lt_private_namespace)
+    _lt_bind_private_class(_TranslatorLabBridge, _lt_private_namespace)
     if "_LtQueueModule" in _lt_private_namespace:
         _lt_bind_private_class(_LtQueueModule.Queue, _lt_private_namespace)
 
-    _en_cn_live_translator_bridge = _EnCnLiveTranslatorBridge()
+    _en_cn_live_translator_bridge = _TranslatorLabBridge()
     _en_cn_live_translator_bridge.start()

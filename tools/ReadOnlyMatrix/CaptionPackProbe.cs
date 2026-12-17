@@ -1,7 +1,7 @@
 using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
-using EnCn.LiveTranslator.App;
+using TranslatorLab.App;
 
 internal static class CaptionPackProbe
 {

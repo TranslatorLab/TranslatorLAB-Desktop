@@ -1,4 +1,4 @@
-using EnCn.LiveTranslator.App;
+using TranslatorLab.App;
 using Microsoft.VisualBasic.FileIO;
 using System.IO.Compression;
 using System.Text;

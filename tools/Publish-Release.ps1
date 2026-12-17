@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [string]$OutputDirectory = (Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) 'outputs\EN-CN-Live-Translator-Current'),
+    [string]$OutputDirectory = (Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) 'outputs\TranslatorLAB-Current'),
     [switch]$DownloadModelOnDemand,
     [string]$DotNetPath = 'dotnet',
     [string]$UnityManagedPath,
@@ -171,7 +171,7 @@ if ((Test-SameOrNestedDirectory $outputPath $buildRoot) -or (Test-SameOrNestedDi
 if (Test-Path -LiteralPath $buildRoot) { throw 'BuildDirectory must be new to prevent stale publish files.' }
 $null = New-Item -ItemType Directory -Path $buildRoot -Force
 $published = Join-Path $buildRoot 'publish'
-$appProject = Join-Path $sourceRoot 'src\EnCn.LiveTranslator.App\EnCn.LiveTranslator.App.csproj'
+$appProject = Join-Path $sourceRoot 'src\TranslatorLab.App\TranslatorLab.App.csproj'
 [xml]$projectXml = Get-Content -LiteralPath $appProject -Raw
 $version = [string]$projectXml.Project.PropertyGroup.Version
 $releaseNotesPath = Join-Path $sourceRoot ("RELEASE_NOTES_v${version}.md")
@@ -207,7 +207,7 @@ function Invoke-DotnetStage([string]$Name, [string[]]$Arguments) {
 Push-Location -LiteralPath $sourceRoot
 try {
     if ($UnityManagedPath) {
-        Invoke-DotnetStage 'unity' @('build','src\EnCn.LiveTranslator.UnityPlugin\EnCn.LiveTranslator.UnityPlugin.csproj','-c','Release',"-p:UnityManagedPath=$UnityManagedPath",'-v:minimal')
+        Invoke-DotnetStage 'unity' @('build','src\TranslatorLab.UnityPlugin\TranslatorLab.UnityPlugin.csproj','-c','Release',"-p:UnityManagedPath=$UnityManagedPath",'-v:minimal')
     }
     Invoke-DotnetStage 'publish' @('publish',$appProject,'-c','Release','-r','win-x64','--self-contained','true','-p:Platform=x64','-p:WindowsAppSDKSelfContained=true','-o',$published,'-v:minimal')
     # Resolve the viewer's own SDK without changing the WinUI solution SDK.
@@ -217,28 +217,28 @@ try {
     }
     finally { Pop-Location }
     $gameCheckerPublish = Join-Path $buildRoot 'game-checker'
-    Invoke-DotnetStage 'game-checker' @('publish','src\EnCn.LiveTranslator.Diagnostics\EnCn.LiveTranslator.Diagnostics.csproj','-c','Release','-r','win-x64','--self-contained','true','-p:PublishSingleFile=true','-p:IncludeNativeLibrariesForSelfExtract=true','-p:EnableCompressionInSingleFile=true','-o',$gameCheckerPublish,'-v:minimal')
+    Invoke-DotnetStage 'game-checker' @('publish','src\TranslatorLab.Diagnostics\TranslatorLab.Diagnostics.csproj','-c','Release','-r','win-x64','--self-contained','true','-p:PublishSingleFile=true','-p:IncludeNativeLibrariesForSelfExtract=true','-p:EnableCompressionInSingleFile=true','-o',$gameCheckerPublish,'-v:minimal')
     $launcherArguments = @{OutputDirectory=(Join-Path $buildRoot 'launcher')}
     if ($CompilerPath) { $launcherArguments.CompilerPath = $CompilerPath }
-    $launcher = & (Join-Path $sourceRoot 'src\EnCn.LiveTranslator.Launcher\Build-Launcher.ps1') @launcherArguments
+    $launcher = & (Join-Path $sourceRoot 'src\TranslatorLab.Launcher\Build-Launcher.ps1') @launcherArguments
     $gpuArguments = @{OutputDirectory=(Join-Path $buildRoot 'dlss5-gpu'); CompilerPath=$launcher.CompilerPath}
     $gpuTransport = & (Join-Path $sourceRoot 'tools\dlss5\native\Build-GpuTransport.ps1') @gpuArguments
     $gpuPublishDirectory = Join-Path $published 'resources\dlss5\native'
     $null = New-Item -ItemType Directory -Path $gpuPublishDirectory -Force
-    Copy-Item -LiteralPath $gpuTransport.libraryPath -Destination (Join-Path $gpuPublishDirectory 'EnCn.Dlss5.Gpu.dll')
+    Copy-Item -LiteralPath $gpuTransport.libraryPath -Destination (Join-Path $gpuPublishDirectory 'TranslatorLab.Dlss5.Gpu.dll')
     foreach ($notice in @('LICENSE.feeder.txt','PROVENANCE.md')) {
         Copy-Item -LiteralPath (Join-Path $sourceRoot ('tools\dlss5\native\'+$notice)) -Destination (Join-Path $gpuPublishDirectory $notice)
     }
     $stages += [ordered]@{name='dlss5-gpu';exitCode=0;sha256=$gpuTransport.sha256;sourceHashes=$gpuTransport.sourceHashes}
 } finally { Pop-Location }
 
-$required = @('EnCn.LiveTranslator.App.exe','EnCn.LiveTranslator.App.pri','coreclr.dll','Microsoft.UI.Xaml.dll',
-    'resources\bridge\bridge.rpy','resources\bridge\rpgmaker\EN_CN_LiveTranslator_RPGMaker.js','resources\offline\worker.py',
+$required = @('TranslatorLab.App.exe','TranslatorLab.App.pri','coreclr.dll','Microsoft.UI.Xaml.dll',
+    'resources\bridge\bridge.rpy','resources\bridge\rpgmaker\TranslatorLab_RPGMaker.js','resources\offline\worker.py',
     'resources\bridge\dlss5.rpy','resources\bridge\dlss5_compat.rpy','resources\bridge\dlss5_video.rpy','resources\bridge\dlss5_notifications.rpy','resources\dlss5\scripts\host.py','resources\dlss5\scripts\runtime_adapter.py',
     'resources\dlss5\scripts\probe.py','resources\dlss5\scripts\video_buffer.py','resources\dlss5\scripts\gpu_runtime.py','resources\dlss5\scripts\THIRD_PARTY.md',
-    'resources\dlss5\native\EnCn.Dlss5.Gpu.dll','resources\dlss5\native\LICENSE.feeder.txt','resources\dlss5\native\PROVENANCE.md',
-    'resources\caption-viewer\TranslatorLab.Captions.exe','resources\unity-loader\BepInEx\plugins\EnCn.LiveTranslator.UnityPlugin.dll','resources\unity-loader\.doorstop_version',
-    'resources\unity-il2cpp\winhttp.dll','resources\unity-il2cpp\EnCn.LiveTranslator.UnityIl2Cpp.dll',
+    'resources\dlss5\native\TranslatorLab.Dlss5.Gpu.dll','resources\dlss5\native\LICENSE.feeder.txt','resources\dlss5\native\PROVENANCE.md',
+    'resources\caption-viewer\TranslatorLab.Captions.exe','resources\unity-loader\BepInEx\plugins\TranslatorLab.UnityPlugin.dll','resources\unity-loader\.doorstop_version',
+    'resources\unity-il2cpp\winhttp.dll','resources\unity-il2cpp\TranslatorLab.UnityIl2Cpp.dll',
     'resources\unity-il2cpp\LICENSE','resources\unity-il2cpp\PROVENANCE.md')
 foreach ($file in $required) {
     if (-not (Test-Path -LiteralPath (Join-Path $published $file) -PathType Leaf)) { throw "Published payload missing: $file" }
@@ -278,26 +278,26 @@ foreach ($file in Get-ChildItem -LiteralPath $published -Recurse -File) {
     if ((Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash -ne $originalHash) { throw "Copy verification failed: $relative" }
     $mapping += [ordered]@{publishPath=$relative.Replace('\','/'); packagePath=$destination.Replace('\','/'); sha256=$originalHash.ToLowerInvariant()}
 }
-Copy-Item -LiteralPath $launcher.ExecutablePath -Destination (Join-Path $outputPath 'EnCn.LiveTranslator.exe')
+Copy-Item -LiteralPath $launcher.ExecutablePath -Destination (Join-Path $outputPath 'TranslatorLAB.exe')
 Copy-Item -LiteralPath $releaseNotesPath -Destination (Join-Path $outputPath 'docs\README.md')
 Copy-Item -LiteralPath (Join-Path $sourceRoot 'DISTRIBUTION_LAYOUT.md') -Destination (Join-Path $outputPath 'docs\DIRECTORY_LAYOUT.md')
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Analyze-TranslationTimeline.ps1') -Destination (Join-Path $outputPath 'tools\Analyze-TranslationTimeline.ps1')
 $gameCheckerTarget = Join-Path $outputPath 'tools\game-checker'
 $null = New-Item -ItemType Directory -Path $gameCheckerTarget -Force
-foreach ($name in @('EnCn.LiveTranslator.Diagnostics.exe')) {
+foreach ($name in @('TranslatorLab.Diagnostics.exe')) {
     Copy-Item -LiteralPath (Join-Path $gameCheckerPublish $name) -Destination (Join-Path $gameCheckerTarget $name)
 }
 Copy-Item -LiteralPath (Join-Path $sourceRoot 'tests\bridge\real_game_route_simulation.py') -Destination (Join-Path $gameCheckerTarget 'real_game_route_simulation.py')
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'real_game_render_check.py') -Destination (Join-Path $gameCheckerTarget 'real_game_render_check.py')
 Copy-Item -LiteralPath (Join-Path $sourceRoot 'tests\bridge\render_fixture.rpy') -Destination (Join-Path $gameCheckerTarget 'render_fixture.rpy')
-$languageSource = Get-Content -LiteralPath (Join-Path $sourceRoot 'src\EnCn.LiveTranslator.Core\RenPyLanguageSupport.cs') -Raw -Encoding UTF8
+$languageSource = Get-Content -LiteralPath (Join-Path $sourceRoot 'src\TranslatorLab.Core\RenPyLanguageSupport.cs') -Raw -Encoding UTF8
 $languageMatch = [regex]::Match($languageSource, '(?s)private const string MenuTemplate = """\r?\n(.*?)\r?\n        """;')
 if (-not $languageMatch.Success) { throw 'Native language fixture template was not found.' }
 $languageFixture = [regex]::Replace($languageMatch.Groups[1].Value, '(?m)^        ', '')
 [IO.File]::WriteAllText((Join-Path $gameCheckerTarget 'native-language.rpy'), $languageFixture, (New-Object Text.UTF8Encoding($false)))
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Test-GameCompatibility.ps1') -Destination (Join-Path $outputPath 'tools\Test-GameCompatibility.ps1')
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Test-AllGames.cmd') -Destination (Join-Path $outputPath '测试全部游戏.cmd')
-$licenseSource = Join-Path $sourceRoot 'src\EnCn.LiveTranslator.Launcher\licenses'
+$licenseSource = Join-Path $sourceRoot 'src\TranslatorLab.Launcher\licenses'
 if (Test-Path -LiteralPath $licenseSource) {
     foreach ($file in Get-ChildItem -LiteralPath $licenseSource -Recurse -File) {
         $target = Join-Path $outputPath ('licenses\launcher\' + $file.FullName.Substring($licenseSource.Length + 1))
@@ -375,10 +375,10 @@ The adapter boundary is described in resources/dlss5/scripts/THIRD_PARTY.md.
 '@
     [IO.File]::WriteAllText((Join-Path $outputPath 'docs\PRIVATE-DLSS5-LOCAL-TEST-ONLY.txt'), $dlss5Notice, $utf8)
 }
-[IO.File]::WriteAllText((Join-Path $outputPath 'tools\Preview-UI.cmd'), '@echo off' + "`r`n" + 'start "" "%~dp0..\EnCn.LiveTranslator.exe" --ui-preview' + "`r`n", [Text.Encoding]::ASCII)
+[IO.File]::WriteAllText((Join-Path $outputPath 'tools\Preview-UI.cmd'), '@echo off' + "`r`n" + 'start "" "%~dp0..\TranslatorLAB.exe" --ui-preview' + "`r`n", [Text.Encoding]::ASCII)
 $packageDistribution = if ($dlss5Bundle) {'private-local-test-only'} else {'standard'}
-$layout = [ordered]@{schemaVersion=1; product='EN-CN Live Translator'; layout='app-resources'; version=$version;
-    entryPoint='EnCn.LiveTranslator.exe'; application='app/EnCn.LiveTranslator.App.exe'; resources='resources';
+$layout = [ordered]@{schemaVersion=1; product='TranslatorLAB'; layout='app-resources'; version=$version;
+    entryPoint='TranslatorLAB.exe'; application='app/TranslatorLab.App.exe'; resources='resources';
     documentation='docs'; tools='tools'; diagnostics='diagnostics'; licenses='licenses';
     distribution=$packageDistribution; containsPrivateAzureCliBundle=$false; containsPrivateDlss5Runtime=[bool]$dlss5Bundle}
 if ($dlss5Bundle) { $layout['publicReleaseAllowed'] = $false }
@@ -386,7 +386,7 @@ if ($dlss5Bundle) { $layout['publicReleaseAllowed'] = $false }
 [IO.File]::WriteAllText((Join-Path $outputPath 'diagnostics\publish-file-map.json'), ($mapping | ConvertTo-Json -Depth 4), $utf8)
 [IO.File]::WriteAllText((Join-Path $outputPath 'diagnostics\build.json'), (@{version=$version; distribution=$packageDistribution; stages=$stages; nativeLauncherSha256=$launcher.Sha256; translationBackend='hy-mt2'; requiresLogin=$false; dlss5Bundle=$dlss5Bundle} | ConvertTo-Json -Depth 7), $utf8)
 $rootFiles = @(Get-ChildItem -LiteralPath $outputPath -File | ForEach-Object Name | Sort-Object)
-$expectedRootFiles = @('EnCn.LiveTranslator.exe','package-layout.json','测试全部游戏.cmd')
+$expectedRootFiles = @('TranslatorLAB.exe','package-layout.json','测试全部游戏.cmd')
 if (Compare-Object $expectedRootFiles $rootFiles) { throw 'Unexpected loose files at package root.' }
 foreach ($folder in @('bridge','unity-loader','dlss5','resources')) {
     if (Test-Path -LiteralPath (Join-Path $outputPath ('app\' + $folder))) { throw 'Duplicate or misplaced game resources.' }
@@ -399,5 +399,5 @@ $manifest = foreach ($file in Get-ChildItem -LiteralPath $outputPath -Recurse -F
 if ($CreateArchive) { Compress-Archive -LiteralPath $outputPath -DestinationPath $archivePath -CompressionLevel Optimal }
 [pscustomobject]@{version=$version; outputDirectory=$outputPath; buildDirectory=$buildRoot;
     distribution=$packageDistribution; containsPrivateAzureCliBundle=$false; containsPrivateDlss5Runtime=[bool]$dlss5Bundle;
-    launcher=(Join-Path $outputPath 'EnCn.LiveTranslator.exe'); fileCount=@(Get-ChildItem -LiteralPath $outputPath -Recurse -File).Count;
+    launcher=(Join-Path $outputPath 'TranslatorLAB.exe'); fileCount=@(Get-ChildItem -LiteralPath $outputPath -Recurse -File).Count;
     rootFileCount=$rootFiles.Count; archive=$(if ($CreateArchive) {$archivePath} else {$null})}

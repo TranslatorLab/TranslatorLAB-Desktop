@@ -37,7 +37,7 @@ class LegacyHideScopeTests(unittest.TestCase):
                  "player": object()}
         if conflicting_store:
             for name in ("os", "json", "queue", "re", "threading", "_lt_text_types",
-                         "_lt_python_dict", "_EnCnLiveTranslatorBridge"):
+                         "_lt_python_dict", "_TranslatorLabBridge"):
                 store[name] = object()
         before = dict(store)
         hidden = {}
@@ -109,7 +109,7 @@ class LegacyHideScopeTests(unittest.TestCase):
         store, hidden, bridge = self.execute_hidden(enabled=True, conflicting_store=True)
         self.assertTrue(bridge.thread.started)
         self.assertTrue(bridge.thread.daemon)
-        self.assertEqual("EnCnLiveTranslatorRenPyBridge", bridge.thread.name)
+        self.assertEqual("TranslatorLabRenPyBridge", bridge.thread.name)
         self.assertEqual([bridge.pump], store["renpy"].config.periodic_callbacks)
         self.assertEqual("english", bridge._native_source_layer())
         del hidden["_en_cn_live_translator_bridge"]

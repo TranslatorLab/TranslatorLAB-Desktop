@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [string]$OutputDirectory = (Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) 'outputs\EN-CN-Live-Translator-Current'),
+    [string]$OutputDirectory = (Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) 'outputs\TranslatorLAB-Current'),
     [string]$DotNetPath = 'dotnet', [string]$UnityManagedPath, [string]$CompilerPath,
     [string]$BuildDirectory, [string]$PrivateDlss5RuntimePath, [string]$OfflineTranslationRuntimePath,
     [switch]$CreateArchive,
@@ -13,7 +13,7 @@ $ErrorActionPreference = 'Stop'
 if ($PrivateDlss5RuntimePath -and $CreateArchive) { throw "Private runtime cannot be archived." }
 if ($StageOnly -and $CreateArchive) { throw 'A staging-only build cannot archive the installed Current package.' }
 $projectRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
-$current = [IO.Path]::GetFullPath((Join-Path $projectRoot 'outputs\EN-CN-Live-Translator-Current')).TrimEnd('\')
+$current = [IO.Path]::GetFullPath((Join-Path $projectRoot 'outputs\TranslatorLAB-Current')).TrimEnd('\')
 if (-not $current.Equals([IO.Path]::GetFullPath($OutputDirectory).TrimEnd('\'),[StringComparison]::OrdinalIgnoreCase)) {
     throw "This project has one release home: $current. Record updates in STATUS.md and CHANGELOG.md."
 }
@@ -77,7 +77,7 @@ foreach ($name in @('UnityManagedPath','CompilerPath','PrivateDlss5RuntimePath',
 }
 if ($DownloadModelOnDemand) { $payload.DownloadModelOnDemand = $true }
 $result = & (Join-Path $PSScriptRoot 'Publish-Release.ps1') @payload
-if (-not (Test-Path -LiteralPath (Join-Path $stage 'EnCn.LiveTranslator.exe'))) { throw 'No valid staged launcher.' }
+if (-not (Test-Path -LiteralPath (Join-Path $stage 'TranslatorLAB.exe'))) { throw 'No valid staged launcher.' }
 $sourceLog = Join-Path (Split-Path -Parent $PSScriptRoot) 'CHANGELOG.md'
 if (Test-Path -LiteralPath $sourceLog) { Copy-Item -LiteralPath $sourceLog -Destination (Join-Path $stage 'CHANGELOG.md') }
 $edgeOutput = Join-Path $stage 'tools\edge-local-translator'
@@ -90,7 +90,7 @@ $utf8 = [Text.UTF8Encoding]::new($false)
 foreach ($doc in @('CHANGELOG.md','docs\DIRECTORY_LAYOUT.md','resources\dlss5\native\PROVENANCE.md','tools\edge-local-translator\README.md')) {
     $path = Join-Path $stage $doc
     if (Test-Path -LiteralPath $path) {
-        $clean = [IO.File]::ReadAllText($path).Replace((Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) 'outputs\EN-CN-Live-Translator-Current'),'<install>').Replace($projectRoot,'<project>')
+        $clean = [IO.File]::ReadAllText($path).Replace((Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) 'outputs\TranslatorLAB-Current'),'<install>').Replace($projectRoot,'<project>')
         [IO.File]::WriteAllText($path,$clean,$utf8)
     }
 }
@@ -142,6 +142,6 @@ if ($CreateArchive) {
     Compress-Archive -LiteralPath $stage -DestinationPath $archive -CompressionLevel Optimal -Force
 }
 [pscustomobject]@{version=$result.version; outputDirectory=$current; buildDirectory=$build;
-    launcher=(Join-Path $current 'EnCn.LiveTranslator.exe');
+    launcher=(Join-Path $current 'TranslatorLAB.exe');
     fileCount=@(Get-ChildItem -LiteralPath $(if($StageOnly){$stage}else{$current}) -Recurse -File).Count;
     archive=$(if($CreateArchive){$current+'.zip'}else{$null}); updatedInPlace=(-not $StageOnly); stageDirectory=$stage}

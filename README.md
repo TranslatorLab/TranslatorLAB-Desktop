@@ -2,7 +2,7 @@
 
 ## [⬇ 下载 Windows 版 · Download for Windows](https://github.com/TranslatorLab/TranslatorLAB-Desktop/releases/latest/download/TranslatorLAB-Windows-x64.zip)
 
-**免费 · Windows 10 / 11 x64 · ZIP 805 MB · v1.4.131**　[备用下载页 · Releases](https://github.com/TranslatorLab/TranslatorLAB-Desktop/releases/latest)
+**免费 · Windows 10 / 11 x64 · ZIP 805 MB · v1.4.132**　[备用下载页 · Releases](https://github.com/TranslatorLab/TranslatorLAB-Desktop/releases/latest)
 
 **游戏没有中文？选项看不懂，不知道下一步该选什么？** 用 TranslatorLAB 边玩边翻译剧情对白、分支选项和部分菜单。支持 F95Zone（F95）和 Steam 上常见的 Ren’Py、RPG Maker MV/MZ 等引擎。下载本地模型后即可离线翻译。
 
@@ -32,16 +32,18 @@ Examples are based on read-only data tests. See [what was checked for each game]
 ## 第一次怎么用？ · Quick start
 
 1. 下载 ZIP，右键选择 **全部解压**。无需 GitHub 账号。
-2. 打开 **TranslatorLAB** 文件夹，双击 **`EnCn.LiveTranslator.exe`**，选择界面语言。
+2. 打开 **TranslatorLAB** 文件夹，双击 **`TranslatorLAB.exe`**，选择界面语言。
 3. 点击 **下载模型**（默认模型另需约 1.13 GB），选好翻译语言，再选择游戏启动文件。
 
-Extract the ZIP, open **`TranslatorLAB/EnCn.LiveTranslator.exe`** and choose your language. Download the default model in the app (about 1.13 GB), choose your translation languages and select the game executable.
+Extract the ZIP, open **`TranslatorLAB/TranslatorLAB.exe`** and choose your language. Download the default model in the app (about 1.13 GB), choose your translation languages and select the game executable.
 
 **游戏能打开，但没有译文？** 试试「区域字幕」，框住对白区域。它从画面识别文字，适合无法直接读取的对白。字幕单独显示，不会替换画面里的原文。
 
 **No translation appears?** Select the dialogue area for screen OCR. Translations appear as separate captions.
 
-**已有旧版？** 打开「帮助 → 检查更新」。Getting an update? Open **Help → Check for updates**. [更新内容 · What's new](RELEASE_NOTES_v1.4.131.md)
+**旧版用户**：从 1.4.131 升级到 1.4.132 请下载上方 ZIP 并解压到新文件夹，保留旧目录和资料库。For 1.4.131 → 1.4.132, extract the full ZIP into a separate folder and keep the original installation.
+
+**检查后续更新** 打开「帮助 → 检查更新」。Getting an update? Open **Help → Check for updates**. [更新内容 · What's new](RELEASE_NOTES_v1.4.132.md)
 
 ---
 
@@ -56,7 +58,7 @@ Extract the ZIP, open **`TranslatorLAB/EnCn.LiveTranslator.exe`** and choose you
 
 | I want to… · 我想… | Start here · 入口 |
 | --- | --- |
-| Fix missing dialogue or choices · 修复漏译 | [Engine map](ENGINES.md) → [Core](src/EnCn.LiveTranslator.Core) → [Tests](tests/EnCn.LiveTranslator.App.Tests) |
+| Fix missing dialogue or choices · 修复漏译 | [Engine map](ENGINES.md) → [Core](src/TranslatorLab.Core) → [Tests](tests/TranslatorLab.App.Tests) |
 | Improve a local or paid API connection · 改进模型接口 | [ChatAdapter.cs and offline tests](https://github.com/TranslatorLab/Models/tree/main/adapter) · Run `dotnet run --project adapter` from the Models repository with fake responses and no key. |
 | Recommend a model · 推荐新模型 | [Model proposal](https://github.com/TranslatorLab/Models/issues/new?template=model.yml) · Include a model card, license, language pair and a short original example. |
 | Correct one button or translate the app · 修改菜单或界面译文 | [Game menus](https://github.com/TranslatorLab/Languages/tree/main/menus) · [Interface](https://github.com/TranslatorLab/Languages/tree/main/locales) |
@@ -81,8 +83,8 @@ Review the diff before opening a [pull request](https://github.com/TranslatorLab
 Use Windows x64, PowerShell and the .NET 8 SDK selected by global.json. Building the standalone viewer separately requires .NET 10 SDK 10.0.300 or a compatible feature band. Run its build from src/TranslatorLab.Captions. Restore NuGet packages and run from the repository root.
 
 ~~~powershell
-dotnet build EnCn.LiveTranslator.sln -c Release -p:Platform=x64
-dotnet test tests/EnCn.LiveTranslator.App.Tests -c Release
+dotnet build TranslatorLab.sln -c Release -p:Platform=x64
+dotnet test tests/TranslatorLab.App.Tests -c Release
 python -B -m unittest discover -s tests/bridge -p "test_*.py"
 ~~~
 

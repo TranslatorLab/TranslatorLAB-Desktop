@@ -1,0 +1,133 @@
+<Application x:Class="TranslatorLab.App.App"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:Microsoft.UI.Xaml.Controls">
+    <Application.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries><controls:XamlControlsResources /></ResourceDictionary.MergedDictionaries>
+            <ResourceDictionary.ThemeDictionaries>
+                <ResourceDictionary x:Key="HighContrast">
+                    <SolidColorBrush x:Key="ProgressAccent" Color="{ThemeResource SystemColorHighlightColor}" />
+                    <SolidColorBrush x:Key="ProgressFill" Color="{ThemeResource SystemColorHighlightColor}" />
+                    <SolidColorBrush x:Key="ProgressBadgeBackground" Color="{ThemeResource SystemColorWindowColor}" />
+                    <SolidColorBrush x:Key="CommandBarEffortAccent" Color="{ThemeResource SystemColorHighlightColor}" />
+                    <SolidColorBrush x:Key="WorkspaceBackground" Color="{ThemeResource SystemColorWindowColor}" />
+                    <SolidColorBrush x:Key="SidebarBackground" Color="{ThemeResource SystemColorWindowColor}" />
+                    <SolidColorBrush x:Key="ComposerBackground" Color="{ThemeResource SystemColorWindowColor}" />
+                    <SolidColorBrush x:Key="WorkspaceStroke" Color="{ThemeResource SystemColorWindowTextColor}" />
+                    <SolidColorBrush x:Key="WorkspaceText" Color="{ThemeResource SystemColorWindowTextColor}" />
+                    <SolidColorBrush x:Key="WorkspaceMuted" Color="{ThemeResource SystemColorWindowTextColor}" />
+                    <SolidColorBrush x:Key="WorkspacePrimary" Color="{ThemeResource SystemColorHighlightColor}" />
+                    <SolidColorBrush x:Key="WorkspaceOnPrimary" Color="{ThemeResource SystemColorHighlightTextColor}" />
+                </ResourceDictionary>
+                <ResourceDictionary x:Key="Dark">
+                    <SolidColorBrush x:Key="ProgressAccent" Color="#8BB9FF" />
+                    <LinearGradientBrush x:Key="ProgressFill" StartPoint="0,0.5" EndPoint="1,0.5"><GradientStop Color="#548DF2" Offset="0" /><GradientStop Color="#8AC6FF" Offset="1" /></LinearGradientBrush>
+                    <SolidColorBrush x:Key="ProgressBadgeBackground" Color="#243347" />
+                    <SolidColorBrush x:Key="CommandBarEffortAccent" Color="#C4A7E7" />
+                    <SolidColorBrush x:Key="WorkspaceBackground" Color="#181818" />
+                    <SolidColorBrush x:Key="SidebarBackground" Color="#212121" />
+                    <SolidColorBrush x:Key="ComposerBackground" Color="#272727" />
+                    <SolidColorBrush x:Key="WorkspaceStroke" Color="#343434" />
+                    <SolidColorBrush x:Key="WorkspaceText" Color="#ECECEC" />
+                    <SolidColorBrush x:Key="WorkspaceMuted" Color="#AFAFAF" />
+                    <SolidColorBrush x:Key="WorkspacePrimary" Color="#F1F1F1" />
+                    <SolidColorBrush x:Key="WorkspaceOnPrimary" Color="#171717" />
+                </ResourceDictionary>
+                <ResourceDictionary x:Key="Light">
+                    <SolidColorBrush x:Key="ProgressAccent" Color="#225DB5" />
+                    <LinearGradientBrush x:Key="ProgressFill" StartPoint="0,0.5" EndPoint="1,0.5"><GradientStop Color="#225DB5" Offset="0" /><GradientStop Color="#438CE1" Offset="1" /></LinearGradientBrush>
+                    <SolidColorBrush x:Key="ProgressBadgeBackground" Color="#E3EDFA" />
+                    <SolidColorBrush x:Key="CommandBarEffortAccent" Color="#7047BA" />
+                    <SolidColorBrush x:Key="WorkspaceBackground" Color="#FFFFFF" />
+                    <SolidColorBrush x:Key="SidebarBackground" Color="#F5F5F5" />
+                    <SolidColorBrush x:Key="ComposerBackground" Color="#F5F5F5" />
+                    <SolidColorBrush x:Key="WorkspaceStroke" Color="#E2E2E2" />
+                    <SolidColorBrush x:Key="WorkspaceText" Color="#202020" />
+                    <SolidColorBrush x:Key="WorkspaceMuted" Color="#626262" />
+                    <SolidColorBrush x:Key="WorkspacePrimary" Color="#252525" />
+                    <SolidColorBrush x:Key="WorkspaceOnPrimary" Color="#FFFFFF" />
+                </ResourceDictionary>
+            </ResourceDictionary.ThemeDictionaries>
+            <FontFamily x:Key="WorkspaceFont">Segoe UI Variable, Microsoft YaHei UI</FontFamily>
+            <Style TargetType="TextBlock">
+                <Setter Property="FontFamily" Value="{StaticResource WorkspaceFont}" />
+                <Setter Property="FontSize" Value="14" />
+                <Setter Property="Foreground" Value="{ThemeResource WorkspaceText}" />
+            </Style>
+            <Style x:Key="Description" TargetType="TextBlock">
+                <Setter Property="FontFamily" Value="{StaticResource WorkspaceFont}" />
+                <Setter Property="FontSize" Value="13" />
+                <Setter Property="Foreground" Value="{ThemeResource WorkspaceMuted}" />
+                <Setter Property="TextWrapping" Value="Wrap" />
+                <Setter Property="LineHeight" Value="22" />
+            </Style>
+            <Style x:Key="CardTitle" TargetType="TextBlock">
+                <Setter Property="FontFamily" Value="{StaticResource WorkspaceFont}" />
+                <Setter Property="FontSize" Value="16" />
+                <Setter Property="FontWeight" Value="SemiBold" />
+                <Setter Property="Foreground" Value="{ThemeResource WorkspaceText}" />
+                <Setter Property="TextWrapping" Value="Wrap" />
+            </Style>
+            <Style x:Key="SettingsSection" TargetType="Border">
+                <Setter Property="Padding" Value="0,18,0,22" />
+                <Setter Property="BorderBrush" Value="{ThemeResource WorkspaceStroke}" />
+                <Setter Property="BorderThickness" Value="0,0,0,1" />
+            </Style>
+            <Style TargetType="Button">
+                <Setter Property="FontFamily" Value="{StaticResource WorkspaceFont}" />
+                <Setter Property="FontSize" Value="14" />
+                <Setter Property="CornerRadius" Value="8" />
+            </Style>
+            <!-- Keep the circular action's foreground/background paired in every
+                 interaction state instead of mixing primary and default button colors. -->
+            <Style x:Key="CommandActionButton" TargetType="Button">
+                <Setter Property="UseSystemFocusVisuals" Value="True" />
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="Button">
+                            <Border x:Name="ActionSurface" Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="{TemplateBinding CornerRadius}">
+                                <VisualStateManager.VisualStateGroups>
+                                    <VisualStateGroup x:Name="CommonStates">
+                                        <VisualState x:Name="Normal" />
+                                        <VisualState x:Name="PointerOver"><VisualState.Setters><Setter Target="ActionSurface.Opacity" Value="0.88" /></VisualState.Setters></VisualState>
+                                        <VisualState x:Name="Pressed"><VisualState.Setters><Setter Target="ActionSurface.Opacity" Value="0.72" /></VisualState.Setters></VisualState>
+                                        <VisualState x:Name="Disabled"><VisualState.Setters><Setter Target="ActionSurface.Opacity" Value="0.4" /></VisualState.Setters></VisualState>
+                                    </VisualStateGroup>
+                                </VisualStateManager.VisualStateGroups>
+                                <ContentPresenter Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}"
+                                    Foreground="{TemplateBinding Foreground}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            </Border>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+            <Style x:Key="QuietButton" TargetType="Button">
+                <Setter Property="Background" Value="Transparent" />
+                <Setter Property="BorderThickness" Value="0" />
+                <Setter Property="Padding" Value="10,8" />
+                <Setter Property="CornerRadius" Value="8" />
+                <Setter Property="FontFamily" Value="{StaticResource WorkspaceFont}" />
+            </Style>
+            <Style TargetType="ComboBox">
+                <Setter Property="CornerRadius" Value="8" />
+                <Setter Property="HorizontalAlignment" Value="Stretch" />
+                <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                <Setter Property="FontFamily" Value="{StaticResource WorkspaceFont}" />
+                <Setter Property="FontSize" Value="14" />
+            </Style>
+            <Style TargetType="TextBox">
+                <Setter Property="CornerRadius" Value="8" />
+                <Setter Property="FontFamily" Value="{StaticResource WorkspaceFont}" />
+                <Setter Property="FontSize" Value="14" />
+            </Style>
+            <Style TargetType="PasswordBox">
+                <Setter Property="CornerRadius" Value="8" />
+                <Setter Property="FontFamily" Value="{StaticResource WorkspaceFont}" />
+                <Setter Property="FontSize" Value="14" />
+            </Style>
+        </ResourceDictionary>
+    </Application.Resources>
+</Application>

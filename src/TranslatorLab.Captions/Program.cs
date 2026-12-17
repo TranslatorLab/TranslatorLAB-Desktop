@@ -2,7 +2,7 @@ using Windows.Graphics.Capture;
 using Windows.Media.Ocr;
 using System.Globalization;
 
-namespace EnCn.LiveTranslator.App;
+namespace TranslatorLab.App;
 
 internal sealed class Program : Form
 {

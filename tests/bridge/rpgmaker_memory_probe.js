@@ -1,6 +1,6 @@
 // Production bridge in an isolated VM: all filesystem/network APIs stay in memory.
 const fs = require('fs'), path = require('path'), vm = require('vm'), EventEmitter = require('events');
-const bridgePath = path.resolve(__dirname, '../../bridge/rpgmaker/EN_CN_LiveTranslator_RPGMaker.js');
+const bridgePath = path.resolve(__dirname, '../../bridge/rpgmaker/TranslatorLab_RPGMaker.js');
 function runProbe(request) {
     request = request || {};
     const root = path.resolve(request.root || './fixtures/virtual-game');

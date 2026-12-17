@@ -13,7 +13,7 @@ spec.loader.exec_module(worker)
 
 class HyLanguageTests(unittest.TestCase):
     def test_catalogs_match_desktop_source_and_target_choices(self):
-        text = (root / 'src/EnCn.LiveTranslator.Core/HyLanguageCatalog.cs').read_text(encoding='utf-8-sig')
+        text = (root / 'src/TranslatorLab.Core/HyLanguageCatalog.cs').read_text(encoding='utf-8-sig')
         rows = re.findall(r'new\("([a-zA-Z-]+)", "([^"\n]+)", "[^"\n]+"(, false)?\)', text)
         self.assertEqual(dict((code, label) for code, label, _ in rows), worker.LANGUAGES)
         self.assertEqual({code for code, _, no in rows if not no}, worker.GAME_TARGETS)

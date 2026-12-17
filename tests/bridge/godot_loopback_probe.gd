@@ -25,7 +25,7 @@ func create_controls() -> void:
 
 func _process(_dt: float) -> bool:
     if caption and caption.text=="欢迎" and menu.text=="继续" and rich.text=="[b]你好[/b]":
-        if root.get_node("EnCnLiveTranslator")._outgoing.is_empty():
+        if root.get_node("TranslatorLab")._outgoing.is_empty():
             print("wire: all translated")
             quit(0)
     if Time.get_ticks_msec()-start > 9000:

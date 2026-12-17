@@ -8,5 +8,5 @@
     <SelfContained>true</SelfContained>
     <DebugType>none</DebugType>
   </PropertyGroup>
-  <ItemGroup><Compile Include="../EnCn.LiveTranslator.Core/UpdateProtocol.cs" Link="UpdateProtocol.cs" /></ItemGroup>
+  <ItemGroup><Compile Include="../TranslatorLab.Core/UpdateProtocol.cs" Link="UpdateProtocol.cs" /></ItemGroup>
 </Project>

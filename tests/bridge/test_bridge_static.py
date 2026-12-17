@@ -10,7 +10,7 @@ from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 BRIDGE = ROOT / "bridge" / "renpy8" / "bridge.rpy"
-BRIDGE_SERVER = ROOT / "src" / "EnCn.LiveTranslator.Core" / "BridgeServer.cs"
+BRIDGE_SERVER = ROOT / "src" / "TranslatorLab.Core" / "BridgeServer.cs"
 
 
 def embedded_python(path=BRIDGE):
@@ -22,7 +22,7 @@ def load_bridge_class(path=BRIDGE):
     namespace = {}
     with mock.patch.dict("os.environ", {}, clear=True):
         exec(compile(embedded_python(path), str(path), "exec"), namespace)
-    return namespace, namespace["_EnCnLiveTranslatorBridge"]
+    return namespace, namespace["_TranslatorLabBridge"]
 
 
 def cache_key(kind, text, context=None):
@@ -229,7 +229,7 @@ class BridgeStaticTests(unittest.TestCase):
             source = BRIDGE.read_text(encoding="utf-8").replace("\n", "\r\n")
             copy.write_bytes(source.encode("utf-8"))
             unused_namespace, bridge_type = load_bridge_class(copy)
-            self.assertEqual("_EnCnLiveTranslatorBridge", bridge_type.__name__)
+            self.assertEqual("_TranslatorLabBridge", bridge_type.__name__)
 
     def test_directory_cache_poll_is_quiet_for_legacy_and_late_revision(self):
         for name, revision, padding in (("legacy", None, 0), ("late", 7, 300)):
@@ -1123,7 +1123,7 @@ class BridgeStaticTests(unittest.TestCase):
         }
         with mock.patch.dict("os.environ", {}, clear=True):
             exec(compile(embedded_python(), str(BRIDGE), "exec"), namespace)
-        bridge_type = namespace["_EnCnLiveTranslatorBridge"]
+        bridge_type = namespace["_TranslatorLabBridge"]
 
         decoded = bridge_type._decode_message(
             b'{"type":"translation","id":"1","kind":"dialogue",'

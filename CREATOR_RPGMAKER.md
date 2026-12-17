@@ -62,7 +62,7 @@ For a new field, add synthetic positive and negative cases to CreatorRpgMakerTes
 Run from the source root on Windows with the app test dependencies installed.
 
 ```powershell
-dotnet test tests/EnCn.LiveTranslator.App.Tests -c Release --filter "FullyQualifiedName~CreatorRpgMakerTests|FullyQualifiedName~CreatorBatchTests"
+dotnet test tests/TranslatorLab.App.Tests -c Release --filter "FullyQualifiedName~CreatorRpgMakerTests|FullyQualifiedName~CreatorBatchTests"
 ```
 
 The optional ReadOnlyMatrix probe uses in-memory archives and reverse-order synthetic replies. It compares decoded JSON with the single-item implementation. The quest probe also restores only the allowed edits in the decoded archive and compares all remaining JSON against the input. Both translation paths share the field visitor, so only independent fixtures and in-engine checks can establish whether a new field belongs in the allowlist.

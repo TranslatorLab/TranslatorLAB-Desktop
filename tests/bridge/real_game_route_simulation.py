@@ -32,7 +32,7 @@ def load_bridge_class():
     namespace = {}
     with mock.patch.dict(os.environ, {}, clear=True):
         exec(compile(textwrap.dedent(contents.split("\n", 1)[1]), str(BRIDGE), "exec"), namespace)
-    return namespace, namespace["_EnCnLiveTranslatorBridge"]
+    return namespace, namespace["_TranslatorLabBridge"]
 
 
 class Inert:

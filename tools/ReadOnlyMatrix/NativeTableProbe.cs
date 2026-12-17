@@ -1,4 +1,4 @@
-using EnCn.LiveTranslator.App;
+using TranslatorLab.App;
 using System.IO.Compression;
 using System.Text;
 

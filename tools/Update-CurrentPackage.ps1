@@ -83,8 +83,8 @@ if($manifestHash) {
         if($relative -eq $manifestRelative -or $old.ContainsKey($relative)){throw 'Duplicate or reserved Current ownership entry.'}
         $old[$relative]=$row.sha256
     }
-    if(-not $old.ContainsKey('EnCn.LiveTranslator.exe') -or -not $old.ContainsKey('package-layout.json')){throw 'Incomplete Current ownership manifest.'}
-}elseif(Test-Path -LiteralPath (Join-Path $current 'EnCn.LiveTranslator.exe')){throw 'Existing release has no ownership record; do not overwrite unknown bytes.'}
+    if((-not $old.ContainsKey('TranslatorLAB.exe') -and -not $old.ContainsKey('EnCn.LiveTranslator.exe')) -or -not $old.ContainsKey('package-layout.json')){throw 'Incomplete Current ownership manifest.'}
+}elseif((Test-Path -LiteralPath (Join-Path $current 'TranslatorLAB.exe')) -or (Test-Path -LiteralPath (Join-Path $current 'EnCn.LiveTranslator.exe'))){throw 'Existing release has no ownership record; do not overwrite unknown bytes.'}
 
 $new=@{}
 foreach($file in Get-ChildItem -LiteralPath $stage -Recurse -File -Force) {
@@ -93,7 +93,7 @@ foreach($file in Get-ChildItem -LiteralPath $stage -Recurse -File -Force) {
     if($relative -eq $manifestRelative){throw 'Stage must not supply the Current ownership record.'}
     $new[$relative]=File-Hash $file.FullName
 }
-if(-not $new.ContainsKey('EnCn.LiveTranslator.exe') -or -not $new.ContainsKey('package-layout.json')){throw 'Incomplete stage.'}
+if(-not $new.ContainsKey('TranslatorLAB.exe') -or -not $new.ContainsKey('package-layout.json')){throw 'Incomplete stage.'}
 $paths=@(@($new.Keys)+@($old.Keys) | Sort-Object -Unique)
 $expected=@{}
 foreach($relative in $paths) {

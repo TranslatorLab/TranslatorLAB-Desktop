@@ -1,0 +1,242 @@
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using System.Diagnostics;
+using System.IO;
+
+namespace TranslatorLab.App;
+
+public partial class MainWindow
+{
+    private static readonly string InstallRoot = Directory.GetParent(AppContext.BaseDirectory.TrimEnd('\\'))!.FullName;
+    private static readonly string CurrentBuild = typeof(MainWindow).Assembly.GetName().Version!.ToString(3);
+    private bool _checkingRelease;
+    private bool _languageConfirmed;
+    private bool BackgroundChecksEnabled => _languageConfirmed && CheckUpdatesOnStartup.IsChecked==true;
+    private void AutoCheckClicked(object sender,RoutedEventArgs e)
+    {
+        if(!_previewMode && _ready && !_closingRequested) SaveSettings();
+    }
+    private bool CanUpdate => !_windowClosed && !_closingRequested && _runtime == null
+        && _startupCancellation == null && _startupTask == null && _stopTask == null && _setupCancellation == null && !_filePickerOpen;
+
+    private static string AutoFile => Path.Combine(TestUserDataProfile.LocalRoot,"updates","auto-install.enabled");
+
+    private void AutoUpdateClicked(object sender,RoutedEventArgs e)
+    {
+        try
+        {
+            if(AutoUpdateMenu.IsChecked)
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(AutoFile)!);
+                File.WriteAllText(AutoFile,"1");
+            }
+            else if(File.Exists(AutoFile)) File.Delete(AutoFile);
+        }
+        catch(Exception ex) { AutoUpdateMenu.IsChecked=File.Exists(AutoFile); UpdateStatus(ex.Message); }
+    }
+
+    private async void UpdateLoaded(object sender,RoutedEventArgs e)
+    {
+        RootGrid.Loaded -= UpdateLoaded;
+        if(_previewMode)return;
+        await Task.Yield();
+        if(_windowClosed || _closingRequested)return;
+        AutoUpdateMenu.IsChecked=File.Exists(AutoFile);
+        if(!_languageConfirmed)
+        {
+            try { await ChooseStartupLanguageAsync(); }
+            catch(Exception ex) { if(!_windowClosed)UpdateStatus(ex.Message); }
+        }
+        if(_windowClosed || _closingRequested || !File.Exists(Path.Combine(InstallRoot,"package-layout.json"))) return;
+        try
+        {
+            await Task.Run(() =>
+            {
+                foreach(var folder in Directory.EnumerateDirectories(InstallRoot,".update-*"))
+                {
+                    var result=Path.Combine(folder,"result.txt");
+                    if(File.Exists(result) && File.ReadAllText(result).StartsWith("Installed ",StringComparison.Ordinal))
+                        UpdateClient.Discard(folder);
+                }
+            });
+            if(_windowClosed || _previewMode) return;
+            using var stop=new CancellationTokenSource();
+            var wake=new SemaphoreSlim(0,1);
+            void OnClose(object sender,WindowEventArgs args) => stop.Cancel();
+            void OnNetwork(object? sender,System.Net.NetworkInformation.NetworkAvailabilityEventArgs args)
+            {
+                if(args.IsAvailable) try {wake.Release();} catch(SemaphoreFullException) {}
+            }
+            Closed+=OnClose;
+            try
+            {
+                System.Net.NetworkInformation.NetworkChange.NetworkAvailabilityChanged+=OnNetwork;
+                await Task.Delay(3000,stop.Token);
+                while(!stop.IsCancellationRequested && !_closingRequested)
+                {
+                    if(BackgroundChecksEnabled && CanUpdate) await CheckReleaseAsync(true);
+                    if(await wake.WaitAsync(TimeSpan.FromMinutes(Random.Shared.Next(30,61)),stop.Token))
+                    {
+                        await Task.Delay(TimeSpan.FromSeconds(Random.Shared.Next(15,46)),stop.Token);
+                        wake.Wait(0);
+                    }
+                }
+            }
+            finally
+            {
+                System.Net.NetworkInformation.NetworkChange.NetworkAvailabilityChanged-=OnNetwork;
+                Closed-=OnClose;
+            }
+        }
+        catch(Exception) { /* A failed background check must never block offline use. */ }
+    }
+
+    private ContentDialog UpdateDialog(string title,object body,string? action=null) => new()
+    {
+        XamlRoot=RootGrid.XamlRoot, RequestedTheme=RootGrid.ActualTheme,
+        Title=title, Content=body, CloseButtonText=UiText(action==null?"知道了":"取消"),
+        PrimaryButtonText=action==null?"":UiText(action),DefaultButton=ContentDialogButton.Close
+    };
+
+    private async void FeedbackClicked(object sender,RoutedEventArgs args)
+    {
+        var body=new StackPanel {Spacing=14, MaxWidth=420};
+        body.Children.Add(new TextBlock {Text=UiText("请在 Ko-fi 留言中写明游戏名称、版本、出错步骤和错误提示。请勿发送密钥、存档或个人信息。赞助完全自愿。"),TextWrapping=TextWrapping.Wrap});
+        body.Children.Add(new TextBlock {Text="TranslatorLAB v"+CurrentBuild, IsTextSelectionEnabled=true});
+        body.Children.Add(new HyperlinkButton {Content=UiText("打开 Ko-fi 留言与赞助")+" ↗",NavigateUri=SupportPage});
+        await UpdateDialog(UiText("反馈问题与赞助"),body).ShowAsync();
+    }
+
+    private async void CheckUpdateClicked(object sender,RoutedEventArgs args) => await CheckReleaseAsync(false);
+
+    private static string SizeText(long bytes) => bytes>=1048576 ? $"{bytes/1048576d:F2} MB" : $"{bytes/1024d:F1} KB";
+
+    private async void NewsClicked(object sender,RoutedEventArgs args) => await CheckReleaseAsync(false,true);
+
+    private ScrollViewer NewsContent(ReleaseBulletin bulletin,string? hint=null)
+    {
+        var body=new StackPanel {Spacing=18, MaxWidth=480};
+        if(hint!=null) body.Children.Add(new TextBlock{Text=hint,TextWrapping=TextWrapping.Wrap,Opacity=0.78});
+        bool first=true;
+        foreach(var entry in bulletin.Recent())
+        {
+            if(!first)body.Children.Add(new Border{Height=1,Opacity=0.2,Background=LanguageSummaryTextBlock.Foreground});
+            var section=new StackPanel{Spacing=9};
+            var header=new StackPanel{Orientation=Orientation.Horizontal,Spacing=14};
+            header.Children.Add(new TextBlock{Text="v"+entry.Version,FontSize=first?20:17,FontWeight=Microsoft.UI.Text.FontWeights.SemiBold});
+            header.Children.Add(new TextBlock{Text=entry.Date,Opacity=0.7,VerticalAlignment=VerticalAlignment.Center});
+            section.Children.Add(header);
+            foreach(var line in entry.Lines(_effectiveUiLanguage))
+            {
+                var row=new Grid{ColumnSpacing=10};
+                row.ColumnDefinitions.Add(new ColumnDefinition{Width=GridLength.Auto});
+                row.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(1,GridUnitType.Star)});
+                row.Children.Add(new TextBlock{Text="•",Opacity=0.72});
+                var content=new TextBlock{Text=UiPacks.Lookup(_effectiveUiLanguage,line)??line,TextWrapping=TextWrapping.Wrap,IsTextSelectionEnabled=true,LineHeight=22};
+                Grid.SetColumn(content,1);
+                row.Children.Add(content);
+                section.Children.Add(row);
+            }
+            body.Children.Add(section);
+            first=false;
+        }
+        body.Children.Add(new HyperlinkButton {Content=UiText("打开 Ko-fi 留言与赞助")+" ↗",NavigateUri=SupportPage});
+        return new ScrollViewer {Content=body,MaxHeight=Math.Clamp(RootGrid.ActualHeight-240,160,440),
+            HorizontalScrollMode=ScrollMode.Disabled,VerticalScrollBarVisibility=ScrollBarVisibility.Auto};
+    }
+
+    private async Task CheckReleaseAsync(bool quiet,bool newsOnly=false)
+    {
+        if(_checkingRelease || _previewMode) return;
+        _checkingRelease=true;
+        _ = RefreshUiPackAsync();
+        _ = CheckModelsAsync();
+        try
+        {
+            var config=Path.Combine(InstallRoot,"update-url.txt");
+            string address=File.Exists(config)?File.ReadAllText(config).Trim():"";
+            var title=UiText("检查更新")+" · v"+CurrentBuild;
+            if(address=="")
+            {
+                if(!quiet) await UpdateDialog(title,UiText("尚未配置更新服务器。当前版本可正常离线使用。")).ShowAsync();
+                return;
+            }
+            using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            var client=new UpdateClient(InstallRoot,CurrentBuild,UpdateClient.ParseFeed(address));
+            if(!quiet) UpdateStatus(UiText("检查更新")+"…");
+            var bulletin=await Task.Run(()=>client.BulletinAsync(timeout.Token));
+            if(_windowClosed || _closingRequested)return;
+            if(newsOnly)
+            {
+                UpdateStatus(UiText("更新公告")+" · v"+bulletin.Latest);
+                await UpdateDialog(UiText("更新公告"),NewsContent(bulletin)).ShowAsync();
+                return;
+            }
+            if(quiet && (!BackgroundChecksEnabled || Version.Parse(bulletin.Latest)<Version.Parse(CurrentBuild)))return;
+            var offer=await Task.Run(()=>client.CheckAsync(timeout.Token,bulletin));
+            if(quiet && !BackgroundChecksEnabled)return;
+            if(_windowClosed || _closingRequested) return;
+            if(offer==null)
+            {
+                if(quiet && (bulletin.Seen || !CanUpdate || !RootGrid.IsLoaded)) return;
+                var notice=UpdateDialog(UiText("更新公告"),NewsContent(bulletin,UiText("当前没有可用的增量更新。")));
+                if(!quiet) UpdateStatus(UiText("当前没有可用的增量更新。"));
+                await notice.ShowAsync();
+                bulletin.MarkOpened();
+                return;
+            }
+            var (delta,json)=offer.Value;
+            var available=UiText("发现新版本")+" "+delta.To+" · "+SizeText(delta.Size);
+            UpdateMenu.Text=available;
+            if(!quiet) UpdateStatus(available);
+            if(quiet && (bulletin.Seen || !CanUpdate || !RootGrid.IsLoaded)) {UpdateStatus(available+" · "+UiText("帮助"));return;}
+            if(!CanUpdate) {await UpdateDialog(title,UiText("请先停止翻译会话，再安装更新。")).ShowAsync();return;}
+            var automatic=quiet && AutoUpdateMenu.IsChecked;
+            if(!automatic)
+            {
+                var answer=await UpdateDialog(available,NewsContent(bulletin,UiText("仅下载变化的数据。安装时将退出并重新启动翻译器。")),"下载更新").ShowAsync();
+                bulletin.MarkOpened();
+                if(answer!=ContentDialogResult.Primary || !CanUpdate) return;
+            }
+            quiet=false;
+            using var cancel=new CancellationTokenSource(TimeSpan.FromMinutes(30));
+            var panel=new StackPanel {Spacing=12,MinWidth=300};
+            var label=new TextBlock {Text="0 KB / "+SizeText(delta.Size)};
+            var bar=new ProgressBar {Maximum=delta.Size,Minimum=0};
+            panel.Children.Add(label);panel.Children.Add(bar);
+            var progress=new Progress<long>(n=>{bar.Value=n;label.Text=$"{SizeText(n)} / {SizeText(delta.Size)}   {100d*n/delta.Size:F0}%";});
+            var dialog=UpdateDialog(available,panel);
+            dialog.CloseButtonText=UiText("取消");
+            dialog.CloseButtonClick+=(_,_)=>cancel.Cancel();
+            bool finished=false;
+            dialog.Closed+=(_,_)=>{if(!finished) cancel.Cancel();};
+            var showing=dialog.ShowAsync();
+            string? work=null;
+            try
+            {
+                try { work=await Task.Run(()=>client.PrepareAsync(json,progress,cancel.Token)); }
+                finally { finished=true;dialog.Hide();await showing; }
+                if(cancel.IsCancellationRequested || !CanUpdate) return;
+                if(!automatic && await UpdateDialog(available,UiText("下载校验通过。现在退出翻译器，安装后自动重新打开。"),"安装并重启").ShowAsync()!=ContentDialogResult.Primary) return;
+                if(!CanUpdate || cancel.IsCancellationRequested || (automatic && !AutoUpdateMenu.IsChecked)) return;
+                var host=Path.Combine(work,"TranslatorLab.Updater.exe");
+                using var process=Process.Start(new ProcessStartInfo(host,Environment.ProcessId.ToString())
+                    {WorkingDirectory=work,UseShellExecute=false}) ?? throw new IOException("Update host failed.");
+                work=null;
+                Close();
+            }
+            catch(OperationCanceledException) when(cancel.IsCancellationRequested) { }
+            finally
+            {
+                if(work!=null) UpdateClient.Discard(work);
+                if(automatic && cancel.IsCancellationRequested) bulletin.MarkOpened();
+            }
+        }
+        catch(Exception ex)
+        {
+            if(!quiet && !_windowClosed && !_closingRequested )
+                try {UpdateStatus(UiText("更新未完成"));await UpdateDialog(UiText("更新未完成"),ex.Message).ShowAsync();} catch(Exception){UpdateStatus(ex.Message);}
+        }
+        finally {_checkingRelease=false;}
+    }
+}

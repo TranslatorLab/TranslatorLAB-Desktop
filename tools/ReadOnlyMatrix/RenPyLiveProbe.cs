@@ -1,4 +1,4 @@
-using EnCn.LiveTranslator.App;
+using TranslatorLab.App;
 
 internal static class RenPyLiveProbe
 {

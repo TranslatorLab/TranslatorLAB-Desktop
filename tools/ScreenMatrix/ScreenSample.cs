@@ -3,7 +3,7 @@ using Windows.Graphics.Imaging;
 using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.WindowsRuntime;
-using EnCn.LiveTranslator.App;
+using TranslatorLab.App;
 
 internal static class ScreenSample
 {

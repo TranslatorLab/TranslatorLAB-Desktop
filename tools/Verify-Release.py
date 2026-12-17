@@ -8,8 +8,8 @@ KEY = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAETswn5Z9dA8cREAP5IDk2vRDqU0FMHU3Se7I5P
 INDEX = "diagnostics/SHA256SUMS.txt"
 SIG = "diagnostics/release.sig"
 DOMAIN = b"TranslatorLAB release v1\n"
-REQUIRED = {"EnCn.LiveTranslator.exe", "app/EnCn.LiveTranslator.App.exe",
-            "app/EnCn.LiveTranslator.App.dll", "app/EnCn.LiveTranslator.Core.dll",
+REQUIRED = {"TranslatorLAB.exe", "app/TranslatorLab.App.exe",
+            "app/TranslatorLab.App.dll", "app/TranslatorLab.Core.dll",
             "app/TranslatorLab.Updater.exe", "app/TranslatorLab.Updater.dll",
             "app/Updater.files", "package-layout.json", "NOTICE.txt"}
 
@@ -38,7 +38,9 @@ def verify(root, stop, key=KEY):
             raise ValueError("bad index")
         entries[name] = digest
         seen.add(name.casefold())
-    if not REQUIRED <= entries.keys():
+    # Historical signed packages keep their original four entry points.
+    previous={name.replace("TranslatorLAB.exe","EnCn.LiveTranslator.exe").replace("TranslatorLab.App.","EnCn.LiveTranslator.App.").replace("TranslatorLab.Core.","EnCn.LiveTranslator.Core.") for name in REQUIRED}
+    if not REQUIRED <= entries.keys() and not previous <= entries.keys():
         raise ValueError("missing release entries")
     if "update-url.txt" not in entries and os.path.lexists(root/"update-url.txt"):
         if safe(root,"update-url.txt").stat().st_size:

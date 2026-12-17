@@ -1,5 +1,5 @@
-using EnCn.LiveTranslator.App;
-using EnCn.LiveTranslator.BrowserHost;
+using TranslatorLab.App;
+using TranslatorLab.BrowserHost;
 using System.Text.Json.Nodes;
 using System.Security.Cryptography;
 using System.Text;

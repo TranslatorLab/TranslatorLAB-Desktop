@@ -13,8 +13,8 @@ from test_rpgmaker_bridge import BRIDGE as RPG_BRIDGE, NODE
 
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-UNITY = ROOT / "src/EnCn.LiveTranslator.UnityPlugin/UnityLiveTranslatorPlugin.cs"
-HOOKS = ROOT / "src/EnCn.LiveTranslator.UnityPlugin/DirectoryTranslationHooks.cs"
+UNITY = ROOT / "src/TranslatorLab.UnityPlugin/UnityTranslatorLabPlugin.cs"
+HOOKS = ROOT / "src/TranslatorLab.UnityPlugin/DirectoryTranslationHooks.cs"
 BASELINE = ROOT.parent / "baseline-v1.2.44"
 
 
@@ -96,7 +96,7 @@ class SharedUiRenPyTests(unittest.TestCase):
 
 class SharedUiRpgTests(unittest.TestCase):
     def test_legacy_rpg_cannot_see_v5_shared_words_through_any_kind(self):
-        baseline_bridge = BASELINE / "bridge/rpgmaker/EN_CN_LiveTranslator_RPGMaker.js"
+        baseline_bridge = BASELINE / "bridge/rpgmaker/TranslatorLab_RPGMaker.js"
         if not baseline_bridge.is_file():
             self.skipTest("Optional v1.2.44 audit baseline unavailable")
         with mock.patch("test_multilingual_capture.write_cache", side_effect=write_ui_cache), \
@@ -191,14 +191,14 @@ class SharedUiUnityTests(unittest.TestCase):
         role = hooks[hooks.index("        private static bool IsTrustedStandardMenu"):hooks.index("        private void MarkGenericProgressDisplay")]
         production = ("using System; using System.Collections.Generic; using System.IO; using System.Text; "
                       "using System.Runtime.Serialization; using System.Runtime.Serialization.Json; "
-                      "using EnCn.LiveTranslator.Shared; using UnityEngine;\n"
-                      "namespace EnCn.LiveTranslator.UnityPlugin {\n" + identity + cache + codec +
+                      "using TranslatorLab.Shared; using UnityEngine;\n"
+                      "namespace TranslatorLab.UnityPlugin {\n" + identity + cache + codec +
                       "internal static class MenuRole { public static bool Test(object target) => IsTrustedStandardMenu(target);\n" + role + "}\n}\n"
                       "namespace UnityEngine { public class Component { public Transform transform; } "
                       "public class Transform { public string name; public Transform parent; } }\n")
         program = r'''
 using System; using System.Collections.Generic; using System.IO; using System.Text.Json;
-using EnCn.LiveTranslator.UnityPlugin; using UnityEngine;
+using TranslatorLab.UnityPlugin; using UnityEngine;
 internal static class Program {
  static int checks;
  static void Check(bool value,string message){ if(!value) throw new Exception(message); checks++; }
@@ -243,7 +243,7 @@ internal static class Program {
 }
 '''
         expected_checks = 27
-        baseline_unity = BASELINE / "src/EnCn.LiveTranslator.UnityPlugin/UnityLiveTranslatorPlugin.cs"
+        baseline_unity = BASELINE / "src/TranslatorLab.UnityPlugin/UnityTranslatorLabPlugin.cs"
         if baseline_unity.is_file():
             # Compile the exact older reader against the new document too:
             # its unknown-kind fallback cannot see a separate JSON field.
@@ -266,7 +266,7 @@ internal static class Program {
             (root / "Harness.csproj").write_text('<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net8.0</TargetFramework><Nullable>disable</Nullable></PropertyGroup></Project>', encoding="utf-8")
             (root / "Production.cs").write_text(production, encoding="utf-8")
             (root / "Program.cs").write_text(program, encoding="utf-8")
-            shutil.copyfile(ROOT / "src/EnCn.LiveTranslator.Shared/RuntimeTextTemplate.cs", root / "RuntimeTextTemplate.cs")
+            shutil.copyfile(ROOT / "src/TranslatorLab.Shared/RuntimeTextTemplate.cs", root / "RuntimeTextTemplate.cs")
             process = subprocess.run([dotnet, "run", "--project", str(root / "Harness.csproj"), "--", str(root / "translations.json")],
                                      text=True, encoding="utf-8", capture_output=True, timeout=90,
                                      env=dict(os.environ, DOTNET_CLI_TELEMETRY_OPTOUT="1", DOTNET_SKIP_FIRST_TIME_EXPERIENCE="1"))

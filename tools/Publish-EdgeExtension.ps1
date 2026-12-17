@@ -51,7 +51,7 @@ foreach ($relative in @('python\python.exe', 'llama\llama-server.exe', 'models\h
 }
 New-Item -ItemType Directory -Path $BuildDirectory | Out-Null
 $publish = Join-Path $BuildDirectory 'publish'
-& $DotNetPath publish (Join-Path $sourceRoot 'src\EnCn.LiveTranslator.BrowserHost\EnCn.LiveTranslator.BrowserHost.csproj') -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true --artifacts-path (Join-Path $BuildDirectory 'artifacts') -o $publish --nologo
+& $DotNetPath publish (Join-Path $sourceRoot 'src\TranslatorLab.BrowserHost\TranslatorLab.BrowserHost.csproj') -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true --artifacts-path (Join-Path $BuildDirectory 'artifacts') -o $publish --nologo
 if ($LASTEXITCODE -ne 0) { throw 'Browser host build failed.' }
 New-Item -ItemType Directory -Path $OutputDirectory,(Join-Path $OutputDirectory 'host'),(Join-Path $OutputDirectory 'extension') | Out-Null
 # Explicit file whitelist: no settings, credentials, caches, user text, or duplicate model weights.
@@ -60,7 +60,7 @@ foreach ($name in $extensionFiles) { $inputFile=Join-Path $sourceRoot "browser\e
 foreach ($name in @('Install.cmd','Uninstall.cmd','Install-EdgeExtension.ps1','Uninstall-EdgeExtension.ps1','README.md')) {
     Copy-Item -LiteralPath (Join-Path $sourceRoot "browser\$name") -Destination (Join-Path $OutputDirectory $name)
 }
-Copy-Item -LiteralPath (Join-Path $publish 'EnCn.LiveTranslator.BrowserHost.exe') -Destination (Join-Path $OutputDirectory 'host')
+Copy-Item -LiteralPath (Join-Path $publish 'TranslatorLab.BrowserHost.exe') -Destination (Join-Path $OutputDirectory 'host')
 Copy-Item -LiteralPath (Join-Path $sourceRoot 'tools\offline\worker.py') -Destination (Join-Path $OutputDirectory 'host\worker.py')
 Assert-OrdinaryTree $OutputDirectory
 $utf8 = New-Object System.Text.UTF8Encoding($false)

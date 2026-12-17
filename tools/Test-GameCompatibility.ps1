@@ -10,7 +10,7 @@ if (-not (Test-Path -LiteralPath $RootDirectory -PathType Container)) { throw '�
 $packageRoot = Split-Path -Parent $PSScriptRoot
 if (-not $ReportDirectory) { $ReportDirectory = Join-Path $packageRoot ('diagnostics\game-tests\' + (Get-Date -Format 'yyyyMMdd-HHmmss')) }
 $null = New-Item -ItemType Directory -Path $ReportDirectory -Force
-$checker = Join-Path $PSScriptRoot 'game-checker\EnCn.LiveTranslator.Diagnostics.exe'
+$checker = Join-Path $PSScriptRoot 'game-checker\TranslatorLab.Diagnostics.exe'
 & $checker --root $RootDirectory --output (Join-Path $ReportDirectory '启动与语言检查.json')
 if ($LASTEXITCODE -ne 0) { throw '启动诊断工具未正常完成。' }
 $python = Join-Path $packageRoot 'resources\dlss5\runtime\bin\python-3.13.15-embed-amd64\python.exe'
@@ -49,7 +49,7 @@ if ($RenderCheck -and (Test-Path -LiteralPath $python -PathType Leaf)) {
     $renderDirectory = Join-Path $ReportDirectory '引擎渲染检查'
     $renderArguments = @('-B', (Join-Path $PSScriptRoot 'game-checker\real_game_render_check.py'), '--root', $RootDirectory,
         '--bridge', (Join-Path $packageRoot 'resources\bridge'), '--runtime', (Join-Path $packageRoot 'resources\dlss5\runtime'),
-        '--scripts', (Join-Path $packageRoot 'resources\dlss5\scripts'), '--gpu-dll', (Join-Path $packageRoot 'resources\dlss5\native\EnCn.Dlss5.Gpu.dll'),
+        '--scripts', (Join-Path $packageRoot 'resources\dlss5\scripts'), '--gpu-dll', (Join-Path $packageRoot 'resources\dlss5\native\TranslatorLab.Dlss5.Gpu.dll'),
         '--font', (Join-Path $packageRoot 'resources\fonts\NotoSansCJKsc-Regular.otf'), '--native-support', (Join-Path $PSScriptRoot 'game-checker\native-language.rpy'),
         '--fixture', (Join-Path $PSScriptRoot 'game-checker\render_fixture.rpy'), '--output', $renderDirectory)
     if ($ProjectsInventory) { $renderArguments += @('--projects', $ProjectsInventory) }

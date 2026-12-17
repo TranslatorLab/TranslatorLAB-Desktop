@@ -9,7 +9,7 @@ import unittest
 
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-BRIDGE = ROOT / "bridge" / "rpgmaker" / "EN_CN_LiveTranslator_RPGMaker.js"
+BRIDGE = ROOT / "bridge" / "rpgmaker" / "TranslatorLab_RPGMaker.js"
 
 
 def find_node_executable():

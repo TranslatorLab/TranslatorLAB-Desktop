@@ -43,7 +43,7 @@ def run(engine, folder):
     for source in (SOURCE/"bridge/godot/LiveBridge.gd", HERE/"godot_live_probe.gd",
                    HERE/"godot_loopback_probe.gd"):
         shutil.copyfile(source, folder/source.name)
-    (folder/"project.godot").write_text('config_version=5\n[autoload]\nEnCnLiveTranslator="res://LiveBridge.gd"\n', encoding="utf8")
+    (folder/"project.godot").write_text('config_version=5\n[autoload]\nTranslatorLab="res://LiveBridge.gd"\n', encoding="utf8")
     with socket.socket() as server:
         server.bind(("127.0.0.1", 0))
         server.listen(1)

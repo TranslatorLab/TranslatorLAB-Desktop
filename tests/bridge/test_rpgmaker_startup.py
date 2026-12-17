@@ -36,7 +36,7 @@ if(mode==='no-root')sandbox.process.mainModule={filename:path.join(root,'outside
 if(mode==='commonjs') { sandbox.__dirname=path.join(webRoot,'js/plugins');sandbox.process.mainModule=null; }
 if(mode==='init-failure') {
  sandbox.DataManager={onLoad(){}};
- Object.defineProperty(sandbox.DataManager,'_enCnLiveTranslatorWrapped',{set(){throw new TypeError('private secret must not be logged');}});
+ Object.defineProperty(sandbox.DataManager,'_translatorLabWrapped',{set(){throw new TypeError('private secret must not be logged');}});
 }
 sandbox.window=sandbox;
 vm.runInNewContext(fs.readFileSync(bridge,'utf8'),sandbox,{filename:'bridge.js'});

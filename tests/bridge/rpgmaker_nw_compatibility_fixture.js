@@ -97,7 +97,7 @@
         else delete process.env.EN_CN_LT_RPGM_WEB_ROOT;
         var initial = {}; initial[key('dialogue', 'Cached greeting')] = '已缓存的问候'; publish(initial);
         await new Promise(function (resolve, reject) {
-            var script = document.createElement('script'); script.src = 'js/plugins/EN_CN_LiveTranslator_RPGMaker.js';
+            var script = document.createElement('script'); script.src = 'js/plugins/TranslatorLab_RPGMaker.js';
             script.onload = resolve; script.onerror = reject; document.head.appendChild(script);
         });
         check('real NW version matches Lisa', process.versions.nw === '0.49.2');
@@ -108,14 +108,14 @@
             var diagnostic = JSON.parse(fs.readFileSync(process.env.EN_CN_LT_RPGM_DIAGNOSTIC_PATH, 'utf8'));
             check('invalid explicit root reports startup error', diagnostic.code === 'web_root_invalid');
             check('failed startup sends no ready handshake', !messages.some(function (m) { return m.type === 'bridge_hello'; }));
-            check('failed startup installs no hooks', !Game_Message.prototype._enCnLiveTranslatorWrapped);
+            check('failed startup installs no hooks', !Game_Message.prototype._translatorLabWrapped);
             return;
         }
         await until(function () { return messages.some(function (m) { return m.type === 'bridge_status'; }); }, 'handshake');
         check('bridge handshake reached reset and status', messages.some(function (m) { return m.type === 'bridge_hello'; }));
-        check('data hook installed', DataManager._enCnLiveTranslatorWrapped);
-        check('message hook installed', Game_Message.prototype._enCnLiveTranslatorWrapped);
-        check('UI hook installed', Window_Base.prototype._enCnLiveTranslatorUiWrapped);
+        check('data hook installed', DataManager._translatorLabWrapped);
+        check('message hook installed', Game_Message.prototype._translatorLabWrapped);
+        check('UI hook installed', Window_Base.prototype._translatorLabUiWrapped);
         check('no startup error log', !fs.existsSync(process.env.EN_CN_LT_RPGM_DIAGNOSTIC_PATH));
         $gameMessage.add('Cached greeting'); check('cached draft displays immediately', $gameMessage._texts[0] === '已缓存的问候');
         $gameMessage.add('Late greeting');

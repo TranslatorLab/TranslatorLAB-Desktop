@@ -1,5 +1,5 @@
-EN-CN Live Translator
-Copyright (C) 2026 EN-CN Live Translator contributors.
+TranslatorLAB
+Copyright (C) 2026 TranslatorLAB contributors.
 
 The generated language selection and font support scripts are licensed under
 GNU GPL version 3 only (SPDX: GPL-3.0-only).

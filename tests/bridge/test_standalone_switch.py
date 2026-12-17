@@ -8,7 +8,7 @@ from test_native_font_resolver import ROOT, native_template_python
 
 
 def production_switch():
-    code = (ROOT / "src/EnCn.LiveTranslator.Core/RenPyNativePackageService.cs").read_text(encoding="utf-8")
+    code = (ROOT / "src/TranslatorLab.Core/RenPyNativePackageService.cs").read_text(encoding="utf-8")
     body = code.split('const string StandaloneSwitch = """', 1)[1].split('"""', 1)[0]
     return textwrap.dedent(body.split("init 980 python in _lt_native_languages:\n", 1)[1])
 

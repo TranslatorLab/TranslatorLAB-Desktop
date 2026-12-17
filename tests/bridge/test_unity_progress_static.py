@@ -6,7 +6,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 HOOKS = (
     ROOT
     / "src"
-    / "EnCn.LiveTranslator.UnityPlugin"
+    / "TranslatorLab.UnityPlugin"
     / "DirectoryTranslationHooks.cs"
 )
 

@@ -33,7 +33,7 @@ def load_bridge():
     namespace = {}
     with mock.patch.dict(os.environ, {}, clear=True):
         exec(compile(source, str(BRIDGE), "exec"), namespace)
-        bridge = namespace["_EnCnLiveTranslatorBridge"]()
+        bridge = namespace["_TranslatorLabBridge"]()
         bridge.enabled = True
     return namespace, bridge
 

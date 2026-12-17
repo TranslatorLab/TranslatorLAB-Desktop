@@ -1,7 +1,7 @@
 using System.IO.Compression;
 using System.Text;
 using System.Text.Json;
-using EnCn.LiveTranslator.App;
+using TranslatorLab.App;
 
 internal static class TwineProbe
 {

@@ -1,4 +1,4 @@
-using EnCn.LiveTranslator.App;
+using TranslatorLab.App;
 using System.Reflection;
 using System.Security.Cryptography;
 var version=args[2];

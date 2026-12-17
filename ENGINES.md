@@ -5,13 +5,13 @@ The desktop detector currently recognizes six engine families or variants. Brows
 | Module | Where text enters | Scope and limits |
 | --- | --- | --- |
 | Ren’Py | bridge/renpy8/bridge.rpy, Core/RenPyLegacyBridgeInstaller.cs, Core/GameTextCatalogScanner.cs | Dialogue, choices and screen text. Native language export uses LibraryExport, RenPyNativeTranslationStore and RenPyNativePackageService. Generated text can require runtime observation. |
-| RPG Maker MV/MZ | bridge/rpgmaker/EN_CN_LiveTranslator_RPGMaker.js, Core/RpgMakerBridgeInstaller.cs | Event pages, choice windows and text drawing. Custom JS and image-based text need separate review. |
-| Unity Mono | src/EnCn.LiveTranslator.UnityPlugin and Core/UnityLoaderInstaller.cs | Managed UI components, font routing and runtime events. Requires compatible runtime dependencies. |
-| Unity IL2CPP | src/EnCn.LiveTranslator.UnityIl2Cpp | Version-specific support. Do not assume new games have compatible layouts. |
+| RPG Maker MV/MZ | bridge/rpgmaker/TranslatorLab_RPGMaker.js, Core/RpgMakerBridgeInstaller.cs | Event pages, choice windows and text drawing. Custom JS and image-based text need separate review. |
+| Unity Mono | src/TranslatorLab.UnityPlugin and Core/UnityLoaderInstaller.cs | Managed UI components, font routing and runtime events. Requires compatible runtime dependencies. |
+| Unity IL2CPP | src/TranslatorLab.UnityIl2Cpp | Version-specific support. Do not assume new games have compatible layouts. |
 | Godot | bridge/godot/LiveBridge.gd and Core/GodotGameAdapter.cs | Selected compatible games. Check the detector before enabling a bridge. |
-| HTML | browser/edge, src/EnCn.LiveTranslator.BrowserHost | DOM text on pages where the user enabled translation. A canvas is not a DOM text node. |
+| HTML | browser/edge, src/TranslatorLab.BrowserHost | DOM text on pages where the user enabled translation. A canvas is not a DOM text node. |
 
-Core paths above refer to src/EnCn.LiveTranslator.Core. Use GameDetector → GameLibrary → TranslationRuntime → TranslationCoordinator → TranslationCache to trace the flow. TranslationProvider.cs defines the internal provider contract. ChatAdapter.cs contains the public API adapter. App controls are under src/EnCn.LiveTranslator.App.
+Core paths above refer to src/TranslatorLab.Core. Use GameDetector → GameLibrary → TranslationRuntime → TranslationCoordinator → TranslationCache to trace the flow. TranslationProvider.cs defines the internal provider contract. ChatAdapter.cs contains the public API adapter. App controls are under src/TranslatorLab.App.
 
 ## Adding an engine
 
