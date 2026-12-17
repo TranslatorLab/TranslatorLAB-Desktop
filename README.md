@@ -1,17 +1,29 @@
 # TranslatorLAB · 边玩边译
 
-**Translate games as you play, or build a language pack for your own Ren’Py project.** TranslatorLAB is a free, open-source Windows x64 app. Use a local model or choose an API for a session. The goal is to let players follow dialogue and choices without leaving the game, and give creators a translation they can review and share.
+## [⬇ 下载 Windows 版 · Download for Windows](https://github.com/TranslatorLab/TranslatorLAB-Desktop/releases/latest/download/TranslatorLAB-Windows-x64.zip)
 
-**边玩边译是一款免费开源的 Windows 游戏翻译工具。** 玩家可以用本机模型翻译对白和选项，也可以为当次游戏选择在线 API。Ren’Py 作者可以把自己的项目翻译成另一种语言，校对后导出独立语言包。
+**免费 · Windows 10 / 11 x64 · ZIP 805 MB · v1.4.131**　[下载备用页 · Release page](https://github.com/TranslatorLab/TranslatorLAB-Desktop/releases/latest)
 
-[Engine coverage · 引擎支持](ENGINES.md) · [Create a language pack · 制作语言包](CREATOR.md) · [Report a bug · 反馈问题](https://github.com/TranslatorLab/TranslatorLAB-Desktop/issues/new) · [Support development · 自愿赞助](https://ko-fi.com/translatorlab)
+边玩游戏，边看译文。支持翻译对白、选项和菜单，部分游戏还可以制作独立语言包。无需注册 GitHub 账号。
 
-> **1.4.131** · [What changed · 更新内容](RELEASE_NOTES_v1.4.131.md)  
-> [Signed updates](https://github.com/TranslatorLab/Updates) require a matching installed client. 增量补丁需要匹配的旧版客户端，不能单独安装。
+1. 点击上方下载，右键 ZIP 选择 **全部解压**，放到自己能写入的文件夹。
+2. 打开解压后的 **TranslatorLAB** 文件夹，双击 **`EnCn.LiveTranslator.exe`**，选择界面语言。
+3. 首次使用本地翻译时，点击 **下载模型**（默认模型另需约 1.13 GB）。下载完成后，选择游戏的启动文件，开始翻译。
 
-### Creator guides · 开发者语言包指南
+**Play with translated dialogue, choices and menus.** Download the ZIP above, extract the whole folder, then open **`TranslatorLAB/EnCn.LiveTranslator.exe`**. Choose your language. For local translation, download the default model in the app (about 1.13 GB), then choose your game executable. No GitHub account required.
+
+[支持哪些游戏？ · Supported engines](ENGINES.md) · [反馈问题 · Report a bug](https://github.com/TranslatorLab/TranslatorLAB-Desktop/issues/new) · [自愿赞助 · Support development](https://ko-fi.com/translatorlab)
+
+**已有旧版？** 打开「帮助 → 检查更新」。Getting an update? Open **Help → Check for updates**. [更新内容 · What's new](RELEASE_NOTES_v1.4.131.md)
+
+---
+
+## Creator guides · 开发者语言包指南
 
 [Ren’Py](CREATOR_RENPY.md) · [SDK dialogue tables](CREATOR_DIALOGUE.md) · [RPG Maker](CREATOR_RPGMAKER.md) · [Unity](CREATOR_UNITY.md) · [Godot](CREATOR_GODOT.md) · [Twine](CREATOR_TWINE.md) · [Standalone captions · 独立字幕](CREATOR_CAPTIONS.md)
+
+<details>
+<summary><strong>开发与贡献 · Developers and AI contributors</strong></summary>
 
 ## Where to contribute · 从哪里参与
 
@@ -37,14 +49,6 @@ Review the diff before opening a [pull request](https://github.com/TranslatorLab
 
 请在 PR 中附上测试命令和结果。不要把游戏文件、存档、密钥、私人日志或个人路径发给 AI 或提交到仓库。维护者负责审核合并及官方签名发布。反馈和贡献均免费，赞助完全自愿。欢迎按 GPL-3.0-only 分叉，请保留署名并明确标示非官方版本。
 
-## Start here
-
-* **Players** — The public update repository contains incremental patches. A patch alone cannot install the client. The source tree excludes large model weights, private runtimes and third-party game files.
-* **Ren’Py authors** — Choose a project, choose source and target languages, run offline translation and wait for completion. Use File → Export Ren’Py language pack. Extract the ZIP into a test copy of the same version, merge the game directory and verify the language menu. Check the reported conflicts before distribution.
-* **Translators** — Help label game menus or improve interface wording in [Languages](https://github.com/TranslatorLab/Languages). You can contribute a single button.
-* **Model authors** — Propose a model URL or contribute an adapter in [Models](https://github.com/TranslatorLab/Models). Never put API credentials in an issue.
-* **Engine developers** — Start with the [engine map](ENGINES.md) and a data-only fixture. A supported engine does not guarantee every game or engine version works.
-
 ## Build the desktop solution
 
 Use Windows x64, PowerShell and the .NET 8 SDK selected by global.json. Building the standalone viewer separately requires .NET 10 SDK 10.0.300 or a compatible feature band. Run its build from src/TranslatorLab.Captions. Restore NuGet packages and run from the repository root.
@@ -56,6 +60,8 @@ python -B -m unittest discover -s tests/bridge -p "test_*.py"
 ~~~
 
 The bridge suite also uses Node.js. Some historical probes skip when their optional fixtures are unavailable. The desktop build verifies the source and can run the UI preview. Building a full runtime distribution needs additional dependencies described in [BUILD.md](BUILD.md).
+
+</details>
 
 ## Privacy and governance
 
