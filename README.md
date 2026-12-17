@@ -1,18 +1,45 @@
-# TranslatorLAB · 边玩边译
+# TranslatorLAB 边玩边译 · Ren'Py & RPG Maker Game Translator
 
 ## [⬇ 下载 Windows 版 · Download for Windows](https://github.com/TranslatorLab/TranslatorLAB-Desktop/releases/latest/download/TranslatorLAB-Windows-x64.zip)
 
-**免费 · Windows 10 / 11 x64 · ZIP 805 MB · v1.4.131**　[下载备用页 · Release page](https://github.com/TranslatorLab/TranslatorLAB-Desktop/releases/latest)
+**免费 · Windows 10 / 11 x64 · ZIP 805 MB · v1.4.131**　[备用下载页 · Releases](https://github.com/TranslatorLab/TranslatorLAB-Desktop/releases/latest)
 
-边玩游戏，边看译文。支持翻译对白、选项和菜单，部分游戏还可以制作独立语言包。无需注册 GitHub 账号。
+**游戏没有中文？选项看不懂，不知道下一步该选什么？** 用 TranslatorLAB 边玩边翻译剧情对白、分支选项和部分菜单。支持 F95Zone（F95）和 Steam 上常见的 Ren’Py、RPG Maker MV/MZ 等引擎。下载本地模型后即可离线翻译。
 
-1. 点击上方下载，右键 ZIP 选择 **全部解压**，放到自己能写入的文件夹。
-2. 打开解压后的 **TranslatorLAB** 文件夹，双击 **`EnCn.LiveTranslator.exe`**，选择界面语言。
-3. 首次使用本地翻译时，点击 **下载模型**（默认模型另需约 1.13 GB）。下载完成后，选择游戏的启动文件，开始翻译。
+**Playing a visual novel without a translation?** Read dialogue, choices and menus in your language as you play. TranslatorLAB is a free Windows game translator for Ren'Py, RPG Maker MV/MZ and other engines used by games on F95Zone and Steam. Download the local AI model once to translate offline.
 
-**Play with translated dialogue, choices and menus.** Download the ZIP above, extract the whole folder, then open **`TranslatorLAB/EnCn.LiveTranslator.exe`**. Choose your language. For local translation, download the default model in the app (about 1.13 GB), then choose your game executable. No GitHub account required.
+**[查游戏名 · Tested games](GAMES.md)**　·　[查引擎 · Engines](#engines)　·　[反馈问题 · Report a bug](https://github.com/TranslatorLab/TranslatorLAB-Desktop/issues/new?template=compatibility.yml)　·　[自愿赞助 · Support](https://ko-fi.com/translatorlab)
 
-[支持哪些游戏？ · Supported engines](ENGINES.md) · [反馈问题 · Report a bug](https://github.com/TranslatorLab/TranslatorLAB-Desktop/issues/new) · [自愿赞助 · Support development](https://ko-fi.com/translatorlab)
+## 我玩的游戏能翻译吗？ · Will it work with my game?
+
+先在 [游戏索引](GAMES.md) 按 **Ctrl + F** 搜游戏名。没搜到也可以看下表，或直接选择游戏的启动文件试试。能否读取文字取决于游戏版本和制作方式。
+
+<a id="engines"></a>
+
+| 引擎 · Engine | 能帮你做什么？ · What can I translate? | 测试过的游戏举例 · Examples checked |
+| --- | --- | --- |
+| **Ren’Py (RenPy)** | 实时翻译对白、分支选项和部分界面。作者可导出独立语言包。Dialogue, choices, UI and language packs. | Desert Stalker · My Pleasure · A Wife and Mother · The Escort – Special Edition |
+| **RPG Maker MV / MZ** | 翻译事件对白、选项和部分任务文字。Event dialogue, choices and quest text. | Anna – Exciting Affection、退魔女神（均为 MV / both MV） |
+| **Unity Mono** | 读取兼容的界面文字，可制作离线词库。Supported UI text and offline dictionaries. | Cabin Corpse VN · Veil |
+| **Unity IL2CPP** | 部分版本支持直接读取，也可尝试画面字幕。Selected builds or screen captions. | Mode [LIFE] · Flower in the Night（字幕测试 / captions） |
+| **Godot** | 翻译部分界面和内嵌语言表。Selected UI and embedded language tables. | AsmodeusDesire |
+| **Twine 2 / SugarCube 2** | 为兼容的 HTML 互动故事制作译文。Translate compatible HTML stories. | [查看适用条件 · Check your story](CREATOR_TWINE.md) |
+
+以上游戏示例来自只读数据测试，未启动游戏。**[逐款查看测试范围和已知限制](GAMES.md)**。同一引擎的不同游戏可能使用不同插件、字体或封包。
+
+Examples are based on read-only data tests. See [what was checked for each game](GAMES.md) before assuming a particular version works.
+
+## 第一次怎么用？ · Quick start
+
+1. 下载 ZIP，右键选择 **全部解压**。无需 GitHub 账号。
+2. 打开 **TranslatorLAB** 文件夹，双击 **`EnCn.LiveTranslator.exe`**，选择界面语言。
+3. 点击 **下载模型**（默认模型另需约 1.13 GB），选好翻译语言，再选择游戏启动文件。
+
+Extract the ZIP, open **`TranslatorLAB/EnCn.LiveTranslator.exe`** and choose your language. Download the default model in the app (about 1.13 GB), choose your translation languages and select the game executable.
+
+**游戏能打开，但没有译文？** 试试「区域字幕」，框住对白区域。它从画面识别文字，适合无法直接读取的对白。字幕单独显示，不会替换画面里的原文。
+
+**No translation appears?** Select the dialogue area for screen OCR. Translations appear as separate captions.
 
 **已有旧版？** 打开「帮助 → 检查更新」。Getting an update? Open **Help → Check for updates**. [更新内容 · What's new](RELEASE_NOTES_v1.4.131.md)
 
