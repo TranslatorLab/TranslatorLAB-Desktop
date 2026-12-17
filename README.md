@@ -59,7 +59,9 @@ Extract the ZIP, open **`TranslatorLAB/TranslatorLAB.exe`** and choose your lang
 
 **旧版用户**：从 1.4.131 升级到 1.4.132 请下载上方 ZIP 并解压到新文件夹，保留旧目录和资料库。For 1.4.131 → 1.4.132, extract the full ZIP into a separate folder and keep the original installation.
 
-**检查后续更新** 打开「帮助 → 检查更新」。Getting an update? Open **Help → Check for updates**. [更新内容 · What's new](RELEASE_NOTES_v1.4.132.md)
+**1.4.134 字体修复补丁 · Font fix**　[GitHub 更新公告 / Release](https://github.com/TranslatorLab/Updates/releases/tag/v1.4.134)
+
+**检查后续更新** 打开「帮助 → 检查更新」。Getting an update? Open **Help → Check for updates**. [更新内容 · What's new](RELEASE_NOTES_v1.4.134.md)
 
 ---
 
@@ -163,3 +165,10 @@ Ordinary launches use local translation. Online model downloads and update check
 Contributions are reviewed by the maintainer. Donations fund maintenance and testing and are optional. No donation is required to report a bug or contribute code. No contributor payment is promised by opening a pull request.
 
 The project's original software is licensed under [GPL-3.0-only](LICENSE). Keep attribution and document modifications. Forks are welcome. Do not misrepresent a fork as an official release. See [NOTICE.txt](NOTICE.txt) and [SECURITY.md](SECURITY.md).
+
+
+## 参与 DLSS5 桥接开发 · Contribute to the DLSS5 bridge
+
+[场景与缓存 / Scenes](bridge/renpy8/dlss5.rpy) · [视频 / Video](bridge/renpy8/dlss5_video.rpy) · [引擎兼容 / Compatibility](bridge/renpy8/dlss5_compat.rpy) · [主机 / Host](tools/dlss5/host.py) · [开发与测试 / Guide](docs/DLSS5-bridge.md)
+
+欢迎提交能复现黑屏、切场中断、视频交接或输入问题的最小测试。运行桥接单元测试无需私有显卡运行库。

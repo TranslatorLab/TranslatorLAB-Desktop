@@ -3919,23 +3919,38 @@ init 999 python hide:
             except Exception:
                 pass
 
+        def _font_provider(self):
+            store = getattr(globals().get("renpy"), "store", None)
+            # An exported language may already own the TextSegment hook.
+            for key in ("_lt_native_languages", "_lt_live_fonts"):
+                provider = getattr(store, key, None)
+                if all(callable(getattr(provider, name, None)) for name in
+                       ("native_font_enabled", "language_font", "prepare_font_inventory", "install_font_resolver")):
+                    return provider
+            return None
+
         def _register_live_font_bridge(self):
             # The bridge lives in a hide block. Keep its weak reference on the
             # runtime resolver function, never in the game's save/store data.
             try:
-                native = getattr(getattr(globals().get("renpy"), "store", None), "_lt_native_languages", None)
+                native = self._font_provider()
                 enabled = getattr(native, "native_font_enabled", None)
                 if callable(enabled):
                     enabled.live_bridge = weakref.ref(self)
+                    if not getattr(self, "_live_fonts_ready", False):
+                        native.prepare_font_inventory()
+                        native.install_font_resolver()
+                        self._live_fonts_ready = True
+                        self._font_diagnostic("renpy_font_resolver_ready")
             except Exception:
-                pass
+                self._font_diagnostic("renpy_font_resolver_setup_failed")
 
         def _apply_font(self, widget):
             if not self.font or widget is None or not self._native_language_active():
                 return
             try:
                 self._register_live_font_bridge()
-                native = getattr(getattr(renpy, "store", None), "_lt_native_languages", None)
+                native = self._font_provider()
                 resolve = getattr(native, "language_font", None)
                 prepare = getattr(native, "prepare_font_inventory", None)
                 install = getattr(native, "install_font_resolver", None)

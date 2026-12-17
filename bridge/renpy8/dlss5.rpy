@@ -132,6 +132,7 @@ init 999 python hide:
                 self.asset_revision=0
                 self.frame_waiting=self.presentation_waiting=False
                 self.scene_wait_started=None
+                self.native_pending=False
                 self.committed_root=None
                 self.committed_marks=[]
                 self.story_assets=set()
@@ -152,7 +153,7 @@ init 999 python hide:
                     "resultAgeMs":[],"queueAgeMs":[],"cacheBytes":0,"sceneGeneration":0}
                 self.stats.update(transport="cpu",gpuSubmits=0,gpuCompleted=0,gpuDiscarded=0,
                     gpuBusy=0,gpuCopyMs=[],gpuWaitMs=[],gpuCpuPixelReadbacks=0)
-                self.stats.update(prefetchedImages=0,sceneWaits=0,atomicCommits=0,mediaLayers=0,uiImagesSkipped=0)
+                self.stats.update(prefetchedImages=0,sceneWaits=0,sceneTimeouts=0,retiredRoots=0,overflowFrames=0,skippedImages=0,atomicCommits=0,mediaLayers=0,uiImagesSkipped=0)
                 self.stats.update(processingWidth=1280,processingHeight=720,navigationBypasses=0)
                 self.stats.update(navigationResumeFrames=0)
                 self.stats.update(controlReadFailures=0,cancelledResults=0)
@@ -1047,13 +1048,10 @@ init 999 python hide:
                 record=self.asset_record(path,image)
                 self.track_image(path,image)
                 record["size"]=(width,height)
-                if path not in self.active_assets and len(self.active_assets)>=self.asset_capacity():
-                    self.fail("frame_size_unsupported","scene_admission","Visible artwork exceeds the bounded scene cache")
-                    return False
-                self.active_assets.add(path)
-                if record["disabled"]:
-                    self.fail("frame_capture_failed","image_prepare","Current artwork could not be prepared")
-                    return False
+                if record["disabled"]: return False
+                # Reserve only a bounded set during traversal. Cached leaves join
+                # during commit, where the complete visible set can be ranked.
+                if len(self.active_assets)<self.asset_capacity(): self.active_assets.add(path)
                 return True
 
             @staticmethod
@@ -1104,6 +1102,12 @@ init 999 python hide:
                 if ((renpy.display.video.fullscreen or self.movie_override)
                         and self.now()>=self.next_video_draw): renpy.game.interface.force_redraw=True
 
+            def skip_image(self,path,record):
+                record["disabled"]=True
+                self.stats["skippedImages"]+=1
+                self.invalidate_image(path)
+                self.redraw_needed=True
+
             def prefetch_step(self):
                 if not self.connected or self.error is not None or self.stopped or self.desired_paused or self.navigation_passthrough or not self.idle_slot(): return
                 for path in self.prefetch_candidates():
@@ -1115,9 +1119,7 @@ init 999 python hide:
                         width,height=int(round(original.width)),int(round(original.height))
                         record["size"]=(width,height)
                         if not (1<=width<=16384 and 1<=height<=16384 and width*height<=64*1024*1024):
-                            record["disabled"]=True
-                            if path in self.active_assets:
-                                self.fail("frame_size_unsupported","image_admission","Source artwork exceeds the image budget")
+                            self.skip_image(path,record)
                             continue
                         canvas,size=self.asset_canvas(original)
                         key=("asset",path)
@@ -1128,10 +1130,7 @@ init 999 python hide:
                         if submitted: self.stats["prefetchedImages"]+=1
                         return
                     except Exception:
-                        record["disabled"]=True
-                        if path in self.active_assets:
-                            self.fail("frame_capture_failed","image_prepare",type(_f_sys.exc_info()[1]).__name__)
-                        self.redraw_needed=True
+                        self.skip_image(path,record)
                     finally: self.capturing=False
 
             def submit_external_render(self,original,key,metadata,on_verified):
@@ -1202,7 +1201,10 @@ init 999 python hide:
                     render=self.attach_render_marker(render,_DlssProof(marks))
                 return render
 
-            def mark_waiting(self,render,assets=()):
+            def mark_waiting(self,original,assets=()):
+                # Never mutate a cached source or expose a transparent placeholder.
+                render=renpy.Render(original.width,original.height)
+                render.blit(original,(0,0),focus=True)
                 render=self.attach_render_marker(render,_DlssPending(assets))
                 self.frame_waiting=True
                 return render
@@ -1227,18 +1229,15 @@ init 999 python hide:
                     if layer is not None: self.invalidate_displayable(layer)
                 self.mark_root=self.mark_snapshot=None
 
-            def presentation_fault(self,stage,detail):
-                # A missing/stale result is a rendering failure, not permission to
-                # leave an empty scene or invisible choices on screen indefinitely.
-                self.fail("frame_timeout" if stage=="scene_wait" else "frame_capture_failed",stage,detail)
+            def retire_presentation(self):
+                self.stats["retiredRoots"]+=1
                 self.committed_root=None
                 self.committed_marks=[]
-                self.frame_marks=[]
-                self.presentation_waiting=self.frame_waiting=False
+                self.presentation_waiting=False
                 self.scene_wait_started=None
+                self.native_pending=True
                 _f_compat.set_presentation_waiting(False)
-                self.invalidate_layers()
-
+                self.redraw_needed=True
             def commit_root(self,root):
                 active=not self.desired_paused and not self.navigation_passthrough and not self.gpu_recovering and self.error is None and not self.stopped
                 self.collect_marks(root)
@@ -1250,19 +1249,31 @@ init 999 python hide:
                     self.frame_marks=[]
                     self.redraw_needed=True
                     self.stats["navigationResumeFrames"]+=1
-                self.presentation_waiting=active and self.frame_waiting and not self.menu_realtime and not self.movie_override
-                if self.presentation_waiting:
+                # Run after both fresh traversal and cached mark restoration.
+                capacity=self.asset_capacity()
+                overflow=len(self.active_assets)>capacity
+                if overflow:
+                    self.stats["overflowFrames"]+=1
+                    # Keep already enhanced leaves pinned. Remaining leaves retain
+                    # their pixels and can be admitted when another layer disappears.
+                    ranked=sorted(self.active_assets,key=lambda p:(self.asset_entry(p) is None,p))
+                    self.active_assets=set(ranked[:capacity])
+                pending=active and self.frame_waiting and not self.menu_realtime and not self.movie_override
+                if self.committed_root is not None and getattr(self.committed_root,"killed",False):
+                    self.retire_presentation()
+                if not pending:
+                    self.native_pending=False
+                elif overflow or self.committed_root is None:
+                    self.native_pending=True
+                elif not self.native_pending:
                     if self.scene_wait_started is None: self.scene_wait_started=self.now()
-                    if self.committed_root is not None and getattr(self.committed_root,"killed",False):
-                        self.presentation_fault("scene_cache","The engine released the previous presentation root")
-                        return root
                     if self.now()-self.scene_wait_started>=self.max_scene_wait:
-                        self.presentation_fault("scene_wait","Scene enhancement exceeded %.1fs; assets=%s; connected=%s; transport=%s; control=%s; controlSeen=%s; controlReadError=%s; submitted=%s; completed=%s; cancelled=%s" %
-                            (self.max_scene_wait,sorted(self.active_assets),self.connected,self.transport,self.control_revision,
-                                self.control_seen,self.control_read_error,self.stats["submitted"],self.stats["gpuCompleted"],self.stats["cancelledResults"]))
-                        return root
-                else:
-                    self.scene_wait_started=None
+                        self.stats["sceneTimeouts"]+=1
+                        self.native_pending=True
+                # Once the current scene is visible, never re-lock input while
+                # waiting for the same outstanding batch. Verified results still land.
+                self.presentation_waiting=pending and not self.native_pending
+                if not self.presentation_waiting: self.scene_wait_started=None
                 _f_compat.set_presentation_waiting(self.presentation_waiting)
                 if self.presentation_waiting:
                     self.stats["sceneWaits"]+=1
@@ -1275,7 +1286,7 @@ init 999 python hide:
                     self.committed_root=root
                     self.committed_marks=list(self.frame_marks)
                     self.story_assets=set(self.active_assets)
-                    if not resume_seed: self.stats["atomicCommits"]+=1
+                    if not resume_seed and not self.frame_waiting: self.stats["atomicCommits"]+=1
                 else:
                     self.committed_root=None
                     self.committed_marks=[]
@@ -1377,7 +1388,7 @@ init 999 python hide:
                 entry=self.cache.get(selected)
                 if entry is None:
                     self.frame_waiting=True
-                    return self.mark_waiting(renpy.Render(original.width,original.height)),None
+                    return self.mark_waiting(original),None
                 age=now-entry["captured"]
                 try:
                     result=self.render_entry(entry,original.width,original.height)
@@ -1472,10 +1483,6 @@ init 999 python hide:
                 self.frame_marks=marks
                 self.mark_root=root
                 self.mark_snapshot=(list(marks),set(self.active_assets),bool(self.frame_waiting),set(self.media_seen))
-                if len(self.active_assets)>self.asset_capacity() and not self.desired_paused:
-                    # Cached image leaves contribute their reservations here, too.
-                    # Do not leave a scene waiting forever for an impossible group.
-                    self.fail("frame_size_unsupported","scene_admission","Visible artwork exceeds the bounded scene cache")
 
             def did_draw(self):
                 revision,paused=self.frame_control if self.drawing else (self.control_revision,self.desired_paused)
@@ -1552,6 +1559,7 @@ init 999 python hide:
                     self.navigation_resume_pending=False
                     self.presentation_waiting=self.frame_waiting=False
                     self.scene_wait_started=None
+                    self.native_pending=False
                     self.invalidated_display_state=None
                     self.mark_root=self.mark_snapshot=None
                     self.media_choices={}
@@ -1600,6 +1608,7 @@ init 999 python hide:
                 self.media_seen=set()
                 self.presentation_waiting=False
                 self.scene_wait_started=None
+                self.native_pending=False
                 self.outbox=[]
                 if self.native is not None:
                     try: self.gpu_close()
@@ -1724,7 +1733,7 @@ init 999 python hide:
                 self.selected_render=result
                 if mode[0]=="assets":
                     _f_session.stats["mediaLayers"]+=1
-                    if _f_session.frame_waiting: renpy.redraw(self,_f_session.interval)
+                    if _f_session.frame_waiting and not _f_session.native_pending: renpy.redraw(self,_f_session.interval)
                 return result
 
         _f_session=None
@@ -1777,8 +1786,8 @@ init 999 python hide:
                                 result.depends_on(original,focus=True)
                                 layer=_f_session.media_layer.layer if _f_session.media_layer is not None else None
                                 return _f_session.register_render_marks(result,[dict(entry["answer"],target="asset",assetPath=path,mediaLayer=layer,fullscreen=False)])
-                            renpy.redraw(image,_f_session.interval)
-                            return _f_session.mark_waiting(renpy.Render(original.width,original.height),[path])
+                            if not _f_session.native_pending: renpy.redraw(image,_f_session.interval)
+                            return _f_session.mark_waiting(original,[path])
                     return original
                 renpy.display.im.Image.render=_f_image_render
                 renpy.display.im.ImageBase.render=_f_image_render
@@ -1816,7 +1825,7 @@ init 999 python hide:
                                 and not _f_session.navigation_passthrough and not _f_session.menu_realtime
                                 and not _f_session.gpu_recovering and _f_session.error is None and not _f_session.stopped):
                             if getattr(_f_session.committed_root,"killed",False):
-                                _f_session.presentation_fault("scene_cache","The engine released the cached focus presentation")
+                                _f_session.retire_presentation()
                                 return original
                             result=_f_session.present_root(_f_session.committed_root)
                             renpy.display.render.screen_render=result
@@ -1847,8 +1856,7 @@ init 999 python hide:
                     error_before=_f_session.error
                     result=_f_session.commit_root(original)
                     if error_before is None and _f_session.error is not None:
-                        # Rebuild raw leaves now, in this same frame. The first root
-                        # can contain empty pending leaves and cannot be the fallback.
+                        # Rebuild raw leaves now, in this same frame. Discard all enhanced leaves on terminal failure.
                         result=_f_session.render_root(_f_original_render,*args,**kwargs)
                     result=_f_notify(result)
                     renpy.display.render.screen_render=result

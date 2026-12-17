@@ -86,6 +86,22 @@ internal static class RenPyLanguageSupport
 
     // Keep screens/init outside tl/<language>: config.defer_tl_scripts may defer that directory.
     // No persistent/preferences writes or config.language/default_language changes are made.
+    // Share the exact export resolver with live sessions, without registering
+    // an exported language, menu, callbacks or changing game preferences.
+    internal static string LiveFontScript()
+    {
+        var text = MenuTemplate.ReplaceLineEndings("\n");
+        var init = text.IndexOf("    try:\n", StringComparison.Ordinal);
+        var names = text.IndexOf("    asset_languages =", StringComparison.Ordinal);
+        var fonts = text.IndexOf("    def private_character(", StringComparison.Ordinal);
+        var end = text.IndexOf("    def apply_gui_font(", StringComparison.Ordinal);
+        if (!(0 <= init && init < names && names < fonts && fonts < end))
+            throw new InvalidDataException("Incomplete Ren'Py font resolver.");
+        return "init -899 python in _lt_live_fonts:\n" +
+            text[init..names].Replace("latin_font = None", "latin_font = \"fonts/live_translator/NotoSans-Regular.ttf\"", StringComparison.Ordinal)
+            + text[fonts..end];
+    }
+
     private const string MenuTemplate = """
         # TranslatorLAB native language integration; managed support v2.
         # No overlay, always-shown screen, alternate picker, or automatic language change.
@@ -176,6 +192,14 @@ internal static class RenPyLanguageSupport
                     return _os.path.join(_font_dir, name)
                 if name in ("fonts/live_translator/NotoSansCJKsc-Regular.otf",
                             "fonts/live_translator/NotoSans-Regular.ttf"):
+                    # Live fonts are mounted on the external search path. Probe
+                    # the same file the engine sees, never the working directory.
+                    try:
+                        mounted = _r.loader.transfn(name)
+                        if mounted and _os.path.isfile(mounted):
+                            return mounted
+                    except Exception:
+                        pass
                     game_dir = _b.getattr(_r.config, "gamedir", None)
                     if game_dir:
                         return _os.path.join(game_dir, name)
@@ -322,8 +346,13 @@ internal static class RenPyLanguageSupport
                 if code in cache.routes:
                     return cache.routes[code]
                 selected = preferred_font(code)
-                if installed_has_character(selected, code) is False:
-                    candidates = script_candidates(code) + (font, latin_font, symbol_font, emoji_font,
+                coverage = installed_has_character(selected, code)
+                if coverage is False or (coverage is None and _b.getattr(_r.config, "gamedir", None)):
+                    # A Japanese Windows installation can have a partial CJK
+                    # face but no Chinese face. Prefer the verified SC fallback.
+                    target = _os.environ.get("EN_CN_LT_TARGET_LANGUAGE", "").lower().replace("_", "-")
+                    chinese = ("fonts/live_translator/NotoSansCJKsc-Regular.otf",) if target in ("zh-cn", "zh-hans", "zh") else ()
+                    candidates = script_candidates(code) + chinese + (font, latin_font, symbol_font, emoji_font,
                                   "msyh.ttc", "msjh.ttc", "YuGothR.ttc", "malgun.ttf",
                                   "segoeui.ttf", "arial.ttf", "tahoma.ttf", "seguisym.ttf", "seguiemj.ttf",
                                   "fonts/live_translator/NotoSansCJKsc-Regular.otf",

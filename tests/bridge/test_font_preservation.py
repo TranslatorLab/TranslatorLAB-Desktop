@@ -41,6 +41,25 @@ class FontPreservationTests(unittest.TestCase):
                 self.prefix = value
         return types.SimpleNamespace(style=Style(font))
 
+    def test_no_exported_language_installs_live_hook_before_first_widget(self):
+        store = self.bridge_namespace["renpy"].store
+        store._lt_live_fonts = store._lt_native_languages
+        del store._lt_native_languages
+        self.native.preferences.language = None
+        self.bridge.enabled = True
+        self.bridge._register_live_font_bridge()
+        self.assertTrue(self.bridge._live_fonts_ready)
+        self.assertTrue(store._lt_live_fonts.native_font_enabled())
+        hook = self.native.TextSegment.subsegment
+        self.bridge._register_live_font_bridge()
+        self.assertIs(hook, self.native.TextSegment.subsegment)
+        segment = self.native.TextSegment()
+        segment.font = "game.ttf"
+        self.assertEqual([(self.native.native_font, "中文"), ("game.ttf", "\ue001")],
+                         [(part.font, text) for part, text in segment.subsegment("中文\ue001")])
+        self.bridge.enabled = False
+        self.assertFalse(store._lt_live_fonts.native_font_enabled())
+
     def test_translated_text_keeps_original_markup_and_private_icons(self):
         for text in ("返回\ue001", "{b}返回\ue001{/b}", "{font=icons.ttf}\ue001{/font} Tiếng Việt"):
             self.assertEqual(text, self.bridge._display_text(text))
@@ -214,7 +233,7 @@ class FontPreservationTests(unittest.TestCase):
             self.assertEqual("fonts/live_translator/NotoSansCJKsc-Regular.otf", selected)
             self.assertTrue(ns["installed_has_character"](selected, ord("中")))
             group = ns["NativeFontGroup"]("icons.ttf")
-            self.assertEqual([(str(deployed / "NotoSansCJKsc-Regular.otf").replace("\\", "/"), "中"),
+            self.assertEqual([("fonts/live_translator/NotoSansCJKsc-Regular.otf", "中"),
                               ("icons.ttf", "\ue001")], list(group.segment("中\ue001")))
 
 

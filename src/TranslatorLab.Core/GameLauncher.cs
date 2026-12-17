@@ -118,6 +118,8 @@ internal sealed class GameLauncher
         }
 
         WindowsFontResolver.Apply(startInfo, settings.TargetLanguage);
+        if (game.Engine == GameEngineKind.RenPy && string.IsNullOrEmpty(startInfo.Environment["EN_CN_LT_FONT"]))
+            startInfo.Environment["EN_CN_LT_FONT"] = "fonts/live_translator/NotoSansCJKsc-Regular.otf";
         startInfo.Environment["EN_CN_LT_PORT"] = port.ToString(System.Globalization.CultureInfo.InvariantCulture);
         startInfo.Environment["EN_CN_LT_SOURCE_LANGUAGE"] = settings.SourceLanguage;
         startInfo.Environment["EN_CN_LT_TARGET_LANGUAGE"] = settings.TargetLanguage;
@@ -139,7 +141,14 @@ internal sealed class GameLauncher
         Directory.CreateDirectory(bridgeDirectory);
 
         var targetPath = Path.Combine(bridgeDirectory, "bridge.rpy");
-        CopyIfDifferent(sourcePath, targetPath);
+        // Also used by the DLSS5 session. Keep generated files outside the game.
+        var fonts = Path.Combine(bridgeDirectory, "fonts", "live_translator");
+        Directory.CreateDirectory(fonts);
+        foreach (var name in new[] { "NotoSansCJKsc-Regular.otf", "NotoSans-Regular.ttf", "OFL.txt", "NotoSans-OFL.txt" })
+            CopyIfDifferent(PackagePaths.ResolveResourceFile(Path.Combine("fonts", name)), Path.Combine(fonts, name));
+        var script = RenPyLanguageSupport.LiveFontScript() + "\n" + File.ReadAllText(sourcePath);
+        if (!File.Exists(targetPath) || File.ReadAllText(targetPath) != script)
+            File.WriteAllText(targetPath, script, new UTF8Encoding(false));
         var compiledPath = targetPath + "c";
         if (File.Exists(compiledPath))
         {

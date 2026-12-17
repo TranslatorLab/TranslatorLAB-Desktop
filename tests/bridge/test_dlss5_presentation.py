@@ -129,23 +129,88 @@ class PresentationTests(unittest.TestCase):
         second=Render();self.assertIs(second,self.session.commit_root(second))
         self.assertIsNone(self.session.scene_wait_started)
 
-    def test_lost_completion_fails_with_diagnostic_and_releases_input(self):
-        self.session.commit_root(Render())
-        self.session.commit_root(self.pending())
-        self.clock+=self.session.max_scene_wait+.01
-        self.session.commit_root(self.pending())
-        self.assertEqual('frame_timeout',self.session.error)
-        self.assertEqual('scene_wait',self.session.outbox[-1]['diagnosticStage'])
+    def assert_recovers(self):
+        self.assertIsNone(self.session.error)
         self.assertFalse(self.session.presentation_waiting)
-        self.assertIsNone(self.session.committed_root)
         self.assertFalse(self.waiting[-1])
+        self.assertFalse(self.session.outbox)
+        self.session.frame_waiting=False
+        self.session.active_assets.clear()
+        ready=Render()
+        proof=dict(assetPath="next.png",sequence=17)
+        ready.render_of.append(self.ns["_DlssProof"]([proof]))
+        self.assertIs(ready,self.session.commit_root(ready))
+        self.assertEqual([proof],self.session.committed_marks)
+        self.assertFalse(self.session.native_pending)
+        self.session.active_assets.clear()
+        self.assertIs(ready,self.session.commit_root(self.pending()))
+        self.assertTrue(self.session.presentation_waiting)
+
+    def test_late_result_releases_input_once_and_next_scene_can_enhance(self):
+        first=Render()
+        self.session.commit_root(first)
+        self.assertIs(first,self.session.commit_root(self.pending()))
+        self.clock+=self.session.max_scene_wait+.01
+        for unused in range(20):
+            current=self.pending()
+            self.assertIs(current,self.session.commit_root(current))
+            self.assertFalse(self.session.presentation_waiting)
+            self.clock+=1
+        self.assertEqual(1,self.session.stats['sceneTimeouts'])
+        self.assert_recovers()
 
     def test_engine_discarded_root_is_never_reused_as_a_blank_frame(self):
         first=Render();self.session.commit_root(first);first.killed=True
-        self.session.commit_root(self.pending())
-        self.assertEqual('frame_capture_failed',self.session.error)
-        self.assertEqual('scene_cache',self.session.outbox[-1]['diagnosticStage'])
-        self.assertIsNone(self.session.committed_root)
+        current=self.pending()
+        self.assertIs(current,self.session.commit_root(current))
+        self.assertEqual(1,self.session.stats['retiredRoots'])
+        self.assert_recovers()
+
+    def test_cold_pending_frame_has_real_pixels_without_false_proof(self):
+        original=Render()
+        current=self.session.mark_waiting(original,['art.png'])
+        self.assertIs(original,current.children[0][0])
+        self.assertFalse(original.render_of)
+        self.assertIs(current,self.session.commit_root(current))
+        self.assertFalse(self.session.frame_marks)
+        self.assert_recovers()
+
+    def test_cached_overflow_stays_bounded_and_later_admits_extra_art(self):
+        self.session.cache_limit=1
+        self.session.commit_root(Render())
+        self.session.asset_entry=lambda path: {} if path=='z.png' else None
+        current=self.session.mark_waiting(Render(),['a.png','z.png'])
+        for unused in range(5):
+            self.session.active_assets.clear()
+            self.session.frame_waiting=False
+            self.assertIs(current,self.session.commit_root(current))
+            self.assertEqual({'z.png'},self.session.active_assets)
+            self.assertFalse(self.session.presentation_waiting)
+        self.assertEqual(5,self.session.stats['overflowFrames'])
+        self.session.active_assets.clear()
+        next_root=self.session.mark_waiting(Render(),['a.png'])
+        self.assertIs(next_root,self.session.commit_root(next_root))
+        self.assertEqual({'a.png'},self.session.active_assets)
+        self.assert_recovers()
+
+    def test_bad_image_does_not_abort_preparation_of_next_image(self):
+        self.renpy.config.screen_width,self.renpy.config.screen_height=1280,720
+        self.session.transport='cpu'
+        self.session.asset_canvas=lambda original:(original,(1280,720))
+        calls=[]
+        self.session.capture_cpu_scene=lambda canvas,target,key,*args:calls.append(key) or True
+        for path in ('a.png','b.png','c.png'):
+            self.session.asset_record(path,path)
+            self.session.active_assets.add(path)
+        def prepare(image,*args):
+            if image=='a.png': raise ValueError('invalid art')
+            return Render(20000,1000) if image=='b.png' else Render()
+        self.ns['_f_image_original']=prepare
+        self.session.prefetch_step()
+        self.assertEqual([('asset','c.png')],calls)
+        self.assertEqual(2,self.session.stats['skippedImages'])
+        self.assertIsNone(self.session.error)
+        self.assertFalse(self.session.capturing)
 
     def test_native_memory_reset_retires_held_frame_before_engine_collection(self):
         first=Render();self.session.commit_root(first)

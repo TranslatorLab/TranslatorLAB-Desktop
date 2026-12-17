@@ -4,10 +4,10 @@
     <TargetFramework>net8.0-windows</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <Version>1.4.132</Version>
-    <AssemblyVersion>1.4.132.0</AssemblyVersion>
-    <FileVersion>1.4.132.0</FileVersion>
-    <InformationalVersion>1.4.132-winui3</InformationalVersion>
+    <Version>1.4.134</Version>
+    <AssemblyVersion>1.4.134.0</AssemblyVersion>
+    <FileVersion>1.4.134.0</FileVersion>
+    <InformationalVersion>1.4.134-winui3</InformationalVersion>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
   </PropertyGroup>
 

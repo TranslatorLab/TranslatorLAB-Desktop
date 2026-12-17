@@ -10,10 +10,12 @@ internal static class WindowsFontResolver
     {
         fontsDirectory ??= Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "Fonts");
         Face[] latin = [new("Segoe UI", "segoeui.ttf"),new("Arial", "arial.ttf"),new("Tahoma", "tahoma.ttf")];
-        Face[] regional = targetLanguage.Replace('_','-').ToLowerInvariant().Split('-')[0] switch
+        var tag = targetLanguage.Replace('_','-').ToLowerInvariant();
+        Face[] regional = tag.Split('-')[0] switch
         {
             "ja" => [new("Yu Gothic", "YuGothR.ttc"),new("Meiryo", "meiryo.ttc"),new("Microsoft YaHei", "msyh.ttc")],
             "ko" => [new("Malgun Gothic", "malgun.ttf"),new("Microsoft YaHei", "msyh.ttc")],
+            "zh" when tag is "zh-tw" or "zh-hk" or "zh-hant" => [new("Microsoft JhengHei", "msjh.ttc"),new("Microsoft YaHei", "msyh.ttc")],
             "zh" => [new("Microsoft YaHei", "msyh.ttc"),new("Microsoft JhengHei", "msjh.ttc"),new("SimSun", "simsun.ttc")],
             "hi" or "mr" or "bn" or "gu" or "ta" or "te" => [new("Nirmala UI", "Nirmala.ttc"),new("Nirmala UI", "Nirmala.ttf")],
             "th" or "km" => [new("Leelawadee UI", "LeelawUI.ttf")],

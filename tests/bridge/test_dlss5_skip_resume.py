@@ -141,7 +141,7 @@ class SkipResumeTests(unittest.TestCase):
         self.renpy.redraw = lambda *args: None
         self.session.frame_waiting = False
         waiting = self.ns['_f_image_render'](image, 1280, 720, 0, 0)
-        self.assertFalse(waiting.children)
+        self.assertIs(original,waiting.children[0][0])
         self.assertIs(result, self.session.commit_root(waiting))
         enhanced = self.native()
         self.session.asset_entry = lambda path: {'answer': {'sequence': 1}}
