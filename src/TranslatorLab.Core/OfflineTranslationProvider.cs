@@ -184,6 +184,8 @@ internal sealed class OfflineTextPlan
                         : Regex.Replace(item.Text, Regex.Escape(item.ProtectedPlaceholderPrefix) + "[0-9]+__", " "),
                         GameTranslationContext.UtteranceCharacters),
             } : null;
+            if (context is not null && item.Kind == "name")
+                context = new GameTranslationContext(Kind: "name");
             result._parts.Add(item.Id, parts);
             foreach (var span in spans)
             {

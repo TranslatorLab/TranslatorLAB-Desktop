@@ -511,7 +511,7 @@ internal sealed class BridgeServer : IAsyncDisposable
                             || string.IsNullOrEmpty(lookup.Text)
                             || lookup.Text.Length > MaximumTextLength
                             || ExceedsLength(lookup.Context, MaximumContextLength)
-                            || (lookup.Kind is not "dialogue" and not "menu" and not "ui"))
+                            || (lookup.Kind is not "dialogue" and not "menu" and not "ui" and not "name"))
                         {
                             continue;
                         }
@@ -557,7 +557,7 @@ internal sealed class BridgeServer : IAsyncDisposable
                     }
 
                     if (string.Equals(lookup.Type, "capture", StringComparison.Ordinal)
-                        && (lookup.Kind is "dialogue" or "menu" or "ui"))
+                        && (lookup.Kind is "dialogue" or "menu" or "ui" or "name"))
                     {
                         if (!AcceptsLanguage(lookup) || !languageState.AcceptsContext(lookup.Context)) continue;
                         DebugMessage?.Invoke($"捕获 [{lookup.Kind}] {lookup.Text}");
@@ -601,7 +601,7 @@ internal sealed class BridgeServer : IAsyncDisposable
                     if (!string.Equals(lookup.Type, "lookup", StringComparison.Ordinal)
                         || string.IsNullOrWhiteSpace(lookup.Id)
                         || lookup.Id.Length > MaximumMessageIdLength
-                        || (lookup.Kind is not "dialogue" and not "menu" and not "ui"))
+                        || (lookup.Kind is not "dialogue" and not "menu" and not "ui" and not "name"))
                     {
                         continue;
                     }
@@ -872,7 +872,7 @@ internal sealed class BridgeServer : IAsyncDisposable
             ? $"（应用 {applied}/{total}，失败 {failed}）"
             : string.Empty;
         var identity = id.Length > 0 ? $" ID={id}" : string.Empty;
-        var kind = lookup.Kind is "dialogue" or "menu" or "ui"
+        var kind = lookup.Kind is "dialogue" or "menu" or "ui" or "name"
             ? $" [{lookup.Kind}]"
             : string.Empty;
         var detail = reason.Length > 0 ? "，原因：" + reason : string.Empty;
@@ -880,12 +880,12 @@ internal sealed class BridgeServer : IAsyncDisposable
         var traceId = cacheReceipt ? null : receipt.TraceId;
         var text = lookup.Text.Length > 0 ? lookup.Text : receipt.Text;
         var context = lookup.Context.Length > 0 ? lookup.Context : receipt.Context;
-        var receiptKind = lookup.Kind is "dialogue" or "menu" or "ui"
+        var receiptKind = lookup.Kind is "dialogue" or "menu" or "ui" or "name"
             ? lookup.Kind
             : receipt.Kind;
         var textId = cacheReceipt
             && text.Length > 0
-            && receiptKind is "dialogue" or "menu" or "ui"
+            && receiptKind is "dialogue" or "menu" or "ui" or "name"
                 ? _coordinator.TextId(receiptKind, text, context)
                 : receipt.TextId;
         IReadOnlyDictionary<string, long> timelineCounts = cacheReceipt

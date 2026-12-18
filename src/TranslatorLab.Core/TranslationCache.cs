@@ -156,6 +156,7 @@ internal sealed partial class TranslationCache
             // first legacy-only session must eventually create native source.
             document.RequiresSave = true;
         }
+        RejectedLabelCount = QuarantineLeakedLines(document, path, nativeStore, originalJson, originalLegacyJson);
         RejectedLanguageEntryCount = QuarantineWrongLanguageEntries(document, path, nativeStore,
             originalJson, originalLegacyJson);
         if (repairRpgMakerText && document.RpgMakerTextSyntaxVersion < RpgMakerTextSyntax.Version)
@@ -169,6 +170,7 @@ internal sealed partial class TranslationCache
         _rpgMakerTextSyntaxVersion = document.RpgMakerTextSyntaxVersion;
         _entries = document.Entries;
         _qualities = document.Qualities;
+        foreach (var key in _entries.Keys) IndexName(key);
         _sharedUi = document.SharedUi;
         _contentRevision = Math.Max(0, document.Revision);
         _mutationVersion = Math.Max(0, document.Revision);
@@ -179,6 +181,7 @@ internal sealed partial class TranslationCache
 
     public string Path => _path;
     public RenPyNativeTranslationStore? NativeStore => _nativeStore;
+    internal int RejectedLabelCount { get; }
     public int RejectedLanguageEntryCount { get; }
     public bool UsesRpgMakerTextSyntax { get; }
     public int RejectedRpgMakerEntryCount { get; }
@@ -469,6 +472,7 @@ internal sealed partial class TranslationCache
         out string translation)
     {
         Recall(sourceLanguage, targetLanguage, kind, context, text);
+        RecallCharacter(sourceLanguage, targetLanguage, kind, context, text);
         lock (_gate)
         {
             if (TryGetSharedUi(sourceLanguage, targetLanguage, kind, context, text, out translation)) return true;
@@ -501,6 +505,7 @@ internal sealed partial class TranslationCache
         out CachedTranslation translation)
     {
         Recall(sourceLanguage, targetLanguage, kind, context, text);
+        RecallCharacter(sourceLanguage, targetLanguage, kind, context, text);
         lock (_gate)
         {
             if (TryGetSharedUi(sourceLanguage, targetLanguage, kind, context, text, out var shared))
@@ -558,7 +563,7 @@ internal sealed partial class TranslationCache
         lock (_gate)
         {
             var key = Key(sourceLanguage, targetLanguage, kind, context, text);
-            if (!IsSafeOwnedRenPyTranslation(key, translation))
+            if (LeakedLine(key, translation, quality) || !IsSafeOwnedRenPyTranslation(key, translation))
             {
                 var retained = _entries.TryGetValue(key, out var existing)
                     && IsSafeOwnedRenPyTranslation(key, existing);
@@ -627,6 +632,7 @@ internal sealed partial class TranslationCache
                     Revision: _contentRevision);
             }
 
+            if (kind == "name") IndexName(key);
             publication = new CacheTranslationPublication(
                 key, IsDisplayable(translation, quality), _mutationVersion, quality);
             observers = TranslationPublished;
@@ -656,6 +662,7 @@ internal sealed partial class TranslationCache
             }
 
             _entries[key] = translation;
+            IndexName(key);
             _qualities[key] = TranslationResultQuality.CodexFinal;
             _mutationVersion++;
             _contentRevision++;
@@ -688,6 +695,7 @@ internal sealed partial class TranslationCache
                 return false;
             }
 
+            IndexName(key, true);
             _qualities.Remove(key);
             _mutationVersion++;
             _contentRevision++;
@@ -1126,12 +1134,11 @@ internal sealed partial class TranslationCache
                           && Enum.IsDefined(recordedQuality)
                 ? recordedQuality
                 : TranslationResultQuality.CodexFinal;
+            // A scene id can collapse, but native languages remain separate.
+            var canonical = Key(parts[0], parts[1], parts[2], parts.Length == 5 ? parts[3] : "", parts[^1]);
             candidates.Add(new NameMigrationCandidate(
-                pair.Key,
-                Key(parts[0], parts[1], parts[2], parts[^1]),
-                pair.Value,
-                quality,
-                IsContextual: parts.Length == 5));
+                pair.Key, canonical, pair.Value, quality,
+                IsContextual: parts.Length == 5 && pair.Key != canonical));
         }
 
         var changed = false;

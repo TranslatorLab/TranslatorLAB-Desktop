@@ -1,5 +1,23 @@
 [
   {
+    "Version": "1.4.136",
+    "Date": "2026-12-18",
+    "Text": {
+      "zh-Hans": [
+        "修复部分游戏里角色名字反复显示整句对白的问题。",
+        "打开游戏时自动检查旧译文，备份并隔离混入对白的异常姓名和短标签，保留正常译文。"
+      ],
+      "zh-Hant": [
+        "修正部分遊戲中角色名字反覆顯示整句對白的問題。",
+        "開啟遊戲時自動檢查舊譯文，備份並隔離混入對白的異常姓名與短標籤，保留正常譯文。"
+      ],
+      "en": [
+        "Fixed a problem where an entire line of dialogue could appear in place of a character’s name.",
+        "When a game opens, TranslatorLAB checks saved translations and backs up affected entries before isolating names and short labels that contain stray dialogue."
+      ]
+    }
+  },
+  {
     "Version": "1.4.135",
     "Date": "2026-12-18",
     "Text": {

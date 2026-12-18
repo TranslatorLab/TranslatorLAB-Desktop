@@ -3123,6 +3123,7 @@ internal sealed class TranslationRuntime : IAsyncDisposable
 
     private static bool IsInteractiveProgressKind(string kind) =>
         string.Equals(kind, "menu", StringComparison.Ordinal)
+        || string.Equals(kind, "name", StringComparison.Ordinal)
         || string.Equals(kind, "ui", StringComparison.Ordinal);
 
     private static CatalogSourceAnchor SelectMinimumOrdinalAnchor(
@@ -3533,7 +3534,7 @@ internal sealed class TranslationRuntime : IAsyncDisposable
             start = 3;
         }
         else if (parts.Length != 5 || parts[0] != "v1") return false;
-        if (parts[start] is not ("dialogue" or "menu" or "ui" or "script"))
+        if (parts[start] is not ("dialogue" or "menu" or "ui" or "name" or "script"))
         {
             return false;
         }

@@ -2658,8 +2658,9 @@ internal sealed class TranslationCoordinator : IAsyncDisposable
                         + GameTranslationContext.Visible(term.Target, 80) + "; ";
                     if (hint.Length + pair.Length <= GameTranslationContext.TermCharacters) hint.Append(pair);
                 }
-                items = items.Select(item => item with { GameContext = item.GameContext! with
-                    { Terms = hint.ToString().TrimEnd() } }).ToArray();
+                items = items.Select(item => item with { GameContext = item.Kind == "name"
+                    ? new GameTranslationContext(Kind: "name")
+                    : item.GameContext! with { Terms = hint.ToString().TrimEnd() } }).ToArray();
                 _timeline?.Record("game_context_prepared", new TranslationTimelineFields(
                     Outcome: "game-context-v2", Counts: new Dictionary<string, long>
                     {

@@ -179,12 +179,32 @@ def request_languages(request):
     return source, target
 
 
+def label_leak(text, result, kind):
+    if kind not in ('name', 'ui') or len(text) > 40 or not any(c.isalpha() for c in text):
+        return False
+    if any(c in text for c in ':：\n{}[]!?。！？'):
+        return False
+    if kind == 'ui' and len(text.split()) != 1:
+        return False
+    parts = re.split(r'[:：﹕\n]', result, maxsplit=1)
+    if len(parts) == 2 and len(parts[0]) <= 96:
+        tail = parts[1].strip()
+        if len(tail) >= max(10 if kind == 'name' else 16, 2 * len(text)) and any(
+                ch in tail for ch in '。！？!?….।؟۔։｡'):
+            return True
+    return kind == 'name' and len(result) >= max(18, len(text) * 3) and any(
+        ch in result for ch in '。！？!?…।؟۔։｡')
+
+
 def game_prompt(text, context, source_language='auto', target_language='zh-CN'):
     context = dict(context)
     native = context.get('native_language')
     if (source_language != 'auto' or not isinstance(native, str)
             or re.fullmatch(r'[A-Za-z_][A-Za-z0-9_-]{0,63}', native) is None):
         context.pop('native_language', None)
+    if context.get('kind') == 'name':
+        return ('只将这个角色名译为' + LANGUAGES[target_language] +
+                '，只输出姓名。不要附带对白、冒号或解释。不确定时保留原名。\n' + text)
     reference = json.dumps(context, ensure_ascii=False, separators=(',', ':'))
     target_name = LANGUAGES[target_language]
     rules = GAME_TRANSLATION_RULES.replace('简体中文', target_name).replace('中文语境', '目标语言语境')
@@ -485,11 +505,13 @@ class HyMt:
                 if cancelled.is_set():
                     return None
                 kind = None if contexts is None else contexts[index].get('kind')
-                boundary_mismatch = prompt_boundary_mismatch(text, result)
+                boundary_mismatch = prompt_boundary_mismatch(text, result) or label_leak(text, result, kind)
                 language_mismatch = target_script_mismatch(text, result, target_language, kind)
                 if not boundary_mismatch and not language_mismatch:
                     return result
                 if attempt == 1:
+                    if label_leak(text, result, kind):
+                        return text
                     raise ValueError('INVALID_OUTPUT' if boundary_mismatch else 'TARGET_LANGUAGE')
                 # Exactly one retry, with only the current source fragment.
                 # Do not repeat leaked prompt boundaries or biased references.

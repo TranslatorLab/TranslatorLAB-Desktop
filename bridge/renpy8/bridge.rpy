@@ -393,7 +393,8 @@ init 999 python hide:
             for kind, candidates in by_kind.items():
                 legacy = _lt_python_set(value for length, value in candidates.values() if length == 4)
                 values = _lt_python_set(value for length, value in candidates.values())
-                all_values.update(values)
+                if kind != "name":
+                    all_values.update(values)
                 accepted = legacy if legacy else values
                 key = kind + "\x1f" + text
                 result.pop(key, None)
@@ -529,7 +530,7 @@ init 999 python hide:
                 canonical = self._canonical_key_text(text)
                 if not value:
                     value = self.cache_by_text.get(kind + "\x1f" + canonical)
-                if not value:
+                if not value and kind != "name":
                     value = self.cache_by_text.get("*\x1f" + canonical)
                 if not value and kind in ("menu", "dialogue"):
                     value = getattr(self, "_base_captions", {}).get((kind, canonical))
@@ -874,7 +875,7 @@ init 999 python hide:
             self._report_native_language_state()
             if not self.directory_mode or not self.runtime_progress_path:
                 return False
-            if kind not in ("dialogue", "menu", "ui"):
+            if kind not in ("dialogue", "menu", "ui", "name"):
                 return False
             text = self._canonical_key_text(text)
             context = self._native_context(self._canonical_key_text(context)) or ""
@@ -3282,8 +3283,8 @@ init 999 python hide:
                 widget = reference() if callable(reference) else None
                 source = binding.get("source")
                 menu_binding = binding.get("kind") == "menu"
-                cached = (self._cached("menu", source, binding.get("context"))
-                          if menu_binding else self._cached_ui(source, binding.get("system_menu", False)))
+                cached = (self._cached(binding["kind"], source, binding.get("context"))
+                          if binding.get("kind") in ("menu", "name") else self._cached_ui(source, binding.get("system_menu", False)))
                 if (menu_binding and widget is not None and cached is not None
                         and cached != binding.get("translation") and now >= binding.get("retry_not_before", 0.0)
                         and self._screen_menu_binding_active(binding)
@@ -3302,7 +3303,7 @@ init 999 python hide:
                         or self._ui_current_text(widget) != binding.get("expected")):
                     continue
                 self._report_capture(
-                    "menu" if menu_binding else "ui", source,
+                    "menu" if menu_binding else binding.get("kind", "ui"), source,
                     binding.get("context") if menu_binding else None, None, None,
                     binding.get("node_id") or "renpy-visible-ui-heartbeat", "current-screen")
                 binding["next_capture_at"] = now + self.capture_heartbeat_interval
@@ -3748,6 +3749,30 @@ init 999 python hide:
                     self._apply_ui_binding(binding, cached)
             return True
 
+        def _speaker_label(self, widget, source):
+            # Roles are supplied by the actual say screen, not guessed from
+            # capitalization. Never evaluate a character expression.
+            if (not source or len(source) > 96 or self._system_menu_active()
+                    or self.menu_depth or not self.current_dialogue
+                    or any(ch in source for ch in "\n\r[]{}")):
+                return False
+            try:
+                if renpy.get_widget("say", "who") is widget:
+                    return True
+            except Exception:
+                pass
+            speaker = self.current_dialogue.get("speaker_display")
+            if not isinstance(speaker, _lt_text_types) or not speaker.strip():
+                return False
+            if speaker.strip().lower() != source.strip().lower():
+                return False
+            try:
+                if renpy.get_screen("history") is not None:
+                    return False
+            except Exception:
+                pass
+            return self.current_dialogue.get("source") != source
+
         def _observe_ui_widget(self, widget):
             if (not self._native_language_active() or self.ui_apply_depth
                     or self.ui_capture_depth
@@ -3812,6 +3837,21 @@ init 999 python hide:
                 actual_source
                 if self._eligible_ui_text(actual_source)
                 else parameter_source)
+            if (self._eligible_ui_text(actual_source)
+                    and self._speaker_label(widget, actual_source)):
+                binding = self._register_ui_binding(widget, generation, actual_source, actual)
+                if binding is None:
+                    return
+                binding["kind"] = "name"
+                location = source_hint or "renpy-speaker"
+                self._record_runtime_progress("name", actual_source, None, location)
+                self._report_capture("name", actual_source, None, None, None, location, "current-screen")
+                cached = self._cached("name", actual_source)
+                if cached is not None:
+                    self._apply_ui_binding(binding, cached)
+                else:
+                    self._request("name", actual_source, None, None, None, location, "current-screen", "live")
+                return
             if self._eligible_ui_text(progress_source):
                 self._record_ui_progress_once(
                     widget, generation, progress_source, None,
@@ -3921,7 +3961,7 @@ init 999 python hide:
                 pass
             if acknowledge:
                 self._report_translation_applied(
-                    "cache", "menu" if menu_binding else "ui", source,
+                    "cache", "menu" if menu_binding else binding.get("kind", "ui"), source,
                     binding.get("context") if menu_binding else None,
                     "applied", 1, 1, 0, "cache")
             return True
@@ -3935,8 +3975,8 @@ init 999 python hide:
                     if reference() is None:
                         self.ui_bindings.pop(widget_id, None)
                         continue
-                    cached = (self._cached("menu", binding.get("source"), binding.get("context"))
-                              if binding.get("kind") == "menu" else self._cached_ui(binding.get("source"), binding.get("system_menu", False)))
+                    cached = (self._cached(binding["kind"], binding.get("source"), binding.get("context"))
+                              if binding.get("kind") in ("menu", "name") else self._cached_ui(binding.get("source"), binding.get("system_menu", False)))
                     binding["checked_state"] = self.cache_state
                     if cached is not None and cached != binding.get("translation"):
                         if not self._apply_ui_binding(binding, cached):

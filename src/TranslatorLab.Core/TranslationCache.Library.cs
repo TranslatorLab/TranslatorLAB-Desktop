@@ -106,6 +106,8 @@ internal sealed partial class TranslationCache
             if (conflicts.Count > 0) progress?.Report($"发现 {conflicts.Count} 条历史译文差异，已保留候选记录。");
         }
         cache._memory = Load(path);
+        if (cache.RejectedLabelCount > 0)
+            progress?.Report($"已备份并隔离 {cache.RejectedLabelCount} 条混入对白的标签，遇到时重新翻译。");
         return cache;
     }
 
@@ -174,6 +176,7 @@ internal sealed partial class TranslationCache
             foreach (var item in _entries) copy._entries[item.Key] = item.Value;
             foreach (var item in _qualities) copy._qualities[item.Key] = item.Value;
             foreach (var item in _sharedUi) copy._sharedUi[item.Key] = item.Value;
+            foreach (var key in copy._entries.Keys) copy.IndexName(key);
             copy._contentRevision = _contentRevision;
         }
         return copy;

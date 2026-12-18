@@ -59,9 +59,9 @@ Extract the ZIP, open **`TranslatorLAB/TranslatorLAB.exe`** and choose your lang
 
 **旧版用户**：从 1.4.131 升级到 1.4.132 请下载上方 ZIP 并解压到新文件夹，保留旧目录和资料库。For 1.4.131 → 1.4.132, extract the full ZIP into a separate folder and keep the original installation.
 
-**1.4.135 快进选项补丁 · Ctrl-skip choices**　[GitHub 更新公告 / Release](https://github.com/TranslatorLab/Updates/releases/tag/v1.4.135)
+**1.4.136 角色姓名修复 · Character names**　[GitHub 更新公告 / Release](https://github.com/TranslatorLab/Updates/releases/tag/v1.4.136)
 
-**检查后续更新** 打开「帮助 → 检查更新」。Getting an update? Open **Help → Check for updates**. [更新内容 · What's new](RELEASE_NOTES_v1.4.135.md)
+**检查后续更新** 打开「帮助 → 检查更新」。Getting an update? Open **Help → Check for updates**. [更新内容 · What's new](RELEASE_NOTES_v1.4.136.md)
 
 ---
 

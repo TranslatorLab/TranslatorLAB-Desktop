@@ -15,6 +15,32 @@ def context(previous='', speaker='Victoria', terms='', kind='dialogue'):
 
 
 class HyGamePromptTests(unittest.TestCase):
+    def test_name_prompt_is_separate_from_story_and_retries_once(self):
+        for final, expected in [('安娜', '安娜'), ('安娜：我不想再继续等了，你现在要离开吗？', 'ANNA')]:
+            backend = object.__new__(worker.HyMt)
+            prompts = []
+            def http(path, payload):
+                if path == '/tokenize':
+                    return {'tokens': [1] * 60}
+                prompts.append(payload['messages'][0]['content'])
+                answer = '安娜：已经很晚了，为什么你还要在这里等他呢？' if len(prompts) == 1 else final
+                return {'choices': [{'finish_reason': 'stop', 'message': {'content': answer}}]}
+            backend._http = http
+            result = backend.translate(['ANNA'], threading.Event(),
+                contexts=[context('The other room.', terms='Robert = Bob', kind='name')])
+            self.assertEqual([expected], result)
+            self.assertEqual(2, len(prompts))
+            for prompt in prompts:
+                self.assertIn('ANNA', prompt)
+                self.assertNotIn('The other room.', prompt)
+                self.assertNotIn('Robert', prompt)
+
+    def test_names_do_not_reject_real_dialogue(self):
+        for kind in ('dialogue', 'menu', None):
+            self.assertFalse(worker.label_leak('OK', 'Sam: We can still get there before the last train leaves.', kind))
+        self.assertTrue(worker.label_leak('Мария', 'Maria: Have you seen the new station?', 'ui'))
+        self.assertFalse(worker.label_leak('A', 'Alexandra de la Fontaine', 'name'))
+
     def test_game_request_keeps_reference_separate_from_current_output(self):
         backend = object.__new__(worker.HyMt)
         calls = []

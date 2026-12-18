@@ -51,8 +51,11 @@ internal static class GameNameTerminology
         IReadOnlyList<TranslationRequestItem> items)
     {
         ArgumentNullException.ThrowIfNull(cache);
+        var scopes = items.Select(item => TranslationCache.IdentityContext("name", item.Context))
+            .Distinct(StringComparer.Ordinal).Take(2).ToArray();
+        if (scopes.Length != 1) return Array.Empty<GameNameTerm>();
         return ResolveWithLookup(settings, items, source =>
-            cache.TryGetEntry(settings.SourceLanguage, settings.TargetLanguage, "name", source, out var entry)
+            cache.TryGetEntry(settings.SourceLanguage, settings.TargetLanguage, "name", scopes[0], source, out var entry)
                 ? entry
                 : null);
     }
