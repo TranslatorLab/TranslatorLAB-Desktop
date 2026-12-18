@@ -17,6 +17,13 @@ internal static class GitHubFeed
         Parse(repo.AbsoluteUri);
         if(repo.AbsoluteUri=="https://github.com/TranslatorLab/Models/" && name=="catalog.json" && version==null)
             return new Uri(repo,"releases/latest/download/catalog.json");
+        if(repo.AbsoluteUri=="https://github.com/TranslatorLab/Glossary/")
+        {
+            if(version==null && name=="glossary.json")return new Uri(repo,"releases/latest/download/glossary.json");
+            if(version!=null && Regex.IsMatch(version,@"\A1\.[0-9]{1,5}\.[0-9]{1,5}\z") &&
+               Regex.IsMatch(name,@"\A(?:[a-z]{2,3}|zh-CN|zh-TW)\.json\z"))return new Uri(repo,"releases/download/v"+version+"/"+name);
+            throw new InvalidDataException("Invalid glossary asset.");
+        }
         if(repo.AbsoluteUri=="https://github.com/TranslatorLab/Languages/")
         {
             if(version==null && name=="languages.json")return new Uri(repo,"releases/latest/download/languages.json");

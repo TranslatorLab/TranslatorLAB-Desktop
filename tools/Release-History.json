@@ -1,5 +1,23 @@
 [
   {
+    "Version": "1.4.138",
+    "Date": "2026-12-18",
+    "Text": {
+      "zh-Hans": [
+        "新增 220 条简中游戏术语，减少内容选项、剧情路线和任务中的误译。",
+        "术语可独立更新。打开游戏时会先备份再纠正已确认的机器误译，保留人工译文。"
+      ],
+      "zh-Hant": [
+        "新增 220 條簡中遊戲術語，減少選項、劇情路線和任務中的誤譯。",
+        "術語可獨立更新。開啟遊戲時會先備份再修正已確認的機器誤譯，保留人工譯文。"
+      ],
+      "en": [
+        "Added 220 English terms for Simplified Chinese game translation, covering content options, story routes and quests.",
+        "The glossary updates separately. Known machine errors are backed up and corrected when a game opens. Human translations stay intact."
+      ]
+    }
+  },
+  {
     "Version": "1.4.137",
     "Date": "2026-12-18",
     "Text": {

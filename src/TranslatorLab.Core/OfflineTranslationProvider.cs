@@ -216,6 +216,8 @@ internal sealed class OfflineTextPlan
                     parts.Add(new(chunk[..leading]));
                     var fragmentContext = context is not null && context.Utterance == text
                         ? context with { Utterance = "" } : context;
+                    if (fragmentContext is not null && fragmentContext.Kind!="name")
+                        fragmentContext=fragmentContext with { Terms=GameGlossary.Hint(sourceLanguage,targetLanguage,text,fragmentContext.Terms) };
                     var identity = (text, fragmentContext, browserContext);
                     // A repeated browser piece can have different immediate neighbours even
                     // inside one original DOM node. Keep those references and positions distinct.

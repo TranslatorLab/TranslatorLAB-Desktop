@@ -2,8 +2,8 @@
 1 RT_MANIFEST "Launcher.manifest"
 1 ICON "Logo.ico"
 1 VERSIONINFO
- FILEVERSION 1,4,137,0
- PRODUCTVERSION 1,4,137,0
+ FILEVERSION 1,4,138,0
+ PRODUCTVERSION 1,4,138,0
  FILEFLAGSMASK 0x3fL
  FILEFLAGS 0
  FILEOS VOS_NT_WINDOWS32
@@ -16,12 +16,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "TranslatorLAB\0"
             VALUE "FileDescription", "TranslatorLAB Launcher\0"
-      VALUE "FileVersion", "1.4.137.0\0"
+      VALUE "FileVersion", "1.4.138.0\0"
             VALUE "LegalCopyright", "Copyright (c) TranslatorLAB\0"
             VALUE "InternalName", "TranslatorLab.Launcher\0"
             VALUE "OriginalFilename", "TranslatorLAB.exe\0"
             VALUE "ProductName", "TranslatorLAB\0"
-      VALUE "ProductVersion", "1.4.137\0"
+      VALUE "ProductVersion", "1.4.138\0"
         END
     END
     BLOCK "VarFileInfo"

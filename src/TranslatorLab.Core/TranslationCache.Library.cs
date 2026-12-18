@@ -106,6 +106,7 @@ internal sealed partial class TranslationCache
             if (conflicts.Count > 0) progress?.Report($"发现 {conflicts.Count} 条历史译文差异，已保留候选记录。");
         }
         cache._memory = Load(path);
+        cache.RepairGlossary(source,target,token);
         if (cache.RejectedLabelCount > 0)
             progress?.Report($"已备份并隔离 {cache.RejectedLabelCount} 条混入对白的标签，遇到时重新翻译。");
         return cache;

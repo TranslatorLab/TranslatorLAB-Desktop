@@ -563,6 +563,8 @@ internal sealed partial class TranslationCache
         lock (_gate)
         {
             var key = Key(sourceLanguage, targetLanguage, kind, context, text);
+            if (quality == TranslationResultQuality.MachineDraft)
+                translation = GameGlossary.Correct(sourceLanguage,targetLanguage,kind,text,translation);
             if (LeakedLine(key, translation, quality) || !IsSafeOwnedRenPyTranslation(key, translation))
             {
                 var retained = _entries.TryGetValue(key, out var existing)

@@ -74,7 +74,11 @@ public partial class MainWindow
                 await Task.Delay(3000,stop.Token);
                 while(!stop.IsCancellationRequested && !_closingRequested)
                 {
-                    if(BackgroundChecksEnabled && CanUpdate) await CheckReleaseAsync(true);
+                    if(BackgroundChecksEnabled)
+                    {
+                        _ = GlossaryFeed.Refresh(SelectedTag(TargetLanguageComboBox,"zh-CN"),stop.Token);
+                        if(CanUpdate) await CheckReleaseAsync(true);
+                    }
                     if(await wake.WaitAsync(TimeSpan.FromMinutes(Random.Shared.Next(30,61)),stop.Token))
                     {
                         await Task.Delay(TimeSpan.FromSeconds(Random.Shared.Next(15,46)),stop.Token);
