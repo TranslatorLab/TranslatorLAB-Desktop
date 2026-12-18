@@ -15,6 +15,7 @@ internal sealed record NewsEntry(string Version,string Date,Dictionary<string,st
 internal sealed record ReleaseBulletin(string Channel,long Serial,long Expires,string Latest,
     string Notes,Dictionary<string,UpdateOffer> Offers)
 {
+    public string? Recovery {get;init;}
     public NewsEntry[]? History {get;init;}
     internal IEnumerable<NewsEntry> Recent()
     {

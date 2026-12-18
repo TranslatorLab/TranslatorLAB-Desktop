@@ -11,6 +11,19 @@ internal sealed class UpdateClient(string root, string version, Uri feed)
     internal async Task<ReleaseBulletin> BulletinAsync(CancellationToken token) =>
         ReleaseBulletin.Accept(await DownloadJsonAsync("bulletin.json",token));
 
+    internal async Task<RecoveryPlan?> PlanAsync(ReleaseBulletin bulletin,CancellationToken token)
+    {
+        if(bulletin.Recovery==null)return null;
+        using var response=await GitHubFeed.GetAsync(Http,feed,RecoveryMap.FileName,bulletin.Latest,token);
+        response.EnsureSuccessStatusCode();
+        await response.Content.LoadIntoBufferAsync(RecoveryMap.Limit).WaitAsync(token);
+        byte[] raw=await response.Content.ReadAsByteArrayAsync(token);
+        if(RecoveryMap.Digest(raw)!=bulletin.Recovery)throw new InvalidDataException("Recovery index mismatch.");
+        return new RecoveryPlan(root,version,bulletin.Latest,raw,(name,tag,start,end,ct)=>
+            GitHubFeed.GetAsync(Http,name.EndsWith(".zip",StringComparison.Ordinal)?
+                GitHubFeed.Parse("https://github.com/TranslatorLab/TranslatorLAB-Desktop/"):feed,name,tag,ct,start,end),token);
+    }
+
     internal async Task<(ReleaseDelta Delta,byte[] Json)?> CheckAsync(CancellationToken token,
         ReleaseBulletin bulletin)
     {
@@ -112,7 +125,9 @@ internal sealed class UpdateClient(string root, string version, Uri feed)
             foreach(var path in Directory.GetFiles(work))
             {
                 var name=Path.GetFileName(path);
-                if(name is "createdump.exe" or "release.json" or "package.delta" or "owned.new" or "plan.txt" or "result.txt"
+                if(name is "Updater.files" or "repair.json" or "changes.json" or "journal.json" or "owned.new.bak"
+                    || System.Text.RegularExpressions.Regex.IsMatch(name,@"^[0-9a-f]{32}\.stage$")
+                    || name is "createdump.exe" or "release.json" or "package.delta" or "owned.new" or "plan.txt" or "result.txt"
                     || System.Text.RegularExpressions.Regex.IsMatch(name,@"^\d+\.new(\.bak)?$")
                     || name.EndsWith(".dll",StringComparison.OrdinalIgnoreCase)
                     || name.StartsWith("TranslatorLab.Updater.",StringComparison.OrdinalIgnoreCase)) File.Delete(path);

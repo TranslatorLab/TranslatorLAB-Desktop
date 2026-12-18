@@ -66,7 +66,7 @@ def draft(repo,version,files):
 def reviewed_history(path,version):
     from datetime import date
     entries=json.loads(path.read_text('utf-8-sig'))
-    if not isinstance(entries,list) or not 1<=len(entries)<=50:raise ValueError('Invalid release history')
+    if not isinstance(entries,list) or not entries:raise ValueError('Invalid release history')
     languages=('zh-Hans','zh-Hant','en')
     for item in entries:
         if set(item)!={'Version','Date','Text'} or set(item['Text'])!=set(languages):
@@ -81,7 +81,7 @@ def reviewed_history(path,version):
     entries.sort(key=lambda item:(item['Date'],tuple(map(int,item['Version'].split('.')))),reverse=True)
     if entries[0]['Version']!=version or len({e['Version'] for e in entries})!=len(entries):raise ValueError('Review latest version')
     summary='\n\n'.join('\n'.join('• '+line for line in entries[0]['Text'][lang]) for lang in languages)
-    return entries,summary
+    return entries[:50],summary
 
 def publish(args):
     if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9-]{0,38}/(?!\.{1,2}$)[A-Za-z0-9_.-]{1,100}',args.repo):
@@ -128,9 +128,19 @@ def publish(args):
             if digest(packet.read_bytes())!=release['Hash'] or packet.stat().st_size!=release['Size']:
                 raise ValueError('Corrupt patch')
             pending.extend([packet,out/(base+'.json')])
+    recovery={}
+    if getattr(args,'recovery_base',None):
+        if tuple(map(int,args.version.split('.')))>(1,4,140) and not args.previous_map:
+            raise ValueError('Supply --previous-map from the previous signed release')
+        assets,checksum=runpy.run_path(str(TOOLS/'Recovery-Map.py'))['build'](
+            args,out,sign,encode,digest,pub,delta)
+        pending.extend(assets)
+        recovery['Recovery']=checksum
+    elif args.new and args.repo.lower()=='translatorlab/updates' and tuple(map(int,args.version.split('.')))>=(1,4,140):
+        raise ValueError('Supply --recovery-base and retain the previous signed graph')
     now=int(time.time())
     payload=encode(dict(Channel='TranslatorLAB/stable/v1',Serial=now,Expires=now+90*86400,
-                        Latest=args.version,Notes=notes,Offers=offers,History=history))
+                        Latest=args.version,Notes=notes,Offers=offers,History=history,**recovery))
     signed=encode(dict(Payload=base64.b64encode(payload).decode(),Signature=sign(b'TranslatorLAB bulletin v1\n'+payload)))
     if len(signed)>65536:raise ValueError('Too many offers')
     notice=out/'bulletin.json'
@@ -147,6 +157,9 @@ if __name__=='__main__':
     news=parser.add_mutually_exclusive_group(required=True)
     news.add_argument('--notes',type=Path)
     news.add_argument('--history',type=Path)
+    parser.add_argument('--recovery-base',type=Path,help='Original public v1.4.132 ZIP')
+    parser.add_argument('--previous-map',type=Path,help='Previous signed repair.json')
+    parser.add_argument('--relay-feed',type=Path,action='append',default=[])
     parser.add_argument('--old',type=Path,action='append',default=[])
     parser.add_argument('--new',type=Path)
     parser.add_argument('--repo',required=True)

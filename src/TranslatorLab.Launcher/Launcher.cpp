@@ -37,6 +37,29 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR arguments, int)
         return ShowLaunchError(ERROR_BAD_PATHNAME, nullptr);
     *separator = L'\0';
 
+    // An interrupted transaction must be recovered before loading a mixed WinUI runtime.
+    if (wcslen(executablePath) + 64 >= PathCapacity)
+        return ShowLaunchError(ERROR_FILENAME_EXCED_RANGE, nullptr);
+    wcscpy_s(workingDirectory, executablePath);
+    wcscat_s(workingDirectory, L"\\diagnostics\\update.pending");
+    if (GetFileAttributesW(workingDirectory) != INVALID_FILE_ATTRIBUTES)
+    {
+        wcscpy_s(workingDirectory, executablePath);
+        wcscat_s(workingDirectory, AppDirectory);
+        wcscpy_s(executablePath, workingDirectory);
+        wcscat_s(executablePath, L"\\TranslatorLab.Updater.exe");
+        _snwprintf_s(commandLine, _countof(commandLine), _TRUNCATE, L"\"%ls\" --recover", executablePath);
+        STARTUPINFOW startup{};
+        startup.cb = sizeof(startup);
+        PROCESS_INFORMATION child{};
+        if (!CreateProcessW(executablePath, commandLine, nullptr, nullptr, FALSE, 0,
+            nullptr, workingDirectory, &startup, &child))
+            return ShowLaunchError(GetLastError(), executablePath);
+        CloseHandle(child.hThread);
+        CloseHandle(child.hProcess);
+        return 0;
+    }
+
     const size_t rootLength = wcslen(executablePath);
     const size_t directoryLength = rootLength + wcslen(AppDirectory);
     const size_t targetLength = directoryLength + wcslen(AppFileName);

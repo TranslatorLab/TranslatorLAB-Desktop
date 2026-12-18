@@ -41,6 +41,12 @@ public partial class MainWindow
         if(_previewMode)return;
         await Task.Yield();
         if(_windowClosed || _closingRequested)return;
+        string? health=Environment.GetEnvironmentVariable("TRANSLATORLAB_READY_EVENT");
+        if(health!=null && health.StartsWith("TranslatorLAB.Ready.",StringComparison.Ordinal))
+        {
+            Environment.SetEnvironmentVariable("TRANSLATORLAB_READY_EVENT",null);
+            if(EventWaitHandle.TryOpenExisting(health,out var ready))using(ready)ready.Set();
+        }
         AutoUpdateMenu.IsChecked=File.Exists(AutoFile);
         if(!_languageConfirmed)
         {
@@ -176,11 +182,21 @@ public partial class MainWindow
                 await UpdateDialog(UiText("更新公告"),NewsContent(bulletin)).ShowAsync();
                 return;
             }
-            if(quiet && (!BackgroundChecksEnabled || Version.Parse(bulletin.Latest)<Version.Parse(CurrentBuild)))return;
-            var offer=await Task.Run(()=>client.CheckAsync(timeout.Token,bulletin));
+            if(quiet && !BackgroundChecksEnabled)return;
+            if(Version.Parse(bulletin.Latest)<Version.Parse(CurrentBuild))return;
+            if(quiet && bulletin.Latest==CurrentBuild && bulletin.Seen)return;
+            if(quiet && File.Exists(Path.Combine(InstallRoot,"diagnostics","rollback-"+bulletin.Latest+".txt")))
+            {
+                UpdateStatus(UiText("更新未完成")+" · "+UiText("检查更新"));
+                return;
+            }
+            timeout.CancelAfter(TimeSpan.FromMinutes(3));
+            var plan=bulletin.Recovery!=null && (!quiet || bulletin.Latest!=CurrentBuild)
+                ? await Task.Run(()=>client.PlanAsync(bulletin,timeout.Token)) : null;
+            var offer=plan==null ? await Task.Run(()=>client.CheckAsync(timeout.Token,bulletin)) : null;
             if(quiet && !BackgroundChecksEnabled)return;
             if(_windowClosed || _closingRequested) return;
-            if(offer==null)
+            if(offer==null && plan?.Needed!=true)
             {
                 if(quiet && (bulletin.Seen || !CanUpdate || !RootGrid.IsLoaded)) return;
                 var notice=UpdateDialog(UiText("更新公告"),NewsContent(bulletin,UiText("当前没有可用的增量更新。")));
@@ -189,8 +205,9 @@ public partial class MainWindow
                 bulletin.MarkOpened();
                 return;
             }
-            var (delta,json)=offer.Value;
-            var available=UiText("发现新版本")+" "+delta.To+" · "+SizeText(delta.Size);
+            long bytes=plan?.Size ?? offer!.Value.Delta.Size;
+            var available=(bulletin.Latest==CurrentBuild?"🛠 "+UiText("检查更新"):UiText("发现新版本"))+" "+bulletin.Latest+" · "+SizeText(bytes);
+            if(plan?.Hops>1)available+=" · ×"+plan.Hops;
             UpdateMenu.Text=available;
             if(!quiet) UpdateStatus(available);
             if(quiet && (bulletin.Seen || !CanUpdate || !RootGrid.IsLoaded)) {UpdateStatus(available+" · "+UiText("帮助"));return;}
@@ -205,10 +222,10 @@ public partial class MainWindow
             quiet=false;
             using var cancel=new CancellationTokenSource(TimeSpan.FromMinutes(30));
             var panel=new StackPanel {Spacing=12,MinWidth=300};
-            var label=new TextBlock {Text="0 KB / "+SizeText(delta.Size)};
-            var bar=new ProgressBar {Maximum=delta.Size,Minimum=0};
+            var label=new TextBlock {Text="0 KB / "+SizeText(bytes)};
+            var bar=new ProgressBar {Maximum=bytes,Minimum=0};
             panel.Children.Add(label);panel.Children.Add(bar);
-            var progress=new Progress<long>(n=>{bar.Value=n;label.Text=$"{SizeText(n)} / {SizeText(delta.Size)}   {100d*n/delta.Size:F0}%";});
+            var progress=new Progress<long>(n=>{bar.Value=n;label.Text=$"{SizeText(n)} / {SizeText(bytes)}   {100d*n/bytes:F0}%";});
             var dialog=UpdateDialog(available,panel);
             dialog.CloseButtonText=UiText("取消");
             dialog.CloseButtonClick+=(_,_)=>cancel.Cancel();
@@ -218,7 +235,7 @@ public partial class MainWindow
             string? work=null;
             try
             {
-                try { work=await Task.Run(()=>client.PrepareAsync(json,progress,cancel.Token)); }
+                try { work=await Task.Run(()=>plan!=null ? plan.Prepare(progress,cancel.Token) : client.PrepareAsync(offer!.Value.Json,progress,cancel.Token)); }
                 finally { finished=true;dialog.Hide();await showing; }
                 if(cancel.IsCancellationRequested || !CanUpdate) return;
                 if(!automatic && await UpdateDialog(available,UiText("下载校验通过。现在退出翻译器，安装后自动重新打开。"),"安装并重启").ShowAsync()!=ContentDialogResult.Primary) return;

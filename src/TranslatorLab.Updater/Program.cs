@@ -6,6 +6,11 @@ using TranslatorLab.App;
 using static TranslatorLab.App.UpdateProtocol;
 
 var work = new DirectoryInfo(AppContext.BaseDirectory);
+if(args.Length==1 && args[0] is "--recover" or "--restore")
+{
+    try { RecoveryInstall.RestartRecovery(work,args[0]=="--restore");return 0; }
+    catch(Exception error){MessageBox(0,error.Message,"TranslatorLAB recovery",16);return 1;}
+}
 if (args.Length != 1 || !int.TryParse(args[0],out int pid) || !work.Name.StartsWith(".update-")
     || !Guid.TryParseExact(work.Name[8..],"N",out _) || work.Attributes.HasFlag(FileAttributes.ReparsePoint)) return 2;
 string root = work.Parent!.FullName;
@@ -23,6 +28,15 @@ try
     exited = true;
     using var lease = new FileStream(Path.Combine(root,".update.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite,
         FileShare.None,1,FileOptions.DeleteOnClose);
+    if(File.Exists(Safe(work.FullName,RecoveryMap.FileName)))
+    {
+        var map=RecoveryMap.Read(File.ReadAllBytes(Safe(work.FullName,RecoveryMap.FileName)));
+        var current=FileVersionInfo.GetVersionInfo(Safe(root,"app/TranslatorLab.App.dll")).FileVersion!;
+        if(Version.Parse(map.Version)<Version.Parse(Version.Parse(current).ToString(3)))throw new InvalidDataException();
+        RecoveryInstall.Commit(root,work.FullName,()=>RecoveryInstall.StartAndCheck(root));
+        File.WriteAllText(result,"Installed "+map.Version);
+        return 0;
+    }
     var version = FileVersionInfo.GetVersionInfo(launcher).FileVersion!;
     var delta = Read(File.ReadAllBytes(Path.Combine(work.FullName,"release.json")),Version.Parse(version).ToString(3));
     if (Hash(Safe(root,Checksums)) != delta.Index) throw new IOException("Different installation. No changes applied.");
@@ -36,8 +50,14 @@ try
 catch(Exception ex)
 {
     File.WriteAllText(result,ex.ToString());
+    if(exited && ex is not AggregateException && !File.Exists(Safe(root,"diagnostics/update.pending")) && File.Exists(Path.Combine(work.FullName,RecoveryMap.FileName)))
+    {
+        Process.Start(new ProcessStartInfo(launcher){WorkingDirectory=root,UseShellExecute=false});
+        MessageBox(0,"已保留原版本 / Previous version retained.\n"+result+"\n"+ex.Message,"TranslatorLAB",16);
+        return 1;
+    }
     MessageBox(0,"更新未完成。请查看 / Update failed. See\n"+result+"\n"+ex.Message,"TranslatorLAB",16);
-    if (!exited || ex is AggregateException) return 1;
+    if (!exited || ex is AggregateException || File.Exists(Safe(root,"diagnostics/update.pending"))) return 1;
 }
 Process.Start(new ProcessStartInfo(launcher){WorkingDirectory=root,UseShellExecute=false});
 return 0;
