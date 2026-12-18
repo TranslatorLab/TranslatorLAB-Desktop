@@ -4470,7 +4470,22 @@ init 999 python hide:
                 try:
                     return original(*tuple(call_args), **call_kwargs)
                 finally:
-                    if not keep_for_menu:
+                    # Ren'Py can also emit a non-interacting Say immediately
+                    # before a menu (a question spoken by a character).
+                    pending = bridge.current_dialogue
+                    if keep_for_menu and pending is not None:
+                        pending["question_node"] = node
+                    elif (not interact and pending is not None and node is not None
+                          and node.__class__.__name__ in ("Say", "TranslateSay")
+                          and not getattr(node, "interact", True)):
+                        following = getattr(node, "next", None)
+                        if following is not None and following.__class__.__name__ == "EndTranslate":
+                            following = getattr(following, "next", None)
+                        if following is not None and following.__class__.__name__ == "Menu":
+                            pending["question_node"] = following
+                        else:
+                            bridge.current_dialogue = None
+                    else:
                         bridge.current_dialogue = None
 
             wrapped_say._en_cn_live_translator_say = True
@@ -4860,7 +4875,17 @@ init 999 python hide:
                     return original(*args, **kwargs)
                 top_level = bridge.menu_depth == 0
                 if top_level:
-                    bridge.current_dialogue = None
+                    # Keep only the prompt rendered for this exact menu. Its
+                    # cache identity stays dialogue, including native scope.
+                    pending = bridge.current_dialogue
+                    owner = pending.get("question_node") if pending else None
+                    if owner is not None and owner is bridge._current_ast_node():
+                        location = bridge._node_id(owner, {}, "#menu:narration")
+                        if location:
+                            pending["node_id"] = location
+                        pending["next_capture_at"] = 0.0
+                    else:
+                        bridge.current_dialogue = None
                     bridge._clear_menu_context()
                 bridge.menu_depth += 1
                 try:

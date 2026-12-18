@@ -1582,13 +1582,14 @@ internal sealed class TranslationRuntime : IAsyncDisposable
                 if (playback.Choice && handledChoice != playback.ChangedAt)
                 {
                     handledChoice = playback.ChangedAt;
-                    if (latestFocusUpdate?.CurrentScreen.Any(x => x.Observation.Kind == "menu") != true)
+                    if (latestFocusUpdate?.CurrentScreen.Any(x => x.Observation.Kind == "menu" || IsChoicePrompt(x.Observation)) != true)
                     {
                         latestFocusUpdate = null;
                         focusSettler.DiscardPending();
                     }
                     foreach (var obsolete in candidates.Values.Where(x => !x.InFlight
-                        && x.Priority == RuntimeMissWorkPriority.Immediate && x.Kind == "dialogue").ToArray())
+                        && x.Priority == RuntimeMissWorkPriority.Immediate && x.Kind == "dialogue"
+                        && !IsChoicePromptLocation(x.Node)).ToArray())
                         candidates.Remove(obsolete.Key);
                 }
                 focusSettler.Hold(playback.HoldLive, playback.ChangedAt);
@@ -1973,7 +1974,7 @@ internal sealed class TranslationRuntime : IAsyncDisposable
                     }
 
                     foreach (var resolved in bufferGate.BlocksLive(DateTimeOffset.UtcNow)
-                                 ? [] : focusUpdateToApply.CurrentScreen.Where(x => !playback.Choice || x.Observation.Kind != "dialogue"))
+                                 ? [] : focusUpdateToApply.CurrentScreen.Where(x => !playback.Choice || IsChoiceContent(x.Observation)))
                     {
                         AddOrPromoteCurrentCandidate(
                             resolved.Observation,
@@ -2003,7 +2004,7 @@ internal sealed class TranslationRuntime : IAsyncDisposable
                 // A stopped player's current sentence is Live immediately; only its future window
                 // waits for the 500 ms quiet period. Fast-forward's intermediate frames stay observations.
                 if (focusSettler.HasPending && latestFocusUpdate is not null && !bufferGate.BlocksLive(DateTimeOffset.UtcNow))
-                    foreach (var resolved in latestFocusUpdate.CurrentScreen.Where(value => !playback.Choice || value.Observation.Kind != "dialogue").Where(value => value.Observation.ScreenId.Length == 0
+                    foreach (var resolved in latestFocusUpdate.CurrentScreen.Where(value => !playback.Choice || IsChoiceContent(value.Observation)).Where(value => value.Observation.ScreenId.Length == 0
                         || _rpgMakerScreens.IsLatest(value.Observation.ScreenId, value.Observation.ScreenRevision)))
                         AddOrPromoteCurrentCandidate(resolved.Observation,
                             resolved.Anchor?.Batch.Source ?? "current-screen", resolved.Anchor?.Ordinal ?? -1,
@@ -3066,6 +3067,16 @@ internal sealed class TranslationRuntime : IAsyncDisposable
         return SelectMinimumOrdinalAnchor(currentGroup);
     }
 
+    private const string MenuNarration = "#menu:narration";
+    private static bool IsChoicePromptLocation(string location) =>
+        location.Length > MenuNarration.Length && location.EndsWith(MenuNarration, StringComparison.Ordinal);
+
+    private static bool IsChoicePrompt(RuntimeProgressEntry row) =>
+        row.Kind == "dialogue" && IsChoicePromptLocation(row.Location);
+
+    private static bool IsChoiceContent(RuntimeProgressEntry row) =>
+        row.Kind != "dialogue" || IsChoicePrompt(row);
+
     internal static IReadOnlyList<RuntimeResolvedProgressEntry> SelectCurrentScreenProgress(
         IReadOnlyList<RuntimeResolvedProgressEntry> observations)
     {
@@ -3092,13 +3103,20 @@ internal sealed class TranslationRuntime : IAsyncDisposable
             // A later menu/UI event supersedes dialogue history from the same
             // poll or initial tail. Keep all newly visible non-dialogue items
             // after that boundary because one screen can span several sources.
-            return observations
-                .Where(value => value.Sequence > latestDialogueSequence
-                                && !string.Equals(
-                                    value.Observation.Kind,
-                                    "dialogue",
-                                    StringComparison.Ordinal))
-                .ToArray();
+            var prompt = observations.LastOrDefault(x =>
+                x.Sequence == latestDialogueSequence && IsChoicePrompt(x.Observation));
+            if (prompt is not null)
+            {
+                // A live prompt and choices share the same Ren'Py AST menu.
+                // A newer menu must not inherit the previous question.
+                var prefix = prompt.Observation.Location[..^"narration".Length];
+                var lastMenu = observations.Where(x => x.Sequence > latestDialogueSequence
+                    && x.Observation.Kind == "menu").MaxBy(x => x.Sequence);
+                if (lastMenu is not null && !lastMenu.Observation.Location.StartsWith(prefix, StringComparison.Ordinal))
+                    prompt = null;
+            }
+            return observations.Where(value => value == prompt
+                || value.Sequence > latestDialogueSequence && value.Observation.Kind != "dialogue").ToArray();
         }
 
         return observations

@@ -9,6 +9,45 @@ namespace TranslatorLab.App.Tests;
 public sealed class NativeLanguageSwitchRuntimeTests
 {
     [Fact]
+    public void MenuNarrationStaysWithOwnChoicesButNotWithNextMenu()
+    {
+        static TranslationRuntime.RuntimeResolvedProgressEntry Row(int seq, string kind, string node) =>
+            new(new(kind, "Text", "", "game/story.rpy:" + node), null, seq);
+        var previous = Row(1, "dialogue", "9#say");
+        var prompt = Row(2, "dialogue", "10#menu:narration");
+        var yes = Row(3, "menu", "10#menu:1");
+        var no = Row(4, "menu", "10#menu:2");
+        var other = Row(5, "menu", "11#menu:1");
+        Assert.Equal(new[] { prompt, yes, no },
+            TranslationRuntime.SelectCurrentScreenProgress([previous, prompt, yes, no]));
+        Assert.Equal(new[] { other },
+            TranslationRuntime.SelectCurrentScreenProgress([prompt, other]));
+    }
+
+    [Fact]
+    public async Task HeldChoiceRecoversQuestionEvenWhenCaptionsArriveFirst()
+    {
+        await using var fixture = new Fixture();
+        await fixture.Start();
+        const string layer = "live_translator_schinese_from_auto";
+        await fixture.State(layer, 1);
+        await fixture.WaitState(1);
+        await fixture.Send(new { type="playback_state", version=1, skipping=true,
+            waiting_input=true, waiting_choice=true, language_session_id="native-session", language_revision=1 });
+        await fixture.Menu("Open", 1);
+        await fixture.Menu("Return", 1);
+        await fixture.WaitCached("Open");
+        await fixture.WaitCached("Return");
+        const string location = "game/story.rpy:1#menu:narration";
+        var context = RenPyNativeLanguageContext.Scope(layer, "renpy:" + location);
+        for (var i = 0; i < 2; i++)
+            await fixture.Send(new { type="capture", id="prompt" + i, kind="dialogue", text="Open the door?",
+                context, node_id=location, branch_path="current", language_session_id="native-session", language_revision=1 });
+        await Until(() => fixture.Cache.TryGet("auto", "zh-CN", "dialogue", context, "Open the door?", out _));
+        Assert.Single(fixture.Provider.Starts.Where(text => text == "Open the door?"));
+    }
+
+    [Fact]
     public async Task HeldCtrlTranslatesBothVisibleChoicesWithoutRollbackOrKeyUp()
     {
         await using var fixture = new Fixture();

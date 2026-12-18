@@ -1,5 +1,23 @@
 [
   {
+    "Version": "1.4.137",
+    "Date": "2026-12-18",
+    "Text": {
+      "zh-Hans": [
+        "修复部分 Ren’Py 游戏中选项已翻译、问题却仍显示原文的情况。",
+        "按住 Ctrl 快进到选择页时，翻译器会继续补译当前问题和选项，无需滚轮回退。"
+      ],
+      "zh-Hant": [
+        "修正部分 Ren’Py 遊戲中選項已翻譯、問題卻仍顯示原文的情況。",
+        "按住 Ctrl 快轉到選擇畫面時，翻譯器會繼續補譯目前的問題和選項，無需用滾輪回退。"
+      ],
+      "en": [
+        "Fixed missing question text when the choices were already translated in some Ren’Py games.",
+        "Hold Ctrl to skip to a choice. The question and options keep translating without having to roll back."
+      ]
+    }
+  },
+  {
     "Version": "1.4.136",
     "Date": "2026-12-18",
     "Text": {

@@ -12,6 +12,25 @@ class PlaybackStateTests(unittest.TestCase):
         bridge.outbound = queue.Queue()
         return namespace, bridge
 
+    def test_menu_preserves_only_its_own_question_and_releases_it_on_exit(self):
+        ns, bridge = self.make_bridge()
+        owner = object()
+        bridge.menu_depth = 0
+        bridge._current_ast_node = lambda: owner
+        bridge._node_id = lambda node, mapping, suffix: "story:1" + suffix
+        bridge._clear_menu_context = lambda: None
+        def show():
+            return bridge.current_dialogue
+        wrapped = bridge._make_menu_wrapper(show, False)
+        for pending in (None, {"source": "old"}, {"question_node": object()}):
+            bridge.current_dialogue = pending
+            self.assertIsNone(wrapped())
+        bridge.current_dialogue = {"question_node": owner, "source": "Current?"}
+        seen = wrapped()
+        self.assertEqual("story:1#menu:narration", seen["node_id"])
+        self.assertEqual(0, seen["next_capture_at"])
+        self.assertIsNone(bridge.current_dialogue)
+
     def test_ctrl_stays_down_while_choice_opens_and_closes(self):
         namespace, bridge = self.make_bridge()
         namespace["renpy"] = types.SimpleNamespace(is_skipping=lambda: True)
