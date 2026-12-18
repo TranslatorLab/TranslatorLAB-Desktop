@@ -59,11 +59,11 @@ Extract the ZIP, open **`TranslatorLAB/TranslatorLAB.exe`** and choose your lang
 
 **旧版用户**：从 1.4.131 升级到 1.4.132 请下载上方 ZIP 并解压到新文件夹，保留旧目录和资料库。For 1.4.131 → 1.4.132, extract the full ZIP into a separate folder and keep the original installation.
 
-**1.4.138 游戏术语与历史纠错 · Game glossary and corrections**　[GitHub 更新公告 / Release](https://github.com/TranslatorLab/Updates/releases/tag/v1.4.138)
+**1.4.139 全球对话图标 · New globe and speech bubble icon**　[GitHub 更新公告 / Release](https://github.com/TranslatorLab/Updates/releases/tag/v1.4.139)
 
 [协助翻译游戏术语 · Contribute to the glossary](https://github.com/TranslatorLab/Glossary) · 220 简中词条，37 份其他语言模板。
 
-**检查后续更新** 打开「帮助 → 检查更新」。Getting an update? Open **Help → Check for updates**. [更新内容 · What's new](RELEASE_NOTES_v1.4.138.md)
+**检查后续更新** 打开「帮助 → 检查更新」。Getting an update? Open **Help → Check for updates**. [更新内容 · What's new](RELEASE_NOTES_v1.4.139.md)
 
 ---
 

@@ -1,5 +1,20 @@
 [
   {
+    "Version": "1.4.139",
+    "Date": "2026-12-18",
+    "Text": {
+      "zh-Hans": [
+        "换上蓝色地球对话框图标，方便在桌面和任务栏找到 TranslatorLAB。翻译设置和已有译文保持不变。"
+      ],
+      "zh-Hant": [
+        "換上藍色地球對話框圖示，方便在桌面和工作列找到 TranslatorLAB。翻譯設定與既有譯文維持不變。"
+      ],
+      "en": [
+        "Look for the blue globe and speech bubble on your desktop and taskbar. Your translation settings and saved translations stay the same."
+      ]
+    }
+  },
+  {
     "Version": "1.4.138",
     "Date": "2026-12-18",
     "Text": {
