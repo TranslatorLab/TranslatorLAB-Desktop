@@ -96,7 +96,7 @@ public partial class MainWindow
         TestOfflineButton.IsEnabled=idle || downloading;
         QuickModelAction.Content=UiText(action);
         QuickModelAction.IsEnabled=idle || downloading;
-        CancelSetupButton.Visibility=_setupCancellation!=null && !downloading ? Visibility.Visible:Visibility.Collapsed;
+        CancelSetupButton.Visibility=_setupCancellation!=null && _dlss5InstallCancellation==null && !downloading ? Visibility.Visible:Visibility.Collapsed;
     }
     private void ModelChoiceChanged(object sender,SelectionChangedEventArgs args)=>RenderHyStatus();
     private void RefreshModelsClicked(object sender,RoutedEventArgs args)

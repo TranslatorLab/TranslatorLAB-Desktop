@@ -36,7 +36,7 @@
             <Image Source="ms-appx:///Assets/Logo.png" Width="26" Height="26" Margin="10,0,0,0" HorizontalAlignment="Left" VerticalAlignment="Center" AutomationProperties.Name="TranslatorLAB" />
             <MenuBar x:Name="WorkspaceMenuBar" Margin="40,0,0,0" Padding="4,0" VerticalAlignment="Center">
                 <MenuBarItem Title="文件"><MenuFlyoutItem Text="添加游戏项目" Click="BrowseClicked" /><MenuFlyoutItem Text="游戏资料库" Click="GameLibraryClicked" /><MenuFlyoutItem Text="关联游戏新版本…" Click="LinkVersionClicked" /><MenuFlyoutItem x:Name="ExportLanguagePackMenuItem" Text="导出 Ren'Py 语言包…" Click="ExportLanguagePackClicked" /><MenuFlyoutItem Text="开发者 · 制作语言包" Click="CreatorClicked" /><MenuFlyoutItem Text="区域字幕 · OCR" Click="ScreenTextClicked" /><MenuFlyoutItem Text="校对 Ren’Py 语言包" Click="ReviewPackClicked" /><MenuFlyoutSeparator /><MenuFlyoutItem Text="退出" Click="ExitMenuClicked" /></MenuBarItem>
-                <MenuBarItem Title="编辑"><MenuFlyoutItem Text="项目设置" Click="ProjectSettingsClicked" /><MenuFlyoutItem Text="HY 翻译与设置" Click="ServiceSettingsClicked" /></MenuBarItem>
+                <MenuBarItem Title="编辑"><MenuFlyoutItem Text="项目设置" Click="ProjectSettingsClicked" /><MenuFlyoutItem Text="HY 翻译与设置" Click="ServiceSettingsClicked" /><MenuFlyoutItem Text="DLSS5 画面增强" Click="Dlss5SettingsClicked" /></MenuBarItem>
                 <MenuBarItem Title="视图"><MenuFlyoutItem Text="展开 / 收起项目栏" Click="SidebarToggleClicked" /><MenuFlyoutItem Text="展开 / 收起服务活动" Click="ServiceActivityClicked" /></MenuBarItem>
                 <MenuBarItem Title="帮助">
                     <MenuFlyoutItem Text="使用方法" Click="UsageMenuClicked" />
@@ -301,7 +301,13 @@
                             
                             
                             <Border x:Name="Dlss5SettingsPanel" Style="{StaticResource SettingsSection}"><StackPanel Spacing="14">
-                                <TextBlock Text="画面增强" Style="{StaticResource CardTitle}" />
+                                <TextBlock Text="DLSS5 画面增强" Style="{StaticResource CardTitle}" />
+                                <StackPanel x:Name="Dlss5InstallPanel" Visibility="Collapsed" Spacing="9">
+                                    <TextBlock Text="可选的第三方画面增强，需要兼容的 NVIDIA RTX 显卡。点击安装后从 GitHub 下载 Merserk 的 v7.0 组件（约 543 MB），并测试显卡兼容性。" Style="{StaticResource Description}" TextWrapping="Wrap" />
+                                    <Button x:Name="Dlss5InstallButton" Click="Dlss5InstallClicked" HorizontalAlignment="Stretch" IsEnabled="False" />
+                                    <ProgressBar x:Name="Dlss5InstallProgress" Maximum="100" Visibility="Collapsed" AutomationProperties.Name="DLSS5 安装进度" />
+                                </StackPanel>
+                                <TextBlock x:Name="Dlss5StatusTextBlock" Text="正在检查 DLSS 5 运行支持…" Style="{StaticResource Description}" TextWrapping="Wrap" IsTextSelectionEnabled="True" AutomationProperties.LiveSetting="Polite" />
                                 <CheckBox x:Name="EnableDlss5CheckBox" IsEnabled="False" IsChecked="False" Checked="Dlss5PreferenceChanged" Unchecked="Dlss5PreferenceChanged"><TextBlock Text="启用 DLSS 5 画面增强" TextWrapping="Wrap" /></CheckBox>
                                 <StackPanel Margin="28,0,0,0" Spacing="8">
                                     <CheckBox x:Name="Dlss5HardwareAccelerationCheckBox" IsEnabled="False" IsChecked="False" Checked="Dlss5HardwareAccelerationChanged" Unchecked="Dlss5HardwareAccelerationChanged"><TextBlock Text="硬件加速（NVIDIA GPU）" TextWrapping="Wrap" /></CheckBox>
@@ -316,7 +322,6 @@
                                 </Grid>
                                 <TextBlock Text="暂停时显示原始画面，再按恢复增强。点击按键框修改快捷键。" Style="{StaticResource Description}" />
                                 <TextBlock x:Name="Dlss5HotkeyStatusTextBlock" Visibility="Collapsed" Style="{StaticResource Description}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
-                                <TextBlock x:Name="Dlss5StatusTextBlock" Text="正在检查 DLSS 5 运行支持…" Style="{StaticResource Description}" IsTextSelectionEnabled="True" AutomationProperties.LiveSetting="Polite" />
                             </StackPanel></Border>
                             <Border Style="{StaticResource SettingsSection}"><StackPanel Spacing="14"><ComboBox x:Name="UiLanguageComboBox" MaxDropDownHeight="320" Header="界面语言" SelectionChanged="UiLanguageChanged"><ComboBoxItem Tag="system" Content="Auto" /><ComboBoxItem Tag="zh-Hans" Content="简体中文" /><ComboBoxItem Tag="zh-Hant" Content="繁體中文" /><ComboBoxItem Tag="en" Content="English" /></ComboBox><CheckBox x:Name="CheckUpdatesOnStartup" IsChecked="True" Content="启动时自动检查更新" Click="AutoCheckClicked" />
                             <ComboBox x:Name="AppearanceComboBox" Header="界面外观" SelectionChanged="AppearanceChanged"><ComboBoxItem Tag="dark" Content="深色" /><ComboBoxItem Tag="light" Content="浅色" /><ComboBoxItem Tag="system" Content="跟随系统" /></ComboBox><TextBlock x:Name="SettingsPathTextBlock" Style="{StaticResource Description}" FontSize="12" IsTextSelectionEnabled="True" /><TextBlock Text="翻译在本机运行，无需登录。停止翻译不会强制关闭游戏。" Style="{StaticResource Description}" /></StackPanel></Border>

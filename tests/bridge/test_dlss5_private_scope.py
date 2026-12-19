@@ -161,6 +161,20 @@ class MediaPrivateScopeTests(unittest.TestCase):
         self.assertIsNot(notice._motion.__func__.__globals__, self.store)
         self.assertEqual(self.before, self.store)
 
+    def test_notice_font_when_renpy_does_not_load_system_fonts(self):
+        self.execute('dlss5_notifications.rpy')
+        session = types.SimpleNamespace(now=lambda: 1.0, redraw_needed=False)
+        with patch.dict(os.environ, EN_CN_LT_FONT="msyh.ttc"):
+            for dev, allowed in ((True, False), (True, True), (False, False)):
+                self.renpy.config.developer = dev
+                self.renpy.config.allow_sysfonts = allowed
+                notice = self.renpy._en_cn_dlss5_notifications(session)
+                expected = "fonts/live_translator/NotoSansCJKsc-Regular.otf" if dev and not allowed else "msyh.ttc"
+                self.assertEqual(expected, notice.font)
+        with patch.dict(os.environ, EN_CN_LT_FONT="fonts/test/custom.ttf"):
+            self.renpy.config.developer = True
+            self.assertEqual("fonts/test/custom.ttf", self.renpy._en_cn_dlss5_notifications(session).font)
+
     def test_video_factory_and_delayed_native_hook_keep_original_renderer(self):
         self.execute('dlss5_video.rpy')
         session = types.SimpleNamespace(control_revision=0, stats={}, media_probe=False,

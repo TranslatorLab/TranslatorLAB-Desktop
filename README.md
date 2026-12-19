@@ -2,7 +2,7 @@
 
 ## [⬇ 下载 Windows 版 · Download for Windows](https://github.com/TranslatorLab/TranslatorLAB-Desktop/releases/latest/download/TranslatorLAB-Windows-x64.zip)
 
-**免费 · Windows 10 / 11 x64 · ZIP 805 MB · v1.4.132**　[备用下载页 · Releases](https://github.com/TranslatorLab/TranslatorLAB-Desktop/releases/latest)
+**免费 · Windows 10 / 11 x64 · ZIP 810 MB · v1.4.141**　[备用下载页 · Releases](https://github.com/TranslatorLab/TranslatorLAB-Desktop/releases/latest)
 
 **游戏没有中文？选项看不懂，不知道下一步该选什么？** 用 TranslatorLAB 边玩边翻译剧情对白、分支选项和部分菜单。支持 F95Zone（F95）和 Steam 上常见的 Ren’Py、RPG Maker MV/MZ 等引擎。下载本地模型后即可离线翻译。
 
@@ -57,15 +57,21 @@ Extract the ZIP, open **`TranslatorLAB/TranslatorLAB.exe`** and choose your lang
 
 **No translation appears?** Select the dialogue area for screen OCR. Translations appear as separate captions.
 
-**旧版用户**：从 1.4.131 升级到 1.4.132 请下载上方 ZIP 并解压到新文件夹，保留旧目录和资料库。For 1.4.131 → 1.4.132, extract the full ZIP into a separate folder and keep the original installation.
+## 可选的画面增强 · Optional DLSS5 visual enhancement
 
-**1.4.140 接力升级与程序修复 · Resumable updates and repair**　[GitHub 更新公告 / Release](https://github.com/TranslatorLab/Updates/releases/tag/v1.4.140)
+**[1.4.141 更新说明 · Release notes](RELEASE_NOTES_v1.4.141.md)**
 
-[协助翻译游戏术语 · Contribute to the glossary](https://github.com/TranslatorLab/Glossary) · 220 简中词条，37 份其他语言模板。
+在没有运行翻译任务时，点击 **编辑 → DLSS5 画面增强 → 安装 DLSS5**。软件会从 [Merserk 的 v7.0 发布页](https://github.com/Merserk/dlss5-visual-enhancer/releases/tag/v7.0) 下载约 543 MB，核对文件后安装，再测试显卡。请预留至少 1.5 GB 空间。兼容的 RTX 显卡和部分 Ren’Py 游戏可用。只需翻译可以跳过这一步。
 
-**检查后续更新** 打开「帮助 → 检查更新」。Getting an update? Open **Help → Check for updates**. [更新内容 · What's new](RELEASE_NOTES_v1.4.140.md)
+When translation is stopped, open **Edit → DLSS5 visual enhancement → Install DLSS5**. The app downloads about 543 MB from [Merserk’s v7.0 release](https://github.com/Merserk/dlss5-visual-enhancer/releases/tag/v7.0), verifies the archive, installs the runtime and tests your GPU. Allow at least 1.5 GB of free space. This optional community add-on works with compatible RTX GPUs and select Ren’Py games. Translation works without it.
 
-安装 1.4.140 后，「帮助 → 检查更新」还能修复损坏的程序文件。下载中断后可以续传。 [Update and recovery guide](tools/RECOVERY.md)
+这是社区实验性功能，画面效果随场景变化。第三方运行库独立下载，含未签名组件。This experimental community integration uses a separate third-party download that includes an unsigned component. Results vary by scene. [组件来源与限制 · Components and limitations](tools/dlss5/THIRD_PARTY.md)
+
+**旧版用户**　如果旧版无法自动更新，请将完整 ZIP 解压到新文件夹，保留原来的目录和资料库。If automatic updates are unavailable, extract the ZIP to a new folder and keep your existing installation and library.
+
+**检查后续更新** 打开「帮助 → 检查更新」。Getting an update? Open **Help → Check for updates**. [更新内容 · What's new](RELEASE_NOTES_v1.4.141.md)
+
+从 1.4.140 起，「帮助 → 检查更新」还能修复损坏的程序文件。下载中断后可以续传。 [Update and recovery guide](tools/RECOVERY.md)
 
 ---
 

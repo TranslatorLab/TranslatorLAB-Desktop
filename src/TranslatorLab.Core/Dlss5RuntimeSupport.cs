@@ -14,6 +14,14 @@ internal sealed class Dlss5RuntimeSupport
     private Dlss5Capability? _cached;
     private DateTime _checkedAt;
 
+    internal async Task InvalidateAsync()
+    {
+        // Wait out any in-flight probe of the old layout before resetting its result.
+        await _gate.WaitAsync().ConfigureAwait(false);
+        try { _cached = null; }
+        finally { _gate.Release(); }
+    }
+
     internal async Task<Dlss5Capability> CheckAsync(CancellationToken cancellationToken)
     {
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);

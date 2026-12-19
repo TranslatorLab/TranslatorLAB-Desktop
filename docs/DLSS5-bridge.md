@@ -2,6 +2,14 @@
 
 The Ren’Py bridge is open for contributions. Start with [the scene tests](../tests/bridge/test_dlss5_presentation.py) and [skip and resume tests](../tests/bridge/test_dlss5_skip_resume.py).
 
+## Installing the optional runtime
+
+From TranslatorLAB 1.4.141, stop any active translation, then use **Edit → DLSS5 visual enhancement → Install DLSS5**. The Windows download includes the integration. Only an explicit install request downloads the separate [Merserk v7.0 archive](https://github.com/Merserk/dlss5-visual-enhancer/releases/tag/v7.0) from GitHub. Leave 1.5 GB of free space. The archive is about 543 MB and the installed files use about 864 MB. This is an experimental community tool. Review the [component notices and limitations](../tools/dlss5/THIRD_PARTY.md) before use.
+
+The [installer](../src/TranslatorLab.Core/Dlss5Installer.cs) checks the pinned size and SHA-256, extracts only the required files to a staging directory, and installs them only after verification. It preserves existing runtime directories. Successful installation triggers a local GPU rendering test. Check the result before enabling the feature. A successful test does not guarantee that every scene will display an enhanced image.
+
+## Testing
+
 Run from the repository root with Python 3 on Windows.
 
 ```powershell

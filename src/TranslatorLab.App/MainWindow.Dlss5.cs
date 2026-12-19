@@ -13,6 +13,7 @@ public partial class MainWindow
     private bool _applyingDlss5Ui;
     private bool _dlss5ProbeStarted;
     private Dlss5Capability? _dlss5Capability;
+    private bool _dlss5RuntimePresent;
     private CancellationTokenSource? _dlss5CheckCancellation;
     private long _dlss5CheckGeneration;
 
@@ -39,12 +40,16 @@ public partial class MainWindow
         try
         {
             Dlss5Capability capability;
+            bool installed = false;
             try
             {
                 // Even the synchronous prefix of a component/GPU check runs off
                 // the XAML thread. The UI continuation still belongs to this window.
-                capability = await Task.Run(
-                    () => Dlss5RuntimeSupport.Shared.CheckAsync(cancellation.Token), cancellation.Token);
+                (capability, installed) = await Task.Run(async () =>
+                {
+                    var result = await Dlss5RuntimeSupport.Shared.CheckAsync(cancellation.Token);
+                    return (result, result.IsSupported || Dlss5Installer.IsInstalled);
+                }, cancellation.Token);
             }
             catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
             {
@@ -55,7 +60,7 @@ public partial class MainWindow
                 capability = new Dlss5Capability(false, "DLSS 5 运行支持检查未完成。");
             }
 
-            ApplyDlss5CapabilityResult(generation, capability, cancellation.IsCancellationRequested);
+            ApplyDlss5CapabilityResult(generation, capability, cancellation.IsCancellationRequested, installed);
         }
         finally
         {
@@ -65,11 +70,13 @@ public partial class MainWindow
         }
     }
 
-    private bool ApplyDlss5CapabilityResult(long generation, Dlss5Capability capability, bool cancelled)
+    private bool ApplyDlss5CapabilityResult(long generation, Dlss5Capability capability, bool cancelled,
+        bool installed = false)
     {
         if (cancelled || _windowClosed || _closingRequested || generation != _dlss5CheckGeneration)
             return false;
         _dlss5Capability = capability;
+        _dlss5RuntimePresent = installed;
         _dlss5Checking = false;
         RefreshDlss5Ui();
         return true;
@@ -116,12 +123,7 @@ public partial class MainWindow
         }
         finally { _applyingDlss5Ui = false; }
 
-        Dlss5StatusTextBlock.Text = UiText(_dlss5Checking
-            ? "正在检查 DLSS 5 运行支持…"
-            : !supported ? "系统暂时不支持。"
-            : _dlss5Preference
-                ? "提前增强附近场景，准备完成后整体切换；视频按处理速度持续增强。"
-                : "已关闭，下次启动游戏时使用原始画面。");
+        RefreshDlss5Installer();
         var detail = !_dlss5Checking && !supported && _dlss5Capability is { } capability
             ? LocalizeDlss5CapabilityReason(capability) : null;
         if (_runtime is not null && _uiState == RuntimeUiState.Running)
@@ -134,6 +136,22 @@ public partial class MainWindow
                 Dlss5StatusTextBlock.Text = UiText("正在等待游戏确认画面切换…");
             else if (!display.IsStopped && display.IsPaused)
                 Dlss5StatusTextBlock.Text = UiText("DLSS5暂停中，当前显示原始画面。");
+        }
+        else if (_dlss5Checking)
+            Dlss5StatusTextBlock.Text = UiText("正在检查 DLSS 5 运行支持…");
+        else if (Dlss5NeedsInstall)
+        {
+            Dlss5StatusTextBlock.Text = Dlss5InstallStatus();
+            detail = null;
+        }
+        else
+        {
+            var status = supported
+                ? UiText(_dlss5Preference
+                    ? "提前增强附近场景，准备完成后整体切换；视频按处理速度持续增强。"
+                    : "已关闭，下次启动游戏时使用原始画面。")
+                : detail ?? UiText("系统暂时不支持。");
+            Dlss5StatusTextBlock.Text = _dlss5RuntimePresent ? UiText("DLSS5 已安装") + " · " + status : status;
         }
         ToolTipService.SetToolTip(Dlss5StatusTextBlock,
             string.IsNullOrWhiteSpace(detail) ? null : detail);

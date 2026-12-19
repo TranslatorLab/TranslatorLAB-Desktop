@@ -54,6 +54,12 @@ init 996 python hide:
                 self.failure_text_key = None
                 self.language = _n_os.environ.get("EN_CN_LT_UI_LANGUAGE", "zh-Hans")
                 self.font = _n_os.environ.get("EN_CN_LT_FONT", "") or "DejaVuSans.ttf"
+                # Developer builds can forbid system fonts, even when the face
+                # is installed on Windows. Use the bridge's mounted fallback.
+                cfg = getattr(renpy, "config", None)
+                if (getattr(cfg, "developer", False) and not getattr(cfg, "allow_sysfonts", False)
+                        and _n_os.path.basename(self.font) == self.font):
+                    self.font = "fonts/live_translator/NotoSansCJKsc-Regular.otf"
                 self.black = renpy.display.imagelike.Solid("#000000")
                 self.green = renpy.display.imagelike.Solid("#76b900")
 

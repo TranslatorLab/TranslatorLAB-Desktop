@@ -910,6 +910,7 @@ public partial class MainWindow : Window
         SaveSettings();
         try
         {
+            if (_dlss5InstallTask is { } install) await install;
             await CancelLanguagePackageExportAsync();
             await StopRuntimeAsync("翻译器已安全关闭；已经运行的游戏不会被强制关闭。");
             await ShutdownActivityAsync();
