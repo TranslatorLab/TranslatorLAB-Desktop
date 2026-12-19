@@ -715,6 +715,7 @@ init 999 python hide:
                 self.sync_graphics_context()
                 if self.transport=="gpu": self.gpu_pump()
                 self.consume_result()
+                self.promote_story_art()
                 self.sync_plan()
                 self.active_assets=set()
                 self.media_seen=set()
@@ -1155,6 +1156,29 @@ init 999 python hide:
             def release_external(self,metadata):
                 retry=metadata.get("externalRetry")
                 if retry and self.external_lease is retry[0]: self.external_lease=None
+
+            def promote_story_art(self):
+                # A story choice must accept input immediately, but the master
+                # layer behind it is still scene art. Commit a cold set together
+                # once it is ready. Keep appearance latches for menu slides,
+                # interactive screens and imagebuttons across hover/restarts.
+                if (not self.menu_realtime or not self.media_choices or self.desired_paused
+                        or self.navigation_passthrough or self.navigation_resume_pending
+                        or self.gpu_recovering or self.stopped or self.error is not None): return
+                try:
+                    context=renpy.context()
+                    if (getattr(context,"_menu",False) or getattr(context,"_main_menu",False)
+                            or renpy.get_screen("choice") is None): return
+                except Exception: return
+                # Only wait for the last root's admitted batch. Overflow and
+                # disabled images stay native and cannot hold ready siblings.
+                pending=[key for key,ready in self.media_choices.items()
+                    if not ready and key[0]=="master" and key in self.media_seen
+                    and key[1] in self.active_assets and not self.assets.get(key[1],{}).get("disabled")]
+                if not pending or any(self.asset_entry(path) is None for layer,path in pending): return
+                for key in pending:
+                    self.media_choices[key]=True
+                    self.invalidate_image(key[1])
 
             def finish_media_choices(self):
                 # Latches belong to a visible (layer, artwork) appearance, not a

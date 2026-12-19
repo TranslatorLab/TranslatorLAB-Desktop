@@ -192,6 +192,7 @@ init 996 python hide:
                     self.texts[kind] = renpy.text.text.Text(label, slow=False, substitute=False,
                         font=self.font, size=max(1, int(round(size * scale))), color="#e8e8e8",
                         outlines=[], bold=True, text_align=0.0, line_spacing=0)
+                    self.texts[kind]._en_cn_dlss5_notice = True
                     width, height = max(1, int(round(56 * scale))), max(1, int(round(60 * scale)))
                     surface = renpy.display.pgrender.surface((width, height), True)
                     surface.fill((0, 0, 0, 0))
@@ -238,6 +239,7 @@ init 996 python hide:
                             self.failure_text = renpy.text.text.Text(label, slow=False, substitute=False,
                                 font=self.font, size=max(1, int(round((16 if column == 2 else 12) * scale))),
                                 color="#d6d6d6", outlines=[], text_align=0.0, line_spacing=0)
+                            self.failure_text._en_cn_dlss5_notice = True
                             self.failure_text_key = reason_key
                         reason = renpy.render(self.failure_text, text_width, max(1, int(260 * scale)), 0.0, 0.0)
                         height = min(int(root.height), max(height, int(round(56 * scale + text.height + reason.height))))

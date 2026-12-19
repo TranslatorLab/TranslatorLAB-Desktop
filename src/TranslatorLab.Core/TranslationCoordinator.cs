@@ -2167,6 +2167,7 @@ internal sealed class TranslationCoordinator : IAsyncDisposable
         var reportedTargetLanguage = 0;
         var rejectedForRpgMakerText = 0;
         var reportedRpgMakerText = 0;
+        var rejectedDrafts = new ConcurrentDictionary<string, byte>(StringComparer.Ordinal);
         Exception? lastFailure = null;
         var streamingStatusGate = new object();
         var lastStreamingStatusAt = DateTimeOffset.MinValue;
@@ -2230,6 +2231,20 @@ internal sealed class TranslationCoordinator : IAsyncDisposable
                     lane: laneNumber, durationMs: ElapsedMilliseconds(batchStartedAt, DateTimeOffset.UtcNow),
                     provider: ProviderForQuality(translation.Quality), quality: translation.Quality,
                     translation: restored, outcome: "rpgmaker_visible_text_untranslated"));
+                return;
+            }
+
+            if (translation.Quality == TranslationResultQuality.MachineDraft &&
+                TranslationCache.HasDefiniteDraftError(_settings.SourceLanguage, _settings.TargetLanguage,
+                    protectedItem.Item.Kind, protectedItem.Item.SourceText, restored,
+                    _settings.TargetLanguage == "es" && restored.StartsWith("Soy ", StringComparison.OrdinalIgnoreCase)
+                        ? ProviderGameContext(protectedItem)?.Previous : null))
+            {
+                rejectedDrafts.TryAdd(translation.Id, 0);
+                _timeline?.Record("provider_item_result", TimelineFields(protectedItem.Item,
+                    priority: batchPriority, focusGeneration: focusGeneration, batchNumber: batchNumber,
+                    lane: laneNumber, provider: ProviderForQuality(translation.Quality), quality: translation.Quality,
+                    translation: restored, outcome: "draft_quality_mismatch"));
                 return;
             }
 
@@ -2522,7 +2537,7 @@ internal sealed class TranslationCoordinator : IAsyncDisposable
                     RejectRequest(value,
                         lastFailure is TranslationProviderException failure ? failure.ErrorCode : "response_validation_exhausted",
                         lastFailure is TranslationProviderException rejected ? ProviderFailureDetail(rejected)
-                            : $"placeholder_damage={rejectedForPlaceholderDamage};target_language_damage={rejectedForTargetLanguage};rpgmaker_text_damage={rejectedForRpgMakerText};repair_pass_limit=2");
+                            : $"placeholder_damage={rejectedForPlaceholderDamage};target_language_damage={rejectedForTargetLanguage};rpgmaker_text_damage={rejectedForRpgMakerText};draft_quality={rejectedDrafts.Count};repair_pass_limit=2");
                 }
         }
 
@@ -2642,7 +2657,14 @@ internal sealed class TranslationCoordinator : IAsyncDisposable
         {
             var items = protectedItems
                 .Where(value => !accepted.ContainsKey(value.Id))
-                .Select(ToProviderItem)
+                .Select(value => ToProviderItem(value) with
+                {
+                    WholeSentence = _provider is OfflineTranslationProvider && value.Protected.Tokens.Count > 0 &&
+                        !NativeTextPolicy.IsAlreadyChinese(value.Item.SourceText, _settings.TargetLanguage,
+                            _settings.SourceLanguage, NativeSourceLanguageHint)
+                        ? OfflineVariableSentence.Create(value.Item.Kind, value.Protected) : null,
+                    RetryWithoutReference = passNumber > 1 && value.Item.Kind is ("dialogue" or "menu")
+                })
                 .ToArray();
             if (items.Length == 0)
             {

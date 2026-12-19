@@ -3774,7 +3774,8 @@ init 999 python hide:
             return self.current_dialogue.get("source") != source
 
         def _observe_ui_widget(self, widget):
-            if (not self._native_language_active() or self.ui_apply_depth
+            if (getattr(widget, "_en_cn_dlss5_notice", False)
+                    or not self._native_language_active() or self.ui_apply_depth
                     or self.ui_capture_depth
                     or self._ui_predicting()):
                 return

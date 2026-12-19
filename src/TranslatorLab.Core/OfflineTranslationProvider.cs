@@ -56,7 +56,13 @@ internal sealed class OfflineTranslationProvider : IStreamingTranslationProvider
         ValidateSettings(settings, checkFiles: false);
         if (items.Count > MaximumBatchItems || items.Sum(i => (long)i.Text.Length) > 32_000)
             throw Failure("本次离线翻译文本过长，请缩小批次。", "INPUT_LIMIT");
-        var plan = OfflineTextPlan.Create(items, multilingual: true, useGamePrompt: true,
+        var sentences = items.Where(item => item.WholeSentence != null)
+            .ToDictionary(item => item.Id, item => item.WholeSentence!, StringComparer.Ordinal);
+        var prepared = items.Select(item => item.WholeSentence is { } whole
+            ? item with { Text = whole.Text, ProtectedPlaceholderPrefix = "",
+                GameContext = (item.GameContext ?? new()) with { Utterance = "" } }
+            : item).ToArray();
+        var plan = OfflineTextPlan.Create(prepared, multilingual: true, useGamePrompt: true,
             sourceLanguage: settings.SourceLanguage, targetLanguage: settings.TargetLanguage);
         void Report(TranslationRequestStage stage, string description, int parsed = 0) => progress?.Invoke(new(
             stage, description, DateTimeOffset.UtcNow, items.Count, ParsedItems: parsed, Provider: DisplayName));
@@ -67,7 +73,9 @@ internal sealed class OfflineTranslationProvider : IStreamingTranslationProvider
             foreach (var result in ready)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                itemCompleted?.Invoke(new(result.Key, result.Value, TranslationResultQuality.MachineDraft));
+                var value = sentences.TryGetValue(result.Key, out var whole)
+                    ? whole.Restore(result.Value) : result.Value;
+                if (value != null) itemCompleted?.Invoke(new(result.Key, value, TranslationResultQuality.MachineDraft));
             }
         }
         var labels=plan.Texts.Select(t=>LocationCodes.Create(t,settings.SourceLanguage)).ToArray();
@@ -87,7 +95,7 @@ internal sealed class OfflineTranslationProvider : IStreamingTranslationProvider
                 "CPU" => "离线模型已加载（CPU）",
                 _ => "离线模型已加载（GPU 不可用，已回退 CPU）",
             }),
-            cancellationToken, Receive,plan.GameContexts).ConfigureAwait(false);
+            cancellationToken, Receive, items.All(item => item.RetryWithoutReference) ? null : plan.GameContexts).ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
         if(raw.Count!=labels.Length)throw Failure("离线模型返回的译文不完整，本批结果未回填。","INVALID_RESPONSE");
         var translated=raw.ToArray();
@@ -108,7 +116,26 @@ internal sealed class OfflineTranslationProvider : IStreamingTranslationProvider
         }
         cancellationToken.ThrowIfCancellationRequested();
         Publish(stream.Finish(translated));
-        var results = plan.Restore(translated);
+        var results = new Dictionary<string, string>(plan.Restore(translated), StringComparer.Ordinal);
+        if (sentences.Count != 0)
+        {
+            var fallback = new List<TranslationRequestItem>();
+            foreach (var item in items)
+            {
+                if (item.WholeSentence is not { } whole) continue;
+                if (whole.Restore(results[item.Id]) is { } value) results[item.Id] = value;
+                else fallback.Add(item with { WholeSentence = null });
+            }
+            // Never publish a partial marker. Retry only damaged items through
+            // the existing literal-preserving plan, at most once per pass.
+            if (fallback.Count != 0)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var repaired = await TranslateStreamingAsync(fallback, settings, null, itemCompleted,
+                    cancellationToken).ConfigureAwait(false);
+                foreach (var item in repaired) results[item.Key] = item.Value;
+            }
+        }
         Report(TranslationRequestStage.Completed, "离线翻译完成", results.Count);
         return results;
     }

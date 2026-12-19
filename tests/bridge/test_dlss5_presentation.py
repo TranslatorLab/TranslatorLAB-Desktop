@@ -121,6 +121,98 @@ class PresentationTests(unittest.TestCase):
         self.assertIs(root,self.session.commit_root(root))
         self.assertFalse(self.session.presentation_waiting)
 
+    def test_cold_choice_background_promotes_together_once_without_changing_buttons(self):
+        self.choice=object()
+        session=self.session
+        session.sync_navigation()
+        keys=[('master','bus.png'),('master','passenger.png'),('screens','button.png')]
+        session.media_choices=dict.fromkeys(keys,False)
+        session.media_seen=set(keys)
+        session.active_assets={path for layer,path in keys}
+        ready={'bus.png','button.png'}
+        session.asset_entry=lambda path: object() if path in ready else None
+        invalidated=[]
+        session.invalidate_image=invalidated.append
+        session.promote_story_art()
+        self.assertEqual([],invalidated)
+        self.assertFalse(session.presentation_waiting)
+        ready.add('passenger.png')
+        session.promote_story_art()
+        session.promote_story_art()
+        self.assertCountEqual(['bus.png','passenger.png'],invalidated)
+        self.assertEqual([True,True,False],[session.media_choices[key] for key in keys])
+        self.assertFalse(session.presentation_waiting)
+        self.assertFalse(session.frame_marks)  # only a real draw can produce evidence
+
+    def test_choice_overflow_and_disabled_art_do_not_block_the_admitted_batch(self):
+        self.choice=object()
+        session=self.session
+        session.sync_navigation()
+        capacity=session.asset_capacity()
+        paths=['scene-%02d.png'%n for n in range(capacity+1)]
+        root=Render()
+        root.render_of.append(self.ns['_DlssObserved'](paths,'master'))
+        session.media_choices={('master',path):False for path in paths}
+        ready=set()
+        session.asset_entry=lambda path: object() if path in ready else None
+        changes=[]
+        session.invalidate_image=changes.append
+        self.assertIs(root,session.commit_root(root))
+        self.assertEqual(set(paths[:capacity]),session.active_assets)
+        session.assets[paths[0]]={'disabled':True}
+        for path in paths[1:capacity-1]:
+            ready.add(path)
+            session.promote_story_art()
+            self.assertEqual([],changes)
+        ready.add(paths[capacity-1])
+        for _ in range(20): session.promote_story_art()
+        self.assertCountEqual(paths[1:capacity],changes)
+        self.assertFalse(session.media_choices[('master',paths[0])])
+        self.assertFalse(session.media_choices[('master',paths[-1])])
+        self.assertFalse(session.presentation_waiting)
+        self.assertFalse(session.frame_marks)
+
+    def test_old_choice_ready_at_route_change_cannot_replace_new_scene(self):
+        self.choice=object()
+        session=self.session
+        session.sync_navigation()
+        previous=Render()
+        previous.render_of.append(self.ns['_DlssObserved'](['old.png'],'master'))
+        session.media_choices={('master','old.png'):False}
+        session.commit_root(previous)
+        session.asset_entry=lambda path: object() if path=='old.png' else None
+        session.promote_story_art()
+        session.active_assets=set()
+        session.media_seen=set()
+        current=Render()
+        current.render_of.append(self.ns['_DlssObserved'](['new.png'],'master'))
+        session.media_choices[('master','new.png')]=False
+        self.assertIs(current,session.commit_root(current))
+        session.promote_story_art()
+        self.assertEqual({('master','new.png'):False},session.media_choices)
+        self.assertFalse(session.frame_marks)
+        self.assertIs(current,session.committed_root)
+
+    def test_menu_slide_offscreen_choice_and_paused_frame_keep_their_appearance(self):
+        self.choice=object()
+        session=self.session
+        session.menu_realtime=True
+        session.asset_entry=lambda path: object()
+        session.invalidate_image=lambda path: self.fail('unexpected change')
+        key=('master','slide.png')
+        session.media_choices={key:False}
+        session.active_assets={'slide.png'}
+        session.promote_story_art()  # no longer visible
+        session.media_seen={key}
+        for attr in ('desired_paused','navigation_passthrough','navigation_resume_pending','gpu_recovering','stopped'):
+            setattr(session,attr,True)
+            session.promote_story_art()
+            setattr(session,attr,False)
+        for context in (dict(_main_menu=True),dict(_menu=True)):
+            self.renpy.context=lambda:types.SimpleNamespace(**context)
+            session.promote_story_art()
+        self.assertFalse(session.media_choices[key])
+
     def test_successful_scene_replaces_held_scene_and_resets_deadline(self):
         first=Render();self.session.commit_root(first)
         self.assertIs(first,self.session.commit_root(self.pending()))

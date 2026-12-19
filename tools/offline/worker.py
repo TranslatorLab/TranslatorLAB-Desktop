@@ -208,6 +208,12 @@ def game_prompt(text, context, source_language='auto', target_language='zh-CN'):
     reference = json.dumps(context, ensure_ascii=False, separators=(',', ':'))
     target_name = LANGUAGES[target_language]
     rules = GAME_TRANSLATION_RULES.replace('简体中文', target_name).replace('中文语境', '目标语言语境')
+    # Keep the context and output boundaries, but reduce competing instructions
+    # for inflected languages and sentences containing anonymous variables.
+    if context.get('kind') in ('dialogue', 'menu') and (
+            target_language in LATIN_TARGETS or re.search(r'ZXV[A-D]', text)):
+        rules = ('请结合参考内容，用简洁地道的' + target_name + '翻译游戏对白与选项。'
+                 '忠实保留动作主体、语气、人称、时态和否定。沿用术语，选项不是既成事实。')
     source_hint = ('' if source_language == 'auto' else
         '\n原文语言参考：' + LANGUAGES[source_language] + '；混合语言按实际内容理解。')
     native_hint = ('；native_language 游戏当前原生语言层，只辅助自动识别，混合语言仍以实际原文为准'
@@ -485,6 +491,13 @@ class HyMt:
             prompt = ('将以下文本翻译为'+LANGUAGES[target_language]+'，注意只需要输出翻译后的结果，不要额外解释：\n'+text
                 if contexts is None else (self._browser_prompt(text, contexts[index], cancelled, source_language, target_language)
                     if browser else self._game_prompt(text, contexts[index], cancelled, source_language, target_language)))
+            # A rejected French draft gets a different decoding context, in
+            # French itself. Avoid replaying the same participle error twice.
+            if contexts is None and target_language == 'fr' and getattr(self, 'usage', 'game') == 'game':
+                prompt = 'Traduisez le texte suivant en français naturel, sans explication :\n' + text
+            if contexts is None and target_language == 'es' and getattr(self, 'usage', 'game') == 'game':
+                prompt = ('Translate the following text into natural Spanish. Do not add a pronoun or a '
+                          'recipient not present in the source. Output only the translation:\n' + text)
             if cancelled.is_set():
                 return None
             for attempt in range(2):
@@ -505,7 +518,11 @@ class HyMt:
                 if cancelled.is_set():
                     return None
                 kind = None if contexts is None else contexts[index].get('kind')
-                boundary_mismatch = prompt_boundary_mismatch(text, result) or label_leak(text, result, kind)
+                echoed_context = (not browser and contexts is not None and result.startswith('{')
+                                  and not text.startswith('{') and '"previous"' in result
+                                  and '"speaker"' in result and '"kind"' in result)
+                boundary_mismatch = (echoed_context or prompt_boundary_mismatch(text, result)
+                                     or label_leak(text, result, kind))
                 language_mismatch = target_script_mismatch(text, result, target_language, kind)
                 if not boundary_mismatch and not language_mismatch:
                     return result

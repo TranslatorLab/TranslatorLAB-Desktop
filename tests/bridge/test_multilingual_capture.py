@@ -136,6 +136,21 @@ class MultilingualCaptureTests(unittest.TestCase):
         bridge.ui_text_original_set_text = Widget.set_text
         return bridge, Widget, engine
 
+    def test_dlss5_notifications_never_enter_translation_but_matching_game_labels_do(self):
+        bridge, Widget, _ = self.mixed_ui()
+        notice = Widget("DLSS5 started")
+        notice._en_cn_dlss5_notice = True
+        game = Widget("DLSS5 started")
+        with mock.patch.object(bridge, "_report_capture") as capture, \
+                mock.patch.object(bridge, "_request") as request, \
+                mock.patch.object(bridge, "_record_runtime_progress", return_value=True):
+            bridge._observe_ui_widget(notice)
+            capture.assert_not_called()
+            request.assert_not_called()
+            self.assertNotIn(id(notice), bridge.ui_bindings)
+            bridge._observe_ui_widget(game)
+            self.assertEqual("DLSS5 started", capture.call_args.args[1])
+
     def test_english_game_captures_russian_residue_but_not_russian_target_output(self):
         self.assertTrue(make_renpy("en", "zh-CN")._eligible_ui_text("Тренировать ловкость"))
         self.assertTrue(make_renpy("en", "zh-CN")._eligible_ui_text("Train ловкость"))

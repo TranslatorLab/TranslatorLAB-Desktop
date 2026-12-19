@@ -18,7 +18,8 @@ internal sealed partial class TranslationCache
         var rpg = engine is GameEngineKind.RpgMakerMv or GameEngineKind.RpgMakerMz;
         var cachePath = System.IO.Path.Combine(library.Data, "translations.json");
         GameLibrary.Guard(cachePath);
-        var cache = new TranslationCache(cachePath, repairRpgMakerText: rpg)
+        var pair = source + '\u001e' + target + '\u001e';
+        var cache = new TranslationCache(cachePath, null, rpg, pair)
         {
             _libraryRenPy = engine == GameEngineKind.RenPy,
             _libraryLayer = engine == GameEngineKind.RenPy ? sourceLayer ?? "" : null,
@@ -26,7 +27,6 @@ internal sealed partial class TranslationCache
                 ? new RenPyNativeTranslationStore(library.Source.DataDirectory, source, target).LanguageName : null
         };
         if (!File.Exists(cachePath)) cache._savedVersion = -1;
-        var pair = source + '\u001e' + target + '\u001e';
         var file = "memory-" + GameLibrary.Hash(pair) + ".json";
         var path = System.IO.Path.Combine(library.Data, file);
         GameLibrary.Guard(path);
@@ -38,7 +38,10 @@ internal sealed partial class TranslationCache
             void Add(string key, string value, TranslationResultQuality quality)
             {
                 if (!key.StartsWith(pair, StringComparison.Ordinal) || string.IsNullOrWhiteSpace(value)
-                    || !cache.IsSafeOwnedRenPyTranslation(key, value) || HasWrongLanguage(key, value, quality)) return;
+                    || !cache.IsSafeOwnedRenPyTranslation(key, value)) return;
+                var parts = key.Split('\u001e');
+                if (HasWrongLanguage(parts, value, quality) || quality == TranslationResultQuality.MachineDraft
+                    && HasCachedDraftError(parts, value, null)) return;
                 if (memory.Entries.TryGetValue(key, out var prior))
                 {
                     if (prior != value)
@@ -109,6 +112,8 @@ internal sealed partial class TranslationCache
         cache.RepairGlossary(source,target,token);
         if (cache.RejectedLabelCount > 0)
             progress?.Report($"已备份并隔离 {cache.RejectedLabelCount} 条混入对白的标签，遇到时重新翻译。");
+        if (cache.RejectedDraftErrorCount > 0)
+            progress?.Report($"已备份并隔离 {cache.RejectedDraftErrorCount} 条有明显错误的机器译文，遇到时重新翻译。");
         return cache;
     }
 
@@ -146,6 +151,9 @@ internal sealed partial class TranslationCache
             && _memory.Qualities.GetValueOrDefault(key)!=TranslationResultQuality.Curated
             && RpgMakerTextSyntax.HasLegacyProtectionResidue(text,value,target,_memory.RpgMakerTextSyntaxVersion))
             return false;
+        if (target == "es" && _memory.Qualities.TryGetValue(key, out var quality)
+            && quality == TranslationResultQuality.MachineDraft && value.StartsWith("soy ", StringComparison.OrdinalIgnoreCase)
+            && HasCachedDraftError(key.Split('\u001e'), value, _memory)) return false;
         return Publish(source, target, kind, context, text, value,
             _memory.Qualities.GetValueOrDefault(key, TranslationResultQuality.CodexFinal), false).StateChanged;
     }

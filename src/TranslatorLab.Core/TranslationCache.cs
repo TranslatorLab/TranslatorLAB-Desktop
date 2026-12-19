@@ -59,6 +59,11 @@ internal sealed partial class TranslationCache
 
     private sealed class CacheDocument
     {
+        public CacheDocument() => AgeQuestions = new(() => FindAgeQuestions(Entries.Keys));
+
+        [JsonIgnore]
+        internal Lazy<HashSet<ScriptLine>> AgeQuestions { get; }
+
         [JsonPropertyOrder(0)]
         public int Version { get; set; } = CurrentDocumentVersion;
 
@@ -113,6 +118,10 @@ internal sealed partial class TranslationCache
     private event Action<CacheTranslationPublication>? TranslationPublished;
 
     public TranslationCache(string path, RenPyNativeTranslationStore? nativeStore = null, bool repairRpgMakerText = false)
+        : this(path, nativeStore, repairRpgMakerText, null) { }
+
+    private TranslationCache(string path, RenPyNativeTranslationStore? nativeStore, bool repairRpgMakerText,
+        string? activePair)
     {
         if (repairRpgMakerText && nativeStore is not null)
             throw new ArgumentException("RPG Maker 文本修复不能用于 Ren'Py 原生存储。", nameof(repairRpgMakerText));
@@ -157,8 +166,8 @@ internal sealed partial class TranslationCache
             document.RequiresSave = true;
         }
         RejectedLabelCount = QuarantineLeakedLines(document, path, nativeStore, originalJson, originalLegacyJson);
-        RejectedLanguageEntryCount = QuarantineWrongLanguageEntries(document, path, nativeStore,
-            originalJson, originalLegacyJson);
+        (RejectedLanguageEntryCount, RejectedDraftErrorCount) = QuarantineLanguageErrors(document, path,
+            nativeStore, originalJson, originalLegacyJson, activePair);
         if (repairRpgMakerText && document.RpgMakerTextSyntaxVersion < RpgMakerTextSyntax.Version)
         {
             var repair = QuarantineLegacyRpgMakerText(document, path, originalJson);
@@ -182,6 +191,7 @@ internal sealed partial class TranslationCache
     public string Path => _path;
     public RenPyNativeTranslationStore? NativeStore => _nativeStore;
     internal int RejectedLabelCount { get; }
+    internal int RejectedDraftErrorCount { get; }
     public int RejectedLanguageEntryCount { get; }
     public bool UsesRpgMakerTextSyntax { get; }
     public int RejectedRpgMakerEntryCount { get; }
@@ -214,15 +224,27 @@ internal sealed partial class TranslationCache
         return (rejected.Length, backup);
     }
 
-    private static int QuarantineWrongLanguageEntries(CacheDocument document, string path,
-        RenPyNativeTranslationStore? nativeStore, byte[]? originalJson, byte[]? originalLegacyJson)
+    private static (int Language, int Draft) QuarantineLanguageErrors(CacheDocument document, string path,
+        RenPyNativeTranslationStore? nativeStore, byte[]? originalJson, byte[]? originalLegacyJson, string? activePair)
     {
-        var rejected = document.Entries.Where(pair => HasWrongLanguage(pair.Key, pair.Value,
-                document.Qualities.TryGetValue(pair.Key, out var quality) ? quality : TranslationResultQuality.CodexFinal))
-            .Select(pair => pair.Key).ToArray();
+        var rejected = new List<string>();
+        var drafts = 0;
+        foreach (var (key, value) in document.Entries)
+        {
+            var quality = document.Qualities.GetValueOrDefault(key, TranslationResultQuality.CodexFinal);
+            var parts = key.Split('\u001e');
+            if (HasWrongLanguage(parts, value, quality)) rejected.Add(key);
+            else if (quality == TranslationResultQuality.MachineDraft
+                && (activePair == null || key.StartsWith(activePair, StringComparison.Ordinal))
+                && nativeStore?.OwnsKey(key) != false && HasCachedDraftError(parts, value, document))
+            {
+                rejected.Add(key);
+                drafts++;
+            }
+        }
         var rejectedShared = document.SharedUi.Where(pair => HasWrongLanguage(pair.Key, pair.Value, TranslationResultQuality.Curated))
             .Select(pair => pair.Key).ToArray();
-        if (rejected.Length == 0 && rejectedShared.Length == 0) return 0;
+        if (rejected.Count == 0 && rejectedShared.Length == 0) return (0, 0);
 
         // All recoverable source snapshots must be durable before removing even
         // one entry. A blocked/conflicting backup aborts construction unchanged.
@@ -237,13 +259,15 @@ internal sealed partial class TranslationCache
         foreach (var key in rejectedShared) document.SharedUi.Remove(key);
         document.Revision++;
         document.RequiresSave = true;
-        return rejected.Length + rejectedShared.Length;
+        return (rejected.Count + rejectedShared.Length - drafts, drafts);
     }
 
-    private static bool HasWrongLanguage(string key, string? translation, TranslationResultQuality quality)
+    private static bool HasWrongLanguage(string key, string? translation, TranslationResultQuality quality) =>
+        HasWrongLanguage(key.Split('\u001e'), translation, quality);
+
+    private static bool HasWrongLanguage(string[] parts, string? translation, TranslationResultQuality quality)
     {
         if (string.IsNullOrWhiteSpace(translation)) return false;
-        var parts = key.Split('\u001e');
         if (parts.Length is not (4 or 5)) return false;
         if (quality == TranslationResultQuality.Curated)
         {
@@ -565,7 +589,9 @@ internal sealed partial class TranslationCache
             var key = Key(sourceLanguage, targetLanguage, kind, context, text);
             if (quality == TranslationResultQuality.MachineDraft)
                 translation = GameGlossary.Correct(sourceLanguage,targetLanguage,kind,text,translation);
-            if (LeakedLine(key, translation, quality) || !IsSafeOwnedRenPyTranslation(key, translation))
+            if (LeakedLine(key, translation, quality) || !IsSafeOwnedRenPyTranslation(key, translation)
+                || quality == TranslationResultQuality.MachineDraft
+                    && HasDefiniteDraftError(sourceLanguage, targetLanguage, kind, text, translation))
             {
                 var retained = _entries.TryGetValue(key, out var existing)
                     && IsSafeOwnedRenPyTranslation(key, existing);

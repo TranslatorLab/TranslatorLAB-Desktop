@@ -16,7 +16,11 @@ internal sealed record TranslationRequestItem(
     string ProtectedPlaceholderPrefix = "",
     string RequestIdentity = "",
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] GameTranslationContext? GameContext = null,
-    [property: JsonIgnore] string NativeSourceLanguageHint = "");
+    [property: JsonIgnore] string NativeSourceLanguageHint = "")
+{
+    [JsonIgnore] internal OfflineVariableSentence? WholeSentence { get; init; }
+    [JsonIgnore] internal bool RetryWithoutReference { get; init; }
+}
 
 internal enum TranslationResultQuality
 {

@@ -15,6 +15,44 @@ def context(previous='', speaker='Victoria', terms='', kind='dialogue'):
 
 
 class HyGamePromptTests(unittest.TestCase):
+    def test_french_reference_free_retry_uses_target_language_instruction(self):
+        backend = object.__new__(worker.HyMt)
+        calls = []
+        def http(path, payload):
+            calls.append(payload['messages'][0]['content'])
+            return {'choices': [{'finish_reason': 'stop', 'message': {'content': 'On y va.'}}]}
+        backend._http = http
+        backend.translate(['Let’s go.'], threading.Event(), contexts=None, target_language='fr')
+        self.assertIn('français naturel', calls[0])
+        self.assertTrue(calls[0].endswith('Let’s go.'))
+
+    def test_reference_echo_is_retried_before_streaming(self):
+        backend = object.__new__(worker.HyMt)
+        calls, delivered = [], []
+        def http(path, payload):
+            if path == '/tokenize':
+                return {'tokens': [1] * 160}
+            calls.append(payload['messages'][0]['content'])
+            answer = ('{"speaker":"A","kind":"menu","previous":"Wait."}' if len(calls) == 1
+                      else 'Entrer dans la boutique')
+            return {'choices': [{'finish_reason': 'stop', 'message': {'content': answer}}]}
+        backend._http = http
+        result = backend.translate(['Enter the shop'], threading.Event(),
+            completed=lambda i, v: delivered.append((i, v)),
+            contexts=[context('Wait.', kind='menu')], target_language='fr')
+        self.assertIn('Wait.', calls[0])
+        self.assertNotIn('Wait.', calls[1])
+        self.assertEqual(['Entrer dans la boutique'], result)
+        self.assertEqual([(0, result[0])], delivered)
+
+    def test_whole_sentence_prompt_keeps_anonymous_subject_and_context(self):
+        for lang in ('es', 'fr', 'zh-CN', 'ja'):
+            prompt = worker.game_prompt('ZXVA waited for ZXVB.', context('Last train.'), 'auto', lang)
+            self.assertIn('Last train.', prompt)
+            self.assertEqual(1, prompt.count('ZXVA waited for ZXVB.'))
+            self.assertIn('人称', prompt)
+            self.assertIn(worker.LANGUAGES[lang], prompt)
+
     def test_name_prompt_is_separate_from_story_and_retries_once(self):
         for final, expected in [('安娜', '安娜'), ('安娜：我不想再继续等了，你现在要离开吗？', 'ANNA')]:
             backend = object.__new__(worker.HyMt)
