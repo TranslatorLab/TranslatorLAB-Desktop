@@ -49,7 +49,9 @@ Console.WriteLine($"Signed {delta.From} to {delta.To} {delta.Size} bytes");
 var marker=Path.Combine(root,"Library","keep.txt");
 Directory.CreateDirectory(Path.GetDirectoryName(marker)!);
 File.WriteAllText(marker,"keep");
-var model=Path.Combine(root,"resources/offline/runtime/models/hy-mt2/fixture.gguf.part");
+var models = Path.Combine(root,"resources/offline/runtime/models");
+var model = Path.Combine(models, Directory.Exists(Path.Combine(models,"hy-mt3")) ? "hy-mt3" : "hy-mt2",
+    "fixture.gguf.part");
 File.WriteAllText(model,"partial");
 var install=Assembly.LoadFrom(helper).GetType("Program")!.GetMethods(BindingFlags.NonPublic|BindingFlags.Static|BindingFlags.Public).Single(m=>m.Name.Contains("g__Install"));
 using var stream=File.OpenRead(patch);
