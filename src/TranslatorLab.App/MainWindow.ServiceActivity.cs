@@ -162,6 +162,7 @@ public partial class MainWindow
         }
         var selectedIsRunning = _selectedProject is not null && _selectedProject.Id == _runningProjectId;
         CurrentWorkTextBlock.Text = _previewMode ? UiText("HY 正在翻译当前画面并准备后续文本 · 示例")
+            : AllOfflineActive ? _allOfflineLabel
             : selectedIsRunning ? _uiState == RuntimeUiState.Running
                 ? languagePaused ? UiText("游戏文字桥需要更新。请保存进度后正常退出游戏，再开始翻译。")
                     : healthSummary.Length > 0 ? healthSummary : offline is not null ? UiText(offline.Hint, Math.Max(0, offline.RemainingLines))

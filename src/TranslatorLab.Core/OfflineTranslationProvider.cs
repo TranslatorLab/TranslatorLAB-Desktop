@@ -445,7 +445,12 @@ internal sealed class OfflineWorkerClient(string? runtimeRoot = null, string? wo
     private static readonly JsonSerializerOptions WireOptions = new()
         { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
     private const int WireLimit = 256 * 1024;
-    private const int ChapterSlots = 32;
+    // The first envelope is sent before the model is loaded. Its wire cap
+    // is independent of the number of GPUs that can claim later refills.
+    internal const int InitialSlots = 32;
+    internal const int MaxRollingSlots = 4096;
+    private int _rollingCapacity = InitialSlots;
+    private FrameReader? _frames;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly SemaphoreSlim _writes = new(1, 1);
     private readonly CancellationTokenSource _shutdown = new();
@@ -490,7 +495,7 @@ internal sealed class OfflineWorkerClient(string? runtimeRoot = null, string? wo
         var counts = chapters.Select(chapter => chapter.Texts.Count).ToArray();
         return SendAsync(settings, () => { }, token, id, json,
             (read, write, reject, caller) => ReadChaptersAsync(id, counts, read, completed, caller, live, progress,
-                reject, refill, write), grouped:true, rolling:rolling);
+                reject, refill, write, _rollingCapacity, reportActivity:rolling), grouped:true, rolling:rolling);
     }
 
     private delegate Task<T> Receiver<T>(Func<Task<JsonDocument>> read, Func<string,Task> write,
@@ -579,6 +584,9 @@ internal sealed class OfflineWorkerClient(string? runtimeRoot = null, string? wo
             await EnsureStartedAsync(settings, timeout.Token).ConfigureAwait(false);
             caller.ThrowIfCancellationRequested();
             initialized();
+            // Chapter progress extends this deadline, even during a long
+            // detached run. If the last response disappears, reclaim the worker.
+            if (rolling) limit = TimeSpan.FromMinutes(4);
             await Write(json).ConfigureAwait(false);
             Task? cancelWrite = null;
             // A pipe write must never hold up the cancelling thread or prevent
@@ -673,14 +681,14 @@ internal sealed class OfflineWorkerClient(string? runtimeRoot = null, string? wo
     internal static string EncodeChapters(string id, IReadOnlyList<OfflineChapterInput> chapters,
         AppSettings settings, bool live, bool rolling = false)
     {
-        if (chapters.Count is <1 or >ChapterSlots)
+        if (chapters.Count is <1 or >InitialSlots)
             throw OfflineTranslationProvider.Failure("本次离线翻译文本超出容量，已保留原文。", "INPUT_LIMIT");
         return Encode(new
         {
             type="translate", id, prompt_profile=rolling ? "game-rolling-v1" : "game-offline-v1", live,
             source_language=HyLanguageCatalog.Normalize(settings.SourceLanguage,allowAuto:true),
             target_language=HyLanguageCatalog.Normalize(settings.TargetLanguage),
-            chapters=chapters.Select(ValidatedPayload).ToArray()
+            report_activity=rolling, chapters=chapters.Select(ValidatedPayload).ToArray()
         }, chapter: true);
     }
 
@@ -699,7 +707,8 @@ internal sealed class OfflineWorkerClient(string? runtimeRoot = null, string? wo
     internal static async Task<int> ReadChaptersAsync(string id, IReadOnlyList<int> counts,
         Func<Task<JsonDocument>> read, Action<int,IReadOnlyList<string>?,string?> completed, CancellationToken caller,
         bool live = false, Action<int,int>? progress = null, Action? terminalRejection = null,
-        Func<int,OfflineChapterInput?>? refill = null, Func<string,Task>? write = null)
+        Func<int,OfflineChapterInput?>? refill = null, Func<string,Task>? write = null,
+        int capacity = InitialSlots, bool reportActivity = false)
     {
         static TranslationProviderException Invalid() =>
             OfflineTranslationProvider.Failure("离线模型返回的译文不完整，本批结果未回填。", "INVALID_RESPONSE");
@@ -714,11 +723,11 @@ internal sealed class OfflineWorkerClient(string? runtimeRoot = null, string? wo
             return ContentRejection(code) || code is "INFERENCE_FAILED" or "LANGUAGE_INVALID" ? code! : throw Invalid();
         }
 
-        if (counts.Count is <1 or >ChapterSlots || counts.Any(count => count <= 0)
-            || refill is not null && write is null) throw Invalid();
+        if (counts.Count is <1 or >InitialSlots || counts.Any(count => count <= 0)
+            || capacity is <1 or >MaxRollingSlots || refill is not null && write is null) throw Invalid();
         // Only live wire IDs are addressable. Reusing a coordinator slot never
         // makes a duplicate result from its previous occupant valid again.
-        var pending = new Dictionary<int,(int Slot, int Count, int Done)>(ChapterSlots);
+        var pending = new Dictionary<int,(int Slot, int Count, int Done)>(Math.Max(capacity,counts.Count));
         for (int i = 0; i < counts.Count; i++) pending.Add(i, (i, counts[i], 0));
         int received = 0, next = counts.Count;
         bool closed = refill is null;
@@ -735,7 +744,7 @@ internal sealed class OfflineWorkerClient(string? runtimeRoot = null, string? wo
                     await write!(Encode(new { type="finish", id })).ConfigureAwait(false);
                     return;
                 }
-                if (next == int.MaxValue || pending.Count >= ChapterSlots) throw Invalid();
+                if (next == int.MaxValue || pending.Count >= capacity) throw Invalid();
                 var line = Encode(new { type="refill", id, index=next, chapter=ValidatedPayload(chapter) }, chapter:true);
                 int count = chapter.Texts.Count;
                 if (caller.IsCancellationRequested) return;
@@ -747,7 +756,7 @@ internal sealed class OfflineWorkerClient(string? runtimeRoot = null, string? wo
                 // The cancel command has its own writer. Join the reader below.
             }
         }
-        for (int slot = counts.Count; slot < ChapterSlots && !closed && !caller.IsCancellationRequested; slot++)
+        for (int slot = counts.Count; slot < capacity && !closed && !caller.IsCancellationRequested; slot++)
             await FillAsync(slot).ConfigureAwait(false);
         while (true)
         {
@@ -782,7 +791,7 @@ internal sealed class OfflineWorkerClient(string? runtimeRoot = null, string? wo
             if (kind == "progress")
             {
                 int done = Number(root, "done");
-                if (!live || done <= job.Done || done >= job.Count) throw Invalid();
+                if ((!live && !reportActivity) || done <= job.Done || done >= job.Count) throw Invalid();
                 pending[index] = (job.Slot, job.Count, done);
                 if (!caller.IsCancellationRequested)
                 {
@@ -814,7 +823,8 @@ internal sealed class OfflineWorkerClient(string? runtimeRoot = null, string? wo
             {
                 try { completed(job.Slot, texts, error); }
                 catch (OperationCanceledException) when (caller.IsCancellationRequested) { }
-                if (!closed) await FillAsync(job.Slot).ConfigureAwait(false);
+                // Let the initial envelope drain naturally on smaller devices.
+                if (!closed && pending.Count < capacity) await FillAsync(job.Slot).ConfigureAwait(false);
             }
         }
     }
@@ -924,6 +934,7 @@ internal sealed class OfflineWorkerClient(string? runtimeRoot = null, string? wo
         // Drain diagnostics to avoid blocking the child; they may include local file paths.
         _process.ErrorDataReceived += (_, _) => { };
         _process.BeginErrorReadLine();
+        _frames = new FrameReader(_process.StandardOutput);
         using var ready = await ReadAsync(token).ConfigureAwait(false);
         var r = ready.RootElement;
         if (!r.TryGetProperty("type", out var type) || type.GetString() != "ready"
@@ -932,25 +943,60 @@ internal sealed class OfflineWorkerClient(string? runtimeRoot = null, string? wo
             StopProcess();
             throw OfflineTranslationProvider.Failure("离线模型加载失败，请检测模型或选择 CPU 模式。", "LOAD_FAILED", true);
         }
-        DeviceDescription = r.GetProperty("device").GetString() == "cuda" ? "NVIDIA GPU" : "CPU";
+        _rollingCapacity = usage == "game" ? RollingCapacity(r) : InitialSlots;
+        var cuda = r.GetProperty("device").GetString() == "cuda";
+        DeviceDescription = cuda ? "NVIDIA GPU" : "CPU";
+        if (cuda && r.TryGetProperty("gpu_count", out var devices) && devices.ValueKind == JsonValueKind.Number
+            && devices.TryGetInt32(out var n) && n > 1)
+            DeviceDescription += $" × {n}";
         if (r.TryGetProperty("fallback", out var fallback) && fallback.GetString() == "GPU_UNAVAILABLE")
             DeviceDescription += " · GPU 不可用，已回退 CPU";
         _selection = selection;
     }
 
-    private async Task<JsonDocument> ReadAsync(CancellationToken token)
+    internal static int RollingCapacity(JsonElement ready)
     {
-        var reader = _process?.StandardOutput ?? throw new IOException("Worker is not running.");
-        var buffer = new char[1];
-        var line = new StringBuilder();
-        while (line.Length <= 256*1024)
-        {
-            if (await reader.ReadAsync(buffer.AsMemory(), token).ConfigureAwait(false) == 0) throw new IOException("Worker exited.");
-            if (buffer[0] == '\n') return JsonDocument.Parse(line.ToString());
-            line.Append(buffer[0]);
-        }
-        throw new IOException("Worker response exceeds limit.");
+        if (!ready.TryGetProperty("chapter_slots", out var slots)) return InitialSlots;
+        if (slots.ValueKind == JsonValueKind.Number && slots.TryGetInt32(out int capacity)
+            && capacity is >=1 and <=MaxRollingSlots) return capacity;
+        throw OfflineTranslationProvider.Failure("本地翻译并发容量无效。", "INVALID_RESPONSE");
     }
+
+    // Read in blocks. Large replies from multiple GPUs can arrive together.
+    // Preserve any following frames and bound the current frame even without LF.
+    internal sealed class FrameReader(TextReader reader)
+    {
+        private readonly char[] _buffer = new char[8192];
+        private int _start, _end;
+
+        internal async Task<JsonDocument> NextAsync(CancellationToken token)
+        {
+            StringBuilder? partial = null;
+            while (true)
+            {
+                token.ThrowIfCancellationRequested();
+                if (_start == _end)
+                {
+                    _end = await reader.ReadAsync(_buffer.AsMemory(), token).ConfigureAwait(false);
+                    _start = 0;
+                    if (_end == 0) throw new IOException("Worker exited.");
+                }
+                int lf = Array.IndexOf(_buffer, '\n', _start, _end - _start);
+                int length = (lf < 0 ? _end : lf) - _start;
+                if ((partial?.Length ?? 0) + length > WireLimit)
+                    throw new IOException("Worker response exceeds limit.");
+                int start = _start;
+                _start = lf < 0 ? _end : lf + 1;
+                if (lf >= 0 && partial == null)
+                    return JsonDocument.Parse(_buffer.AsMemory(start, length));
+                (partial ??= new StringBuilder()).Append(_buffer, start, length);
+                if (lf >= 0) return JsonDocument.Parse(partial.ToString());
+            }
+        }
+    }
+
+    private Task<JsonDocument> ReadAsync(CancellationToken token) =>
+        (_frames ?? throw new IOException("Worker is not running.")).NextAsync(token);
 
     private static string Encode(object message, bool chapter = false)
     {
@@ -991,6 +1037,8 @@ internal sealed class OfflineWorkerClient(string? runtimeRoot = null, string? wo
     {
         var process = _process;
         _process = null;
+        _frames = null;
+        _rollingCapacity = InitialSlots;
         _selection = "";
         InterruptProcess(process);
         process?.Dispose();

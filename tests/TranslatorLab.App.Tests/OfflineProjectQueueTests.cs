@@ -1,0 +1,143 @@
+namespace TranslatorLab.App.Tests;
+
+public sealed class OfflineProjectQueueTests
+{
+    private static readonly OfflineTranslationSnapshot Done = new(true, false, 10, 10, 0, false)
+        { IsFinished = true };
+    private static GameProject P(string id) => new() { Id = id, DisplayName = id };
+    private sealed class Fake(Func<OfflineTranslationSnapshot> read, int cached = 0,
+        Func<Task>? release = null) : IOfflineProjectSession
+    {
+        public OfflineTranslationSnapshot Progress => read();
+        public int CachedLines => cached;
+        public bool Attached, Detached;
+        public void Attach() => Attached = true;
+        public void Detach() => Detached = true;
+        public TaskCompletionSource Disposed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public async ValueTask DisposeAsync()
+        {
+            if (release != null) await release();
+            Disposed.TrySetResult();
+        }
+    }
+
+    private readonly List<OfflineProjectResult> _results = [];
+    private Task Run(OfflineProjectQueue queue, Func<GameProject, CancellationToken, Task<IOfflineProjectSession>> start,
+        CancellationToken stop = default, params string[] names) =>
+        queue.RunAsync(names.Select(P).ToArray(), start, (_, _, _, _) => { }, _results.Add, stop)
+            .WaitAsync(TimeSpan.FromSeconds(5));
+
+    [Fact]
+    public async Task CachedSkippedAndOnlyProblemsRetriedOnceAfterOtherGames()
+    {
+        var order = new List<string>();
+        Fake? previous = null;
+        bool clean = true;
+        await Run(new(), (p, _) =>
+        {
+            order.Add(p.Id);
+            clean &= previous == null || previous.Detached && previous.Disposed.Task.IsCompleted;
+            if (p.Id == "error") throw new IOException("locked");
+            var snap = p.Id switch
+            {
+                "paused" => Done with { Enabled = false, IsFinished = false },
+                "partial" => Done with { CompletedLines = 8, RemainingLines = 2 },
+                "empty" => Done with { TotalLines = 0, CompletedLines = 0, HasError = true },
+                "recover" when order.Count(a => a == p.Id) == 1 => Done with { HasError = true },
+                _ => Done
+            };
+            previous = new Fake(() => snap, p.Id == "cached" ? 10 : 0);
+            return Task.FromResult<IOfflineProjectSession>(previous);
+        }, default, "error","cached","paused","partial","empty","recover","last","last");
+        Assert.True(clean);
+        Assert.Equal("error cached paused partial empty recover last error paused partial empty recover", string.Join(' ', order));
+        Assert.Equal(OfflineProjectOutcome.Cached, _results[1].Outcome);
+        Assert.Equal(OfflineProjectOutcome.Paused, _results[2].Outcome);
+        Assert.Equal(OfflineProjectOutcome.Incomplete, _results[3].Outcome);
+        Assert.Equal(OfflineProjectOutcome.Empty, _results[4].Outcome);
+        Assert.True(_results.Last().Retry);
+        Assert.Equal(OfflineProjectOutcome.Completed, _results.Last().Outcome);
+    }
+
+    [Fact]
+    public async Task StalledProgressSkipsButLongStreamingChapterRenewsDeadline()
+    {
+        long ms = 0;
+        var queue = new OfflineProjectQueue { Timestamp = () => ms, Poll = _ =>
+            { ms += 60_000; return Task.CompletedTask; } };
+        await Run(queue, (p, _) =>
+        {
+            var start = ms;
+            return Task.FromResult<IOfflineProjectSession>(new Fake(() => p.Id == "long" && ms-start >= 900_000
+                ? Done : Done with { IsFinished = false, ProgressVersion = p.Id == "long" ? ms : 0 }));
+        }, default, "frozen", "long");
+        Assert.Equal(new[] { OfflineProjectOutcome.Stalled, OfflineProjectOutcome.Completed,
+            OfflineProjectOutcome.Stalled }, _results.Select(r => r.Outcome));
+        Assert.Equal(1_500_000L, ms);
+    }
+
+    [Fact]
+    public async Task UncooperativeStartupCannotPublishAfterAnotherGameStarts()
+    {
+        var late = new Fake(() => Done);
+        var lateOpen = new TaskCompletionSource<IOfflineProjectSession>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var n = 0;
+        await Run(new() { IdleLimit = TimeSpan.FromMilliseconds(100) }, (p, _) =>
+        {
+            if (n++ == 0) return lateOpen.Task;
+            lateOpen.TrySetResult(late);
+            return Task.FromResult<IOfflineProjectSession>(new Fake(() => Done));
+        }, default, "hung", "next");
+        await late.Disposed.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.False(late.Attached);
+        Assert.False(late.Detached);
+        Assert.Equal(OfflineProjectOutcome.Stalled, _results[0].Outcome);
+        Assert.Equal("next", _results[1].Project.Id);
+        Assert.Equal(3, _results.Count);
+    }
+
+    [Fact]
+    public async Task ManualStopDuringHungOpenNeverRunsNextOrRetry()
+    {
+        using var stop = new CancellationTokenSource();
+        var late = new Fake(() => Done);
+        var opening = new TaskCompletionSource<IOfflineProjectSession>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var run = Run(new(), (_, _) => opening.Task, stop.Token, "one", "two");
+        stop.Cancel();
+        await run;
+        Assert.Equal(OfflineProjectOutcome.Stopped, Assert.Single(_results).Outcome);
+        opening.SetResult(late);
+        await late.Disposed.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.False(late.Attached);
+    }
+
+    [Fact]
+    public async Task HungReleaseDetachedBeforeNextProjectAndStop()
+    {
+        using var stop = new CancellationTokenSource();
+        var hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var first = new Fake(() => Done, release: () => hold.Task);
+        var second = new Fake(() => { stop.Cancel(); return Done with { IsFinished = false }; },
+            release: () => hold.Task);
+        var queue = new OfflineProjectQueue { ReleaseLimit = TimeSpan.FromMilliseconds(80),
+            StopGrace = TimeSpan.FromMilliseconds(50) };
+        try
+        {
+            await Run(queue, (p, _) => Task.FromResult<IOfflineProjectSession>(p.Id == "one" ? first : second),
+                stop.Token, "one","two","three");
+            Assert.True(first.Detached && second.Detached);
+            Assert.Equal(2, _results.Count);
+            Assert.Equal(OfflineProjectOutcome.ReleaseTimeout, _results[0].Outcome);
+            Assert.Equal(OfflineProjectOutcome.Stopped, _results[1].Outcome);
+        }
+        finally { hold.SetResult(); }
+    }
+
+    [Fact]
+    public void QueueLabelsHaveEnglishAndTraditionalChinese()
+    {
+        Assert.Equal("Translate all offline", UiStrings.Translate("全部离线翻译", "en"));
+        Assert.Equal("停止全部", UiStrings.Translate("停止全部", "zh-Hant"));
+        Assert.Equal("五分鐘無進度，已跳過", UiStrings.Translate("五分钟无进度，已跳过", "zh-Hant"));
+    }
+}

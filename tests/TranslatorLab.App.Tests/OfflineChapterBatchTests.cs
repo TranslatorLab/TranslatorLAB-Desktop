@@ -95,8 +95,73 @@ public sealed class OfflineChapterBatchTests
         Assert.Single(order, e => e == "finish");
     }
 
+    [Theory]
+    [InlineData("{}",32)]
+    [InlineData("{\"chapter_slots\":8}",8)]
+    [InlineData("{\"chapter_slots\":768}",768)]
+    [InlineData("{\"chapter_slots\":4096}",4096)]
+    public void CapacityIsAdvertisedByTheActualLoadedWorker(string frame,int slots)
+    {
+        using var doc = JsonDocument.Parse(frame);
+        Assert.Equal(slots,OfflineWorkerClient.RollingCapacity(doc.RootElement));
+    }
+
+    [Theory]
+    [InlineData("0")]
+    [InlineData("true")]
+    [InlineData("4097")]
+    [InlineData("1.7")]
+    public void InvalidCapacityIsNotAnAllocationRequest(string number)
+    {
+        using var doc = JsonDocument.Parse("{\"chapter_slots\":" + number + "}");
+        Assert.Throws<TranslationProviderException>(() => OfflineWorkerClient.RollingCapacity(doc.RootElement));
+    }
+
     [Fact]
-    public async Task RollingCanProcessManyWindowsOutOfOrderWithAtMostThirtyTwoLiveIds()
+    public async Task SmallDeviceDrainsInitialEnvelopeAndRetainsActivityWithoutPublishingPartialText()
+    {
+        int finished = 0, reserved = 0, activity = 0;
+        List<string> messages = [];
+        string[] frames = [Report(20,1), ..Enumerable.Range(0,32).Select(i=>Chapter(i,"一","二")),Chapter(32,"三"),Complete];
+        int total = await OfflineWorkerClient.ReadChaptersAsync("g",Enumerable.Repeat(2,32).ToArray(),
+            Frames(frames),(_,_,_)=>finished++,default,progress:(i,n)=>
+            {
+                Assert.Equal(20,i);
+                Assert.Equal(1,n);
+                Assert.Equal(0,finished);
+                activity++;
+            },refill:i=>
+            {
+                Assert.True(finished>=29);
+                return reserved++==0 ? new(["More"],"") : null;
+            },write:line=>{messages.Add(line); return Task.CompletedTask;},capacity:4,reportActivity:true);
+        Assert.Equal(1,activity);
+        Assert.Equal(33,total);
+        Assert.Equal(2,messages.Count);
+    }
+
+    [Fact]
+    public async Task BufferedIpcKeepsBackToBackAndSplitUnicodeFramesAndRejectsOverruns()
+    {
+        var reply = new string('字',23000);
+        var reader = new OfflineWorkerClient.FrameReader(new StringReader(
+            "\"首\"\r\n\"" + reply + "\"\n\"尾\"\n"+new string('x',256*1024+1)));
+        foreach (var entry in new[] { "首",reply,"尾" })
+        {
+            using var doc = await reader.NextAsync(default);
+            Assert.Equal(entry,doc.RootElement.GetString());
+        }
+        await Assert.ThrowsAsync<IOException>(()=>reader.NextAsync(default));
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(4)]
+    [InlineData(32)]
+    [InlineData(96)]
+    [InlineData(768)]
+    [InlineData(4096)]
+    public async Task RollingCanProcessManyWindowsOutOfOrderWithinNegotiatedLimit(int capacity)
     {
         const int total = 2049;
         int issued = 1, finish = 0, completed = 0;
@@ -123,10 +188,10 @@ public sealed class OfflineChapterBatchTests
                 var id = root.GetProperty("index").GetInt32();
                 Assert.Equal(issued++, id);
                 int slot = available.Dequeue();
-                Assert.InRange(slot, 0, 31);
+                Assert.InRange(slot, 0, capacity-1);
                 Assert.DoesNotContain(slot, live.Values);
                 live.Add(id, slot);
-                Assert.InRange(live.Count, 1, 32);
+                Assert.InRange(live.Count, 1, capacity);
             }
             return Task.CompletedTask;
         }
@@ -142,7 +207,7 @@ public sealed class OfflineChapterBatchTests
             if (issued >= total) return null;
             available.Enqueue(slot);
             return new(["Next"], "");
-        }, write:Write);
+        }, write:Write, capacity:capacity);
         Assert.Equal(total, received);
         Assert.Equal(total, completed);
         Assert.Equal(1, finish);

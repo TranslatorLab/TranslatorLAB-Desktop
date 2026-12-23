@@ -455,7 +455,7 @@ public partial class MainWindow : Window
                 UpdateStatus(UiText("该游戏正在导出语言包，请等待导出完成后再开始翻译。"));
                 return;
             }
-            if (_removingProject || _uiState != RuntimeUiState.Idle
+            if (AllOfflineActive || _removingProject || _uiState != RuntimeUiState.Idle
                 || _setupCancellation is not null
                 || _runtime is not null
                 || _startupTask is not null
@@ -708,6 +708,7 @@ public partial class MainWindow : Window
 
     private async Task StopRuntimeAsync(string finalStatus)
     {
+        if (AllOfflineActive) { await StopAllOfflineAsync(); return; }
         Task<string> stopTask;
         await _runtimeGate.WaitAsync();
         try
@@ -914,6 +915,7 @@ public partial class MainWindow : Window
         SaveSettings();
         try
         {
+            if (AllOfflineActive) await StopAllOfflineAsync();
             if (_dlss5InstallTask is { } install) await install;
             await CancelLanguagePackageExportAsync();
             await StopRuntimeAsync("翻译器已安全关闭；已经运行的游戏不会被强制关闭。");

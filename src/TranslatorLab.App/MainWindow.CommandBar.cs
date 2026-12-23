@@ -67,6 +67,20 @@ public partial class MainWindow
             AutomationProperties.SetName(StopButton, stopName);
             ToolTipService.SetToolTip(StopButton, stopName);
 
+            SyncAllOfflineButton();
+            if (AllOfflineActive)
+            {
+                var name = UiText("停止全部离线翻译，保留已有译文。");
+                LaunchButton.Visibility = Visibility.Collapsed;
+                StopButton.Visibility = Visibility.Visible;
+                StopButton.IsEnabled = _allOfflineCancellation?.IsCancellationRequested == false;
+                OfflineTranslationButton.IsEnabled = false;
+                OfflineTranslationLabel.Text = UiText("全部离线翻译");
+                ToolTipService.SetToolTip(OfflineTranslationButton, UiText("如需启动游戏或单独翻译，请先停止全部。"));
+                AutomationProperties.SetName(OfflineTranslationButton, OfflineTranslationLabel.Text);
+                AutomationProperties.SetName(StopButton, name);
+                ToolTipService.SetToolTip(StopButton, name);
+            }
             var compact = CommandBarContainer.ActualWidth > 0 && CommandBarContainer.ActualWidth < 680;
             QuickServiceLabel.MaxWidth = compact ? 90 : 200;
             LanguageSummaryTextBlock.MaxWidth = compact ? 110 : 180;

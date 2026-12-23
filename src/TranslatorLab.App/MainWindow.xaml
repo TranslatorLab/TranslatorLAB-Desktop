@@ -74,9 +74,24 @@
                     <Button x:Name="AddProjectButton" Grid.Row="1" Style="{StaticResource QuietButton}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Click="BrowseClicked" Margin="0,3,0,12">
                         <StackPanel Orientation="Horizontal" Spacing="12"><FontIcon Glyph="&#xE710;" FontSize="14" /><TextBlock Text="添加游戏项目" /></StackPanel>
                     </Button>
-    <StackPanel Grid.Row="2" Spacing="16" Margin="10,8,10,8">
+                    <StackPanel Grid.Row="2" Spacing="6" Margin="0,0,0,8">
+                        <Button x:Name="AllOfflineButton" Style="{StaticResource QuietButton}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Click="AllOfflineClicked">
+                            <StackPanel Orientation="Horizontal" Spacing="12">
+                                <FontIcon x:Name="AllOfflineIcon" Glyph="&#xE8B7;" FontSize="14" />
+                                <TextBlock x:Name="AllOfflineButtonText" Text="全部离线翻译" />
+                            </StackPanel>
+                        </Button>
+                        <Button x:Name="AllOfflineDetails" Visibility="Collapsed" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Click="AllOfflineDetailsClicked" ToolTipService.ToolTip="查看离线队列详情">
+                            <Grid ColumnSpacing="5">
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                <TextBlock x:Name="AllOfflineSummary" TextWrapping="Wrap" MaxLines="3" TextTrimming="CharacterEllipsis" FontSize="12" VerticalAlignment="Center" />
+                                <FontIcon Grid.Column="1" Glyph="&#xE76C;" FontSize="11" />
+                            </Grid>
+                        </Button>
+                        <StackPanel Spacing="12" Margin="10,6,10,0">
                         <TextBox x:Name="ProjectSearchTextBox" PlaceholderText="搜索项目" TextChanged="ProjectSearchChanged" AutomationProperties.Name="搜索游戏项目" />
                         <TextBlock Text="最近" Style="{StaticResource Description}" />
+                        </StackPanel>
                     </StackPanel>
                     <ListView x:Name="ProjectList" Grid.Row="3" ItemTemplate="{StaticResource ProjectTemplate}" SelectionChanged="ProjectSelectionChanged" SelectionMode="Single" HorizontalContentAlignment="Stretch" ScrollViewer.HorizontalScrollBarVisibility="Disabled" AutomationProperties.Name="游戏项目列表">
                         <ListView.ItemContainerStyle><Style TargetType="ListViewItem">

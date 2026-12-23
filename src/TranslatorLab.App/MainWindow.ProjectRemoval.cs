@@ -16,9 +16,10 @@ public partial class MainWindow
 
     private void UpdateRemovalButton(GameProjectViewItem item)
     {
-        var busy = item.Project.Id == _runningProjectId;
+        var busy = AllOfflineActive || item.Project.Id == _runningProjectId;
         item.UpdateRemoval(!_removingProject && !_previewMode && !_projectStoreBlocked && !busy,
-            UiText(busy ? "请先停止 {0} 的翻译" : "删除 {0} 的译文，无译文时移除项目", item.DisplayName));
+            AllOfflineActive ? UiText("请先停止全部离线翻译。")
+                : UiText(busy ? "请先停止 {0} 的翻译" : "删除 {0} 的译文，无译文时移除项目", item.DisplayName));
     }
 
     private async void RemoveGameClicked(object sender, RoutedEventArgs args)

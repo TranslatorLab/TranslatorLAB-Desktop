@@ -24,6 +24,7 @@ CHILDREN = []
 HTTP_REQUEST_CONTEXT = threading.local()
 GAME_SLOTS = 32
 MAX_GAME_JOBS = 32
+MAX_ROLLING_JOBS = 4096
 WIRE_LIMIT = 256*1024
 ROLLING_IDLE_SECONDS = 120
 
@@ -37,6 +38,102 @@ def game_threads():
 
 def game_slots(device):
     return GAME_SLOTS if device == 'cuda' else min(4, game_threads())
+
+
+def visible_cards(output, mask):
+    cards = []
+    for line in output.splitlines():
+        try:
+            index, uuid, total, free = [part.strip() for part in line.split(',')]
+            if index.isdigit() and uuid.startswith('GPU-'):
+                cards.append((index,uuid,int(total),int(free)))
+        except ValueError:
+            continue
+    if mask is None:
+        return [(uuid,total,free) for _,uuid,total,free in cards] or None
+    selected = {}
+    for token in map(str.strip, mask.split(',')):
+        if not token or token == '-1':
+            break
+        # Keep numeric CUDA ordinals unchanged: their order can differ from
+        # nvidia-smi. A UUID mask may name a unique prefix or a MIG instance.
+        if not re.fullmatch(r'\d+|(?:GPU|MIG)-[A-Za-z0-9/-]+',token):
+            break
+        matches = [c for c in cards if token==c[0] or c[1].startswith(token)]
+        if len(matches)==1:
+            _,uuid,total,free = matches[0]
+            selected.setdefault(uuid,(token,total,free))
+        elif token.startswith('MIG-') or not cards:
+            selected.setdefault(token,(token,0,0))
+        else:
+            break
+    return list(selected.values())
+
+
+def discover_cards():
+    mask = os.environ.get('CUDA_VISIBLE_DEVICES')
+    if mask is not None and mask.strip() in ('','-1'):
+        return []
+    paths = [Path(os.environ.get('SystemRoot',r'C:\Windows'))/'System32/nvidia-smi.exe',
+             Path(os.environ.get('ProgramFiles',r'C:\Program Files'))/'NVIDIA Corporation/NVSMI/nvidia-smi.exe']
+    executable = next((str(path) for path in paths if path.is_file()),None)
+    output = ''
+    if executable:
+        try:
+            output = subprocess.run([executable,'--query-gpu=index,uuid,memory.total,memory.free',
+                '--format=csv,noheader,nounits'],capture_output=True,timeout=4,check=True,
+                creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0)).stdout.decode('ascii','replace')
+        except (OSError,subprocess.SubprocessError):
+            pass
+    return visible_cards(output,mask)
+
+
+def card_plan(total, free, standard=True):
+    # HY3 Q4: about 1.3 GiB weights and 64 KiB of FP16 KV per token.
+    # Leave room for model buffers, the display, and foreground applications.
+    if not total:
+        return (32768,32,65536) if standard else (16384,16,65536)
+    available = min(total,free)
+    if not standard:
+        return (16384,16,65536) if available>=4352 else (8192,8,16384)
+    # Scale slots faster than KV on large cards. Even the largest pool uses
+    # ~10 GiB for this model, not all free VRAM. No job may use over 64K.
+    if available >= 65536: return 163840,128,163840
+    if available >= 36864: return 147456,112,147456
+    if available >= 26624: return 131072,96,131072
+    if available >= 18432: return 114688,80,114688
+    if available >= 12288: return 98304,64,98304
+    if available >= 9216: return 81920,56,81920
+    if available >= 7168 and total>8704: return 65536,48,65536
+    if available >= 4352 and total>6144: return 32768,32,65536 if available>=6400 else 32768
+    if available >= 3328: return 16384,16,16384
+    if available >= 2560: return 8192,8,8192
+    return 4096,4,4096
+
+
+def host_slots():
+    # Each stream uses a Python thread, a native HTTP thread and transient
+    # request/response buffers. Preserve at least 2 GiB for other applications.
+    logical = getattr(os,'process_cpu_count',os.cpu_count)() or 4
+    limit = min(MAX_ROLLING_JOBS,max(128,logical*64))
+    if os.name=='nt':
+        state = (ctypes.c_uint64*8)()  # MEMORYSTATUSEX, available physical bytes at offset 16
+        state[0] = ctypes.sizeof(state)
+        if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(state)):
+            limit = min(limit,max(32,(state[2]//1048576-2048)//16))
+    return limit
+
+
+def slots_for(backend):
+    return getattr(backend,'slots',game_slots(backend.device))
+
+
+def servers(backend):
+    return getattr(backend,'peers',(backend,))
+
+
+def chapter_slots(backend):
+    return max(1,min(MAX_ROLLING_JOBS,sum(slots_for(b) for b in servers(backend))))
 
 
 class TranslationCancelled(Exception):
@@ -277,8 +374,10 @@ def request_contexts(request, model, count):
     return contexts
 
 
-def close_children():
-    for child in CHILDREN:
+def close_child(child):
+    if child is None:
+        return
+    try:
         if child.poll() is None:
             child.terminate()
             try:
@@ -286,6 +385,61 @@ def close_children():
             except subprocess.TimeoutExpired:
                 child.kill()
                 child.wait(timeout=3)
+    except (OSError,subprocess.TimeoutExpired):
+        return
+    try:
+        CHILDREN.remove(child)
+    except ValueError:
+        pass
+
+
+def close_children():
+    for child in list(CHILDREN):
+        close_child(child)
+
+
+def start_backend(args):
+    if args.usage!='game' or args.device=='cpu':
+        return HyMt(args.root,args.device,args.usage,args.weights)
+    cards = discover_cards()
+    if cards is None:
+        # Older installations without NVIDIA's optional management utility.
+        return HyMt(args.root,args.device,args.usage,args.weights)
+    cards = [c for c in cards if not c[1] or c[2]>=2048]
+    ready = []
+    if cards:
+        deadline = time.monotonic()+65
+        stop = threading.Event()
+        per_device = max(4,host_slots()//len(cards))
+        def start(card):
+            return HyMt(args.root,'cuda','game',args.weights,card,
+                        max(1,game_threads()//len(cards)),deadline,stop,per_device)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(len(cards),16)) as pool:
+            pending = {pool.submit(start,c) for c in cards}
+            while pending:
+                remaining = max(0,deadline-time.monotonic())
+                done,pending = concurrent.futures.wait(pending,timeout=min(6,remaining) if ready else remaining,
+                                                      return_when=concurrent.futures.FIRST_COMPLETED)
+                if not done:
+                    # Never make good devices wait for a stalled sibling's
+                    # entire downgrade ladder. Its own constructor cleans up.
+                    stop.set()
+                    for future in pending: future.cancel()
+                    done,pending=pending,set()
+                for future in done:
+                    try:
+                        ready.append(future.result())
+                    except Exception:
+                        continue
+    if not ready:
+        if args.device!='auto':
+            raise RuntimeError('GPU_UNAVAILABLE')
+        cpu = HyMt(args.root,'cpu','game',args.weights)
+        cpu.fallback='GPU_UNAVAILABLE'
+        return cpu
+    ready.sort(key=lambda b:b.chapter_window,reverse=True)
+    ready[0].peers=tuple(ready)
+    return ready[0]
 
 
 def watch_parent(pid):
@@ -307,7 +461,8 @@ def watch_parent(pid):
 
 
 class HyMt:
-    def __init__(self, root, device, usage='game', weights=None):
+    def __init__(self, root, device, usage='game', weights=None, card=None, threads=None, deadline=None,
+                 startup_stop=None, slot_limit=MAX_ROLLING_JOBS):
         self.weights = root/'models/hy-mt3/Hy-MT3-1.8B-Q4_K_M.gguf'
         if weights:
             folder = root/'models/custom'
@@ -320,22 +475,40 @@ class HyMt:
         self.root = root
         self.usage = usage
         self.device = 'cuda' if device in ('auto', 'cuda') else 'cpu'
+        self.card = card
+        self.threads = threads or game_threads()
+        self.slots = game_slots(self.device)
+        self.start_deadline = deadline
+        self.startup_stop = startup_stop
+        self.unavailable = False
         if usage == 'game':
             standard = (not weights or (weights.lower() == 'hy-mt3-1.8b-q4_k_m.gguf'
                                         and self.weights.stat().st_size == 1348432160))
             self.chapter_window = 32768 if standard and self.device == 'cuda' else 16384
             self.window_limit = 65536
+            if card:
+                self.chapter_window,self.slots,self.window_limit = card_plan(card[1],card[2],standard)
+                self.slots = min(self.slots,slot_limit)
+                self.chapter_window = min(self.chapter_window,max(16384,(self.slots*2//4)*4096))
         self.compute = 'GGUF' if weights else 'Q4_K_M'
         self.fallback = ''
         self.key = secrets.token_urlsafe(32)
         while True:
             try:
                 self._start()
+                self.start_deadline = None
+                self.startup_stop = None
                 break
             except Exception:
-                close_children()
-                if getattr(self,'child',None) in CHILDREN:
-                    CHILDREN.remove(self.child)
+                close_child(getattr(self,'child',None))
+                if deadline and time.monotonic()>=deadline or startup_stop and startup_stop.is_set():
+                    raise
+                if card and self.chapter_window>4096:
+                    window,slots=next((n,s) for n,s in ((131072,96),(98304,64),(65536,48),(32768,32),
+                                                        (16384,16),(8192,8),(4096,4)) if n<self.chapter_window)
+                    self.chapter_window=self.window_limit=window
+                    self.slots=min(self.slots,slots)
+                    continue
                 if usage == 'game' and self.chapter_window > 16384:
                     # A smaller GPU pool takes precedence over CPU fallback.
                     self.chapter_window = self.window_limit = 16384
@@ -343,6 +516,7 @@ class HyMt:
                 if device != 'auto' or self.device == 'cpu':
                     raise
                 self.device = 'cpu'
+                self.slots = game_slots('cpu')
                 self.fallback = 'GPU_UNAVAILABLE'
                 if usage == 'game':
                     self.window_limit = 65536
@@ -353,19 +527,29 @@ class HyMt:
             port = probe.getsockname()[1]
         self.url = 'http://127.0.0.1:' + str(port)
         executable = self.root/'llama/llama-server.exe'
-        threads = str(game_threads()) if self.usage == 'game' else '4'
+        threads = str(self.threads) if self.usage == 'game' else '4'
         command = [str(executable), '-m', str(self.weights),
             '--host', '127.0.0.1', '--port', str(port), '--api-key', self.key,
             '-ngl', '99' if self.device == 'cuda' else '0', '-c', str(getattr(self,'chapter_window',0) or (16384 if self.usage == 'browser' else 8192)),
-            '-np', str(game_slots(self.device)) if self.usage == 'game' else '4',
+            '-np', str(self.slots) if self.usage == 'game' else '4',
             '-t', threads, '-tb', threads, '--jinja', '--no-webui', '--no-slots', '--no-context-shift',
             '--log-verbosity', '4', '--log-colors', 'off', '--offline']
         if self.usage == 'game':
             # One fixed-size KV pool shared by every slot. A long chapter
             # can occupy the entire pool without multiplying its VRAM cost.
-            command.extend(['--cache-ram','32','--cache-idle-slots','--kv-unified','--kv-unified-per-slot',str(self.chapter_window),
-                            '--cont-batching','--threads-http',str(game_slots(self.device)+4)])
+            command.extend(['--cache-ram','32','--cache-idle-slots','--kv-unified','--kv-unified-per-slot',str(min(65536,self.chapter_window)),
+                            '--cont-batching','--threads-http',str(self.slots+4)])
+        env = None
+        if self.card:
+            env = dict(os.environ,CUDA_VISIBLE_DEVICES=self.card[0])
+            command.extend(['--device','CUDA0','--split-mode','none','--main-gpu','0'])
+        elif self.usage=='game' and self.device=='cpu':
+            env = dict(os.environ,CUDA_VISIBLE_DEVICES='')
+        if (self.start_deadline and time.monotonic()>=self.start_deadline
+                or self.startup_stop and self.startup_stop.is_set()):
+            raise TimeoutError('MODEL_LOAD_TIMEOUT')
         self.child = subprocess.Popen(command, cwd=str(executable.parent),
+            env=env,
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         CHILDREN.append(self.child)
@@ -385,8 +569,10 @@ class HyMt:
                 if 'error' in text.lower() or 'failed' in text.lower():
                     self.last_error = text[-300:]
         threading.Thread(target=drain, daemon=True).start()
-        deadline = time.monotonic() + 75
+        deadline = self.start_deadline or time.monotonic() + 75
         while time.monotonic() < deadline:
+            if self.startup_stop and self.startup_stop.is_set():
+                raise TimeoutError('MODEL_LOAD_TIMEOUT')
             if self.child.poll() is not None:
                 raise RuntimeError('MODEL_LOAD_FAILED')
             try:
@@ -422,7 +608,8 @@ class HyMt:
             # while getresponse() is waiting for the model's response headers.
             connection.connect()
             connection_socket = connection.sock
-            connection_socket.settimeout(30)
+            connection_socket.settimeout(2 if getattr(self,'start_deadline',None) else
+                                         10 if getattr(self,'card',None) and path=='/tokenize' else 30)
             if scope:
                 scope.register(connection_socket)
             connection.request('GET' if body is None else 'POST', path, body=body,
@@ -869,11 +1056,12 @@ def emit(value):
 
 class RollingFeed:
     """Bound pending + executing jobs, not the total number in a session."""
-    def __init__(self, count, event):
+    def __init__(self, count, event, limit=MAX_GAME_JOBS):
         self.condition = threading.Condition()
         self.event = event
         self.pending = []
         self.next_index = self.outstanding = count
+        self.limit = max(1,min(MAX_ROLLING_JOBS,limit))
         self.finished = False
 
     def control(self, message):
@@ -885,7 +1073,7 @@ class RollingFeed:
             if message['type'] == 'finish':
                 self.finished = True
             elif (type(index) is not int or index != self.next_index or index > 2147483647
-                    or self.outstanding >= MAX_GAME_JOBS or 'chapter' not in message):
+                    or self.outstanding >= self.limit or 'chapter' not in message):
                 # Missing/duplicate indices cannot be mapped to a safe result.
                 self.event.set()
             else:
@@ -922,21 +1110,22 @@ class RollingFeed:
 
 
 class GameGroup:
-    """One child server and one KV budget per fixed or rolling session."""
-    def __init__(self, backend, model, request, event, feed=None):
+    """Independent per-device admission with shared rolling input and output."""
+    def __init__(self, backend, model, request, event, feed=None, single=False):
         self.jobs = request.get('chapters')
         self.live = request.get('live', False)
+        self.activity = request.get('report_activity',False)
         if (backend.usage != 'game' or not isinstance(self.jobs, list)
                 or not 1 <= len(self.jobs) <= MAX_GAME_JOBS or not isinstance(self.live, bool)
-                or request.get('texts') is not None or request.get('contexts') is not None):
+                or not isinstance(self.activity,bool) or request.get('texts') is not None or request.get('contexts') is not None):
             raise ValueError('INPUT_LIMIT')
         self.source, self.target = request_languages(request)
         self.backend, self.model = backend, model
-        self.slots = game_slots(backend.device)
+        self.slots = slots_for(backend)
         self.identifier, self.event = request['id'], event
         self.feed = None
         if request.get('prompt_profile') == 'game-rolling-v1':
-            self.feed = feed or RollingFeed(len(self.jobs), event)
+            self.feed = feed or RollingFeed(len(self.jobs), event, chapter_slots(backend))
         self.waiters = {}
         self.grants = 0
         self.scope = HttpCancellationScope(event)
@@ -958,6 +1147,18 @@ class GameGroup:
         self.tokenizer_slots = threading.BoundedSemaphore(4)
         self.active = self.reserved = self.tokenizers = 0
         self.priority_waiting = False
+        self.assigned = 0
+        self.routing = threading.Lock()
+        self.lanes = [self]
+        if not single:
+            for other in servers(backend):
+                if other is backend or getattr(other,'unavailable',False):
+                    continue
+                lane = GameGroup(other,model,request,event,self.feed,True)
+                lane.scope, lane.writes = self.scope,self.writes
+                lane.first_sent, lane.first_progress = self.first_sent,self.first_progress
+                lane.heads = self.heads
+                self.lanes.append(lane)
 
     def _send(self, kind, index, **fields):
         with self.writes:
@@ -982,6 +1183,8 @@ class GameGroup:
             with self.tokenizer_slots:
                 if self.event.is_set():
                     raise TranslationCancelled()
+                if getattr(self.backend,'unavailable',False):
+                    raise ConnectionError('GPU unavailable')
                 try:
                     tokens, need = chapter_budget(self.backend, prompt, count)
                 except urllib.error.URLError as exc:
@@ -1004,6 +1207,8 @@ class GameGroup:
                 self.waiters[ticket] = self.grants + max(4,self.slots//2)
             try:
                 while not self.event.is_set():
+                    if getattr(self.backend,'unavailable',False):
+                        raise ConnectionError('GPU unavailable')
                     if need > self.backend.window_limit:
                         raise ValueError('CHAPTER_LIMIT')
                     head = next(iter(self.waiters),None)
@@ -1042,18 +1247,18 @@ class GameGroup:
                     self.capacity.notify_all()
         raise TranslationCancelled()
 
-    def _translate(self, index, job):
+    def _translate(self, index, job, progress=None):
         if not isinstance(job, dict) or not isinstance(job.get('texts'), list):
             raise ValueError('INPUT_LIMIT')
         texts = job['texts']
         priority = self.live and index == 0
         full = False
-        progress = 0
+        if progress is None:
+            progress = [0]
 
         def report(done):
-            nonlocal progress
-            if self.live and done > progress:
-                progress = done
+            if (self.live or self.feed and self.activity) and progress[0] < done < len(texts):
+                progress[0] = done
                 self._send('progress', index, done=done)
                 if priority:
                     self.first_progress.set()
@@ -1093,6 +1298,52 @@ class GameGroup:
         return translate_chapter(self.backend, texts, self.target, job.get('terms', ''),
                                  self.event, report, stream)
 
+    def _dispatch(self, index, job):
+        if len(self.lanes)==1:
+            return self._translate(index,job)
+        # Refill the least occupied card on each completion. No fixed stripes:
+        # a faster device automatically returns credits sooner. A transport
+        # failure can move an entire uncommitted job to a healthy sibling.
+        attempted = set()
+        last_error = None
+        progress = [0]
+        while not self.event.is_set():
+            with self.routing:
+                choices = [lane for lane in self.lanes if lane not in attempted
+                           and not getattr(lane.backend,'unavailable',False)]
+                if not choices:
+                    raise last_error or RuntimeError('INFERENCE_FAILED')
+                if last_error is not None and str(last_error)=='CHAPTER_LIMIT':
+                    lane = max(choices,key=lambda l:(l.backend.window_limit,l.backend.chapter_window))
+                else:
+                    lane = min(choices,key=lambda l:(l.assigned/l.slots,l.reserved/l.backend.chapter_window,
+                                                      -l.backend.chapter_window))
+                lane.assigned += 1
+                attempted.add(lane)
+            try:
+                return lane._translate(index,job,progress)
+            except (OSError,http.client.HTTPException,ValueError,RuntimeError) as exc:
+                overflow = str(exc)=='CHAPTER_LIMIT'
+                if isinstance(exc,ValueError) and not overflow and str(exc)!='INFERENCE_FAILED':
+                    raise
+                if self.event.is_set():
+                    raise TranslationCancelled()
+                last_error = exc
+                child = getattr(lane.backend,'child',None)
+                reason = getattr(exc,'reason',exc)
+                if (not overflow and child is not None and not getattr(lane.backend,'unavailable',False)
+                        and (child.poll() is not None or isinstance(reason,(TimeoutError,ConnectionRefusedError)))):
+                    lane.backend.unavailable=True
+                    # Unblock only this server's outstanding requests. The
+                    # other processes continue to serve the same session.
+                    close_child(child)
+                if len(attempted)>=2:
+                    raise
+            finally:
+                with self.routing:
+                    lane.assigned -= 1
+        raise TranslationCancelled()
+
     def _run_job(self, index, job):
         if self.heads and index >= len(self.heads):
             until = time.monotonic() + .1
@@ -1107,7 +1358,7 @@ class GameGroup:
         if self.event.is_set():
             return
         try:
-            texts = self._translate(index, job)
+            texts = self._dispatch(index, job)
         except Exception as exc:
             self._send('chapter', index, error=worker_error_code(exc))
         else:
@@ -1116,10 +1367,11 @@ class GameGroup:
             if index < len(self.heads):
                 self.heads[index].set()
             if index == 0:
-                with self.capacity:
-                    self.focus_until = min(self.focus_until, time.monotonic() + .05)
-                    self.priority_waiting = False
-                    self.capacity.notify_all()
+                for lane in self.lanes:
+                    with lane.capacity:
+                        lane.focus_until = min(lane.focus_until, time.monotonic() + .05)
+                        lane.priority_waiting = False
+                        lane.capacity.notify_all()
                 self.first_progress.set()
                 self.first_sent.set()  # Also release siblings on invalid first input.
 
@@ -1148,9 +1400,9 @@ class GameGroup:
         watcher.start()
         try:
             # Some jobs can wait for an exclusive resize while short jobs
-            # backfill idle capacity. At most GAME_SLOTS actually generate.
-            limit = MAX_GAME_JOBS if self.feed else len(self.jobs)
-            with concurrent.futures.ThreadPoolExecutor(max_workers=min(limit,self.slots*2)) as pool:
+            # backfill idle capacity. Each server enforces its own slot cap.
+            limit = max(len(self.jobs),self.feed.limit) if self.feed else len(self.jobs)
+            with concurrent.futures.ThreadPoolExecutor(max_workers=min(limit,sum(l.slots for l in self.lanes)*2)) as pool:
                 if self.feed:
                     # Executor exit drains accepted jobs before complete. Do
                     # not retain finished futures or historical chapter bodies.
@@ -1182,13 +1434,16 @@ def main():
     threading.Thread(target=watch_parent, args=(args.parent_pid,), daemon=True).start()
     start = time.monotonic()
     try:
-        backend = HyMt(args.root, args.device, args.usage, args.weights)
+        backend = start_backend(args)
     except Exception as error:
         print('offline initialization: '+repr(error), file=sys.stderr, flush=True)
         emit({'type': 'error', 'error': 'MODEL_LOAD_FAILED'})
         return
-    emit({'type': 'ready', 'protocol': 1, 'model': args.model, 'device': backend.device,
-        'compute': backend.compute, 'fallback': backend.fallback, 'load_ms': round((time.monotonic()-start)*1000, 1)})
+    ready = {'type': 'ready', 'protocol': 1, 'model': args.model, 'device': backend.device,
+        'compute': backend.compute, 'fallback': backend.fallback, 'load_ms': round((time.monotonic()-start)*1000, 1)}
+    if args.usage=='game':
+        ready.update(chapter_slots=chapter_slots(backend),gpu_count=sum(b.device=='cuda' for b in servers(backend)))
+    emit(ready)
     pending = queue.Queue(maxsize=2)
     cancelled = {}
     feeds = {}
@@ -1217,7 +1472,7 @@ def main():
                     if request.get('prompt_profile') == 'game-rolling-v1':
                         chapters = request.get('chapters')
                         if isinstance(chapters,list) and 1 <= len(chapters) <= MAX_GAME_JOBS:
-                            feeds[identifier] = RollingFeed(len(chapters),event)
+                            feeds[identifier] = RollingFeed(len(chapters),event,ready.get('chapter_slots',MAX_GAME_JOBS))
                     pending.put(request, timeout=1)
                 else:
                     raise ValueError('INVALID_REQUEST')
@@ -1233,16 +1488,21 @@ def main():
         started = time.monotonic()
         event = cancelled[identifier]
         try:
+            if args.usage=='game' and backend.device=='cuda' and args.device=='auto' and all(
+                    getattr(b,'unavailable',False) or (getattr(b,'child',None) is not None
+                    and b.child.poll() is not None) for b in servers(backend)):
+                backend=HyMt(args.root,'cpu','game',args.weights)
             if request.get('prompt_profile') in ('game-offline-v1','game-rolling-v1'):
                 GameGroup(backend, args.model, request, event, feeds.get(identifier)).run()
                 continue
             texts = request['texts']
+            current = next((b for b in servers(backend) if not getattr(b,'unavailable',False)),backend)
             if request.get('prompt_profile')=='game-chapter-v1':
                 if args.usage!='game' or request.get('contexts') is not None:raise ValueError('INPUT_LIMIT')
                 source,target=request_languages(request)
                 def chapter_progress(n):
                     if not event.is_set():emit({'type':'progress','id':identifier,'done':n})
-                outputs=translate_chapter(backend,texts,target,request.get('terms',''),event,chapter_progress)
+                outputs=translate_chapter(current,texts,target,request.get('terms',''),event,chapter_progress)
                 emit({'id':identifier,'texts':outputs,'cancelled':event.is_set(),
                       'elapsed_ms':round((time.monotonic()-started)*1000,1)})
                 continue
@@ -1253,7 +1513,7 @@ def main():
             if args.usage == 'game':
                 if request.get('prompt_profile')!='game-batch-v1':
                     raise ValueError('INPUT_LIMIT')
-                outputs=translate_game_batch(backend,texts,contexts,source,target,event)
+                outputs=translate_game_batch(current,texts,contexts,source,target,event)
                 emit({'id':identifier,'texts':outputs,'cancelled':event.is_set(),
                       'elapsed_ms':round((time.monotonic()-started)*1000,1)})
                 continue

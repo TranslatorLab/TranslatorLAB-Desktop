@@ -25,6 +25,7 @@ public partial class MainWindow
             UpdateStatus(UiText("界面预览 · 开始按钮仅作展示，不启动游戏或调用翻译服务。"));
             return;
         }
+        if (AllOfflineActive) { UpdateStatus(UiText("请先停止全部离线翻译。")); return; }
         if (_runtime?.SessionMode == TranslationSessionMode.OfflineOnly)
             await AttachOfflineSessionToGameAsync();
         else await StartSessionAsync(offline: false);
@@ -37,6 +38,7 @@ public partial class MainWindow
             UpdateStatus(UiText("界面预览 · 离线按钮仅作展示，不扫描游戏或加载模型。"));
             return;
         }
+        if (AllOfflineActive) { UpdateStatus(UiText("请先停止全部离线翻译。")); return; }
         if (_startingOffline && _uiState == RuntimeUiState.Starting)
         {
             await StopRuntimeAsync(UiText("离线翻译启动已取消；已有译文保留。"));
@@ -46,7 +48,7 @@ public partial class MainWindow
         await _runtimeGate.WaitAsync();
         try
         {
-            if (_closingRequested || _windowClosed || _setupCancellation is not null
+            if (AllOfflineActive || _closingRequested || _windowClosed || _setupCancellation is not null
                 || _liveAttachmentTask is not null || _uiState is RuntimeUiState.Starting
                     or RuntimeUiState.Stopping or RuntimeUiState.Closing) return;
             if (_runtime is { } runtime && _uiState == RuntimeUiState.Running)
@@ -86,7 +88,7 @@ public partial class MainWindow
         await _runtimeGate.WaitAsync();
         try
         {
-            if (_uiState != RuntimeUiState.Running || _runtime is not { } owned
+            if (AllOfflineActive || _uiState != RuntimeUiState.Running || _runtime is not { } owned
                 || owned.SessionMode != TranslationSessionMode.OfflineOnly
                 || _selectedProject?.Id != _runningProjectId || _liveAttachmentTask is not null
                 || _closingRequested || _windowClosed) return;

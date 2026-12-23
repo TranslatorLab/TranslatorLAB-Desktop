@@ -13,6 +13,7 @@ public partial class MainWindow
 
     private async void ExportLanguagePackClicked(object sender, RoutedEventArgs args)
     {
+        if (AllOfflineActive) { UpdateStatus(UiText("请先停止全部离线翻译。")); return; }
         if (_previewMode || _filePickerOpen || _exportingLanguagePack || _closingRequested) return;
         if (_selectedProject is null)
         {

@@ -35,6 +35,7 @@
     <Compile Include="..\..\src\TranslatorLab.App\Dlss5ToastLayout.cs" Link="Ui\Dlss5ToastLayout.cs" />
     <Compile Include="..\..\src\TranslatorLab.App\SessionCommandPresentation.cs" Link="Ui\SessionCommandPresentation.cs" />
     <Compile Include="..\..\src\TranslatorLab.App\OfflineProgressPresentation.cs" Link="Ui\OfflineProgressPresentation.cs" />
+    <Compile Include="..\..\src\TranslatorLab.App\OfflineProjectQueue.cs" Link="Ui\OfflineProjectQueue.cs" />
   </ItemGroup>
 
   <!-- Historical tests for removed cloud/auth/refinement features are not active in HY-only releases. -->

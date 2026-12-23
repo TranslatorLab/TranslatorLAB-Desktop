@@ -41,6 +41,31 @@ public sealed class ParallelChapterTests : IAsyncDisposable
         _coordinator.RequestWithState(row.Kind, row.Text, nodeId:"runtime-template:" + row.Node, branchPath:row.Source,
             priority:TranslationCoordinator.RequestPriority.Live).Completion;
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task MoreThanOneInitialEnvelopeCanBeActiveWithIndependentProgress(bool liveSession)
+    {
+        var rows = Story(272);
+        _coordinator.AttachChapters(rows, _root, GameEngineKind.RenPy,
+            rolling: (initial, _, completed, token, live, progress, refill) =>
+            {
+                Assert.Equal(liveSession,live);
+                Assert.Equal(32,initial.Count);
+                for (int i=initial.Count;i<272;i++)
+                    Assert.Equal(rows[2*i].Text,refill(i)!.Texts[0]);
+                var before=_coordinator.OfflineGenerationVersion;
+                progress!(271,1);
+                Assert.True(_coordinator.OfflineGenerationVersion>before);
+                Assert.Null(Read(rows[542]));
+                for (int i=271;i>=0;i--) completed(i, Result(i), null);
+                Assert.Null(refill(0));
+                return Task.CompletedTask;
+            });
+        await Run(rows,live:liveSession);
+        for (int i=0;i<rows.Length;i++) Assert.Equal(Translation(i),Read(rows[i]));
+    }
+
     [Fact]
     public async Task RollingRefillsBeforeTheLongestChapterCompletesAndPreservesReusedSlots()
     {

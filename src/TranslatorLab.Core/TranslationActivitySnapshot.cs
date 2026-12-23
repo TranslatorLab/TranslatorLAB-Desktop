@@ -1,4 +1,4 @@
-using System.Collections.Concurrent;
+﻿using System.Collections.Concurrent;
 
 namespace TranslatorLab.App;
 
@@ -24,7 +24,16 @@ internal sealed record TranslationWorkActivitySnapshot(
 internal enum TranslationSessionMode { OfflineOnly, LiveAttached }
 
 internal sealed record OfflineTranslationSnapshot(bool Enabled, bool IsScanning, int TotalLines,
-    int CompletedLines, int RemainingLines, bool PrioritizingLiveText);
+    int CompletedLines, int RemainingLines, bool PrioritizingLiveText)
+{
+    // Finished means the pass has stopped and any pending save has settled.
+    // Failed lines remain untranslated and must not inflate CompletedLines.
+    public bool IsFinished { get; init; }
+    public bool HasError { get; init; }
+    public int FailedLines { get; init; }
+    public bool WasCancelled { get; init; }
+    public long ProgressVersion { get; init; }
+}
 
 internal sealed record CatalogActivitySnapshot(
     int Total = 0,
@@ -51,7 +60,8 @@ internal sealed record TranslationRuntimeActivitySnapshot(
     public IReadOnlyList<TranslationServiceActivity> Providers => Work.Providers;
     public IReadOnlyList<TranslationProviderHealthSnapshot> ProviderHealth => Work.ProviderHealth;
     public bool KnownCatalogCompleted => Catalog.Total > 0 && Catalog.Processed
-        && Catalog.Failed == 0 && !Catalog.HasError && !Catalog.WasCancelled;
+        && Catalog.Translated + Catalog.Cached == Catalog.Total && Catalog.Failed == 0
+        && !Catalog.HasError && !Catalog.WasCancelled;
 }
 
 /// <summary>

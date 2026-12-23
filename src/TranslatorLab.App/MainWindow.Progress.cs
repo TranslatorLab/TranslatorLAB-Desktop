@@ -75,12 +75,15 @@ public partial class MainWindow
             var percent = PrimaryPercentValue;
             var speed = PrimarySpeedValue;
             var bar = PrimaryProgressBar;
-            var allDone = known && total > 0 && completed >= total;
+            var terminalFailure = running && offline?.OfflineOnly == true
+                && activity?.Catalog is { Processed: true, HasError: true };
+            var allDone = !terminalFailure && known && total > 0 && completed >= total;
             var laneHealth = health.FirstOrDefault();
-            var waiting = running && !allDone && (laneHealth?.State == TranslationProviderAvailability.CoolingDown
+            var waiting = running && !terminalFailure && !allDone && (laneHealth?.State == TranslationProviderAvailability.CoolingDown
                 || providers.Count > 0 && providers.All(p => p.ActiveRequests == 0 && p.WaitingRequests > 0));
             // A disabled/cooling primary provider must not also mark healthy refinement failed.
-            var failed = running && !allDone && (laneHealth?.State == TranslationProviderAvailability.RequiresAction
+            var failed = running && !allDone && (terminalFailure
+                || laneHealth?.State == TranslationProviderAvailability.RequiresAction
                 || health.Length == 0 && activity?.IsProviderCircuitOpen == true);
             var probing = running && !allDone && laneHealth?.State == TranslationProviderAvailability.Probing;
             var scanning = starting || running && (!known || offline?.IsScanning == true);
@@ -122,7 +125,8 @@ public partial class MainWindow
         // The composer always belongs to the running project, even while another project's logs are selected.
         // Replace this bounded current status every timer tick; never append countdowns to observation logs.
         var healthSummary = ProviderHealthPresentation.Summary(health, DateTimeOffset.UtcNow, _effectiveUiLanguage);
-        var offlineHint = offline is not null && (offline.Enabled || offline.OfflineOnly)
+        var offlineHint = AllOfflineActive ? UiText("如需启动游戏或单独翻译，请先停止全部。")
+            : offline is not null && (offline.Enabled || offline.OfflineOnly)
             ? UiText(offline.Hint, Math.Max(0, offline.RemainingLines)) : null;
         SessionHintTextBlock.Text = languagePaused
             ? UiText("游戏文字桥需要更新。请保存进度后正常退出游戏，再开始翻译。")

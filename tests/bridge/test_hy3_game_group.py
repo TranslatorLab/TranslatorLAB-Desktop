@@ -52,7 +52,7 @@ def wire(model):
     model.compute,model.fallback='test',''
     with patch.object(worker.sys,'argv',['worker.py','--root','.','--model','hy-mt3']), \
             patch.object(worker.sys,'stdin',reader_input),patch.object(worker.sys,'stdout',Mock()), \
-            patch.object(worker,'HyMt',return_value=model), \
+            patch.object(worker,'start_backend',return_value=model), \
             patch.object(worker,'emit',outgoing.put):
         reader = threading.Thread(target=worker.main,daemon=True)
         reader.start()
@@ -136,10 +136,10 @@ class RollingGroupTests(unittest.TestCase):
                     if len(calls) == 4:
                         many.set()
                 end.wait(4)
-            return '001|结果'
+            return '001|结果\n002|结束' if sent else '001|结果'
 
         with patch.object(worker,'chapter_http',side_effect=stream),wire(backend()) as (send,out):
-            send(rolling([dict(texts=['One']) for _ in range(5)],live=True))
+            send(rolling([dict(texts=['One','Two'])]+[dict(texts=['One']) for _ in range(4)],live=True))
             send(dict(type='finish',id='r'))
             try:
                 self.assertTrue(one.wait(2))
@@ -341,7 +341,7 @@ class GameGroupTests(unittest.TestCase):
         requests = [dict(type='translate',id=i,prompt_profile='game-offline-v1',live=True,chapters=jobs)
                     for i,jobs in enumerate([[],[dict(texts=[]),dict(texts=['OK'])]])]
         incoming,outgoing = Wire(''.join(json.dumps(m)+'\n' for m in requests)),Wire()
-        with server(None) as (model,_,_),patch.object(worker,'HyMt',return_value=model), \
+        with server(None) as (model,_,_),patch.object(worker,'start_backend',return_value=model), \
                 patch.object(worker.sys,'argv',['worker.py','--root','.','--model','hy-mt3']), \
                 patch.object(worker.sys,'stdin',incoming),patch.object(worker.sys,'stdout',outgoing):
             model.compute,model.fallback = 'test',''

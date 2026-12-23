@@ -10,7 +10,9 @@ internal sealed partial class TranslationCoordinator
         Action<int, IReadOnlyList<string>?, string?> completed, CancellationToken token,
         bool live, Action<int, int>? progress, Func<int, OfflineChapterInput?> refill);
 
-    private const int ChapterSlots = 32;
+    private const int ChapterSlots = OfflineWorkerClient.InitialSlots;
+    private long _offlineGenerationVersion;
+    internal long OfflineGenerationVersion => Interlocked.Read(ref _offlineGenerationVersion);
     private GroupSubmit? _submitGroup;
     private RollingSubmit? _submitRolling;
     internal bool CanGroupLocalWork => _submitRolling != null || _submitGroup != null;
@@ -30,7 +32,7 @@ internal sealed partial class TranslationCoordinator
         private static TaskCompletionSource<bool> NewWaiter() => new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly object _progressGate = new();
         private readonly List<PreparedJob> _slots = new(jobs);
-        private readonly int[] _done = new int[ChapterSlots];
+        private readonly List<int> _done = new(new int[jobs.Count]);
         private int _focus = -1;
         private bool _closed;
         private TaskCompletionSource _changed = NewSignal();
@@ -63,7 +65,11 @@ internal sealed partial class TranslationCoordinator
         {
             lock (_progressGate)
             {
-                if (slot == _slots.Count) _slots.Add(next);
+                if (slot == _slots.Count)
+                {
+                    _slots.Add(next);
+                    _done.Add(0);
+                }
                 else
                 {
                     var previous = _slots[slot].Job.Number;
@@ -398,6 +404,7 @@ internal sealed partial class TranslationCoordinator
                     {
                         error = ex.Message;
                     }
+                    if (ok) Interlocked.Increment(ref _offlineGenerationVersion);
                     slots.Remove(index);
                     Finish(item.Job, ok, error);
                 }
@@ -426,8 +433,13 @@ internal sealed partial class TranslationCoordinator
                             StatusChanged?.Invoke($"本地翻译已滚动补入 {added} 个任务，当前在途 {slots.Count} 个。");
                         return item.Input;
                     }
+                    void Activity(int slot, int done)
+                    {
+                        Interlocked.Increment(ref _offlineGenerationVersion);
+                        if (live) active.Progress(slot, done);
+                    }
                     await _submitRolling(inputs, _settings, Complete, slice.Token, live,
-                        live ? active.Progress : null, Refill).ConfigureAwait(false);
+                        Activity, Refill).ConfigureAwait(false);
                 }
                 else
                 {
