@@ -6,7 +6,7 @@ using System.Threading.Channels;
 
 namespace TranslatorLab.App;
 
-internal sealed class TranslationCoordinator : IAsyncDisposable
+internal sealed partial class TranslationCoordinator : IAsyncDisposable
 {
     internal enum RequestPriority
     {
@@ -1271,7 +1271,7 @@ internal sealed class TranslationCoordinator : IAsyncDisposable
         _shutdown.Cancel();
         try
         {
-            await Task.WhenAll(_workers.Concat(_producers));
+            await Task.WhenAll(_workers.Concat(_producers).Append(DrainChapterRoute()));
         }
         catch (OperationCanceledException)
         {
@@ -1347,14 +1347,6 @@ internal sealed class TranslationCoordinator : IAsyncDisposable
             }
         }
 
-        maximumItems = Math.Min(maximumItems, LocalTranslationScheduling.IsLocal(_settings)
-            ? LocalTranslationScheduling.BatchSize(_settings, priority) : priority switch
-        {
-            RequestPriority.Live => MaximumLiveBatchSize,
-            RequestPriority.Lookahead => MaximumLookaheadBatchSize,
-            _ => MaximumBackgroundBatchSize,
-        });
-
         QueuedItem? deferredItem = null;
         try
         {
@@ -1398,20 +1390,30 @@ internal sealed class TranslationCoordinator : IAsyncDisposable
                     continue;
                 }
 
-                var items = new List<QueuedItem>(maximumItems) { firstItem };
+                var groupLimit = Math.Min(maximumItems, LocalTranslationScheduling.IsLocal(_settings)
+                    ? (_submitChapter is null ? 4 : LocalTranslationScheduling.BatchSize(_settings, priority)) : priority switch
+                {
+                    RequestPriority.Live => MaximumLiveBatchSize,
+                    RequestPriority.Lookahead => MaximumLookaheadBatchSize,
+                    _ => MaximumBackgroundBatchSize,
+                });
+
+                var items = new List<QueuedItem>(groupLimit) { firstItem };
                 var estimatedUtf8Bytes = BatchEnvelopeUtf8Bytes + EstimatePendingItemUtf8Bytes(firstItem);
                 // Wait briefly only when this is the tail of the currently
                 // visible queue. A populated queue already has enough work to
                 // fill a micro-batch, so delaying every full slice would add
                 // avoidable seconds to a large catalog backlog.
-                if (shouldCollect && !reader.TryPeek(out _) && !LocalTranslationScheduling.IsLocal(_settings))
+                if (shouldCollect && (_submitChapter is not null
+                    ? priority != RequestPriority.Background || !reader.TryPeek(out _)
+                    : !reader.TryPeek(out _) && !LocalTranslationScheduling.IsLocal(_settings)))
                 {
                     await Task.Delay(
-                        priority == RequestPriority.Background ? BatchDelay : LiveBatchDelay,
+                        priority == RequestPriority.Background && _submitChapter is null ? BatchDelay : LiveBatchDelay,
                         _pipelineCancellation.Token);
                 }
 
-                while (items.Count < maximumItems && reader.TryRead(out var queued))
+                while (items.Count < groupLimit && reader.TryRead(out var queued))
                 {
                     Interlocked.Decrement(ref _queuedCount);
                     if (!IsCurrent(queued))
@@ -2149,7 +2151,7 @@ internal sealed class TranslationCoordinator : IAsyncDisposable
         }
     }
 
-    private async Task<IReadOnlyDictionary<string, string>> TranslateWithRepairAsync(
+    private async Task<IReadOnlyDictionary<string, string>> TranslateUnstructuredAsync(
         IReadOnlyList<ProtectedPendingItem> protectedItems,
         RequestPriority batchPriority,
         long focusGeneration,
@@ -2406,7 +2408,8 @@ internal sealed class TranslationCoordinator : IAsyncDisposable
         // One normal request and at most one repair pass. Every pass is built
         // from IDs that have not already passed content/placeholder validation, so a
         // streamed success is never sent again after a later turn failure.
-        for (var pass = 0; pass < 2; pass++)
+        var passes = _submitChapter is null ? 2 : 1;
+        for (var pass = 0; pass < passes; pass++)
         {
             var remaining = protectedItems
                 .Where(value => !accepted.ContainsKey(value.Id))
@@ -2475,7 +2478,7 @@ internal sealed class TranslationCoordinator : IAsyncDisposable
             catch (Exception exception) when (exception is not OperationCanceledException)
             {
                 lastFailure = exception;
-                if (pass == 0)
+                if (pass + 1 < passes)
                 {
                     StatusChanged?.Invoke(
                         $"{BatchLabel(laneNumber, batchNumber)} 响应异常。\n" +
@@ -2492,7 +2495,7 @@ internal sealed class TranslationCoordinator : IAsyncDisposable
                 StatusChanged?.Invoke(
                     $"{BatchLabel(laneNumber, batchNumber)} 占位符校验失败。\n" +
                     $"状态：拒绝 {newlyRejected} 条损坏译文；" +
-                    (pass == 0
+                    (pass + 1 < passes
                         ? "将与缺失项一起自动修复一次。"
                         : "修复轮次仍不合格，不写入缓存。"));
             }
@@ -2504,7 +2507,7 @@ internal sealed class TranslationCoordinator : IAsyncDisposable
                 reportedTargetLanguage = languageRejected;
                 StatusChanged?.Invoke($"{BatchLabel(laneNumber, batchNumber)} 目标语言校验失败。\n" +
                     $"状态：拒绝 {newlyRejected} 条仍含明显韩文正文的译文；" +
-                    (pass == 0 ? "将与缺失项一起自动修复一次。" : "修复后仍不合格，保留原文，不写入缓存。"));
+                    (pass + 1 < passes ? "将与缺失项一起自动修复一次。" : "修复后仍不合格，保留原文，不写入缓存。"));
             }
 
             var rpgRejected = Volatile.Read(ref rejectedForRpgMakerText);
@@ -2514,11 +2517,11 @@ internal sealed class TranslationCoordinator : IAsyncDisposable
                 reportedRpgMakerText = rpgRejected;
                 StatusChanged?.Invoke($"{BatchLabel(laneNumber, batchNumber)} RPG Maker 可见文字校验失败。\n" +
                     $"状态：拒绝 {newlyRejected} 条字体指令后正文或姓名框称呼仍未翻译的结果；" +
-                    (pass == 0 ? "将与缺失项一起自动修复一次。" : "修复后仍不合格，保留原文，不写入缓存。"));
+                    (pass + 1 < passes ? "将与缺失项一起自动修复一次。" : "修复后仍不合格，保留原文，不写入缓存。"));
             }
 
             var missing = protectedItems.Count - accepted.Count;
-            if (lastFailure is null && missing > 0 && pass == 0)
+            if (lastFailure is null && missing > 0 && pass + 1 < passes)
             {
                 StatusChanged?.Invoke(
                     $"{BatchLabel(laneNumber, batchNumber)} 结果不完整或未通过质量校验。\n" +
@@ -2598,7 +2601,7 @@ internal sealed class TranslationCoordinator : IAsyncDisposable
                 batchStartedAt,
                 cancellationToken);
         }
-        catch (TranslationProviderException exception) when (exception.IsCapacityError)
+        catch (TranslationProviderException exception) when (_submitChapter is null && exception.IsCapacityError)
         {
             remaining = remaining
                 .Where(value => !accepted.ContainsKey(value.Id))
@@ -2670,7 +2673,7 @@ internal sealed class TranslationCoordinator : IAsyncDisposable
             {
                 return;
             }
-            if (_settings.PrimaryTranslationEngine == "offline" && _settings.OfflineTranslationModel == "hy-mt2")
+            if (_settings.PrimaryTranslationEngine == "offline" && AppSettings.IsHyModel(_settings.OfflineTranslationModel))
             {
                 var terms = GameNameTerminology.Resolve(_cache, _settings, items);
                 var hint = new StringBuilder();
@@ -3019,7 +3022,7 @@ internal sealed class TranslationCoordinator : IAsyncDisposable
 
     private GameTranslationContext? ProviderGameContext(ProtectedPendingItem value)
     {
-        if (_settings.PrimaryTranslationEngine != "offline" || _settings.OfflineTranslationModel != "hy-mt2") return null;
+        if (_settings.PrimaryTranslationEngine != "offline" || !AppSettings.IsHyModel(_settings.OfflineTranslationModel)) return null;
         var context = value.Item.Priority == RequestPriority.Background && value.Item.CatalogContext is { } catalogContext
             ? catalogContext : _gameContexts.Resolve(new(value.Id, value.Item.Kind, value.Item.SourceText,
                 SpeakerDisplay: value.Item.SpeakerDisplay, NodeId: value.Item.NodeId, BranchPath: value.Item.BranchPath));

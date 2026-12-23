@@ -10,7 +10,9 @@ if (!$RuntimeRoot) {
 }
 if (![IO.Path]::IsPathRooted($RuntimeRoot)) { $RuntimeRoot = Join-Path $packageRoot $RuntimeRoot }
 $RuntimeRoot = (Resolve-Path -LiteralPath $RuntimeRoot).ProviderPath
-foreach ($relative in @('python\python.exe', 'llama\llama-server.exe', 'models\hy-mt2\Hy-MT2-1.8B-Q4_K_M.gguf')) {
+# OfflineBrowserBackend verifies the selected GGUF or downloads the pinned
+# default on first translation. Registration must also work before that.
+foreach ($relative in @('python\python.exe', 'llama\llama-server.exe')) {
     if (!(Test-Path -LiteralPath (Join-Path $RuntimeRoot $relative) -PathType Leaf)) { throw "Missing local model component: $relative" }
 }
 $checksums = Get-Content -LiteralPath (Join-Path $packageRoot 'checksums.json') -Raw -Encoding UTF8 | ConvertFrom-Json

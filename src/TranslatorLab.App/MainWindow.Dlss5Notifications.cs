@@ -47,6 +47,7 @@ public partial class MainWindow
             return;
         }
         if (snapshot.State is not (Dlss5StartupState.Succeeded or Dlss5StartupState.Failed)) return;
+        ReserveChapterCorner(snapshot.State == Dlss5StartupState.Failed);
         runtime.RecordDlss5Notification($"startup state={snapshot.State} gameNotifications={snapshot.GameNotificationsAvailable}");
         if (snapshot.GameNotificationsAvailable)
         {
@@ -77,7 +78,7 @@ public partial class MainWindow
         _dlss5ToastWindow.Diagnostic = message => _runtime?.RecordDlss5Notification(message);
         _dlss5ToastWindow.SetUiLanguage(_effectiveUiLanguage);
         _dlss5ToastWindow.Show(success,
-            UiText(success ? "DLSS5成功启动" : "DLSS5启动失败："),
+            UiText(success ? "DLSS5 已启用" : "DLSS5 已停止"),
             success ? null : UiStrings.TranslateDlss5Error(string.IsNullOrWhiteSpace(reason)
                 ? "渲染组件未能完成初始化。" : reason, _effectiveUiLanguage), targetWindow);
     }
@@ -129,6 +130,7 @@ public partial class MainWindow
         // pending. Those failures still need a visible explanation.
         if (string.IsNullOrWhiteSpace(snapshot.FailureReason)
             && (snapshot.IsPending || snapshot.ControlRevision <= 0)) return;
+        ReserveChapterCorner(!string.IsNullOrWhiteSpace(snapshot.FailureReason));
         runtime.RecordDlss5Notification($"display revision={snapshot.ControlRevision} paused={snapshot.IsPaused} gameNotifications={snapshot.GameNotificationsAvailable}");
         if (string.IsNullOrWhiteSpace(snapshot.FailureReason) && snapshot.GameNotificationsAvailable)
         {
@@ -141,12 +143,12 @@ public partial class MainWindow
             _dlss5ToastWindow.Diagnostic = runtime.RecordDlss5Notification;
             _dlss5ToastWindow.SetUiLanguage(_effectiveUiLanguage);
             if (!string.IsNullOrWhiteSpace(snapshot.FailureReason))
-                _dlss5ToastWindow.Show(false, UiText("DLSS5切换失败："),
+                _dlss5ToastWindow.Show(false, UiText("DLSS5 切换失败"),
                     UiStrings.TranslateDlss5Error(snapshot.FailureReason, _effectiveUiLanguage),
                     runtime.TryGetDlss5GameWindowHandle());
             else
                 _dlss5ToastWindow.ShowDisplayState(snapshot.IsPaused,
-                    UiText(snapshot.IsPaused ? "DLSS5暂停中" : "DLSS5已恢复"), runtime.TryGetDlss5GameWindowHandle());
+                    UiText(snapshot.IsPaused ? "DLSS5 已暂停" : "DLSS5 已恢复"), runtime.TryGetDlss5GameWindowHandle());
         }
         catch (Exception error)
         {

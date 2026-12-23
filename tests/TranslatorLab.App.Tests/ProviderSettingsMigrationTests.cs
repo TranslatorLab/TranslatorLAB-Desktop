@@ -10,7 +10,7 @@ public sealed class ProviderSettingsMigrationTests
     {
         var settings = new AppSettings();
         Assert.Equal("offline", settings.PrimaryTranslationEngine);
-        Assert.Equal("hy-mt2", settings.OfflineTranslationModel);
+        Assert.Equal("hy-mt3", settings.OfflineTranslationModel);
         OfflineTranslationProvider.ValidateSettings(settings, false);
     }
 
@@ -42,7 +42,7 @@ public sealed class ProviderSettingsMigrationTests
         var store = new AppSettingsStore(path);
         var loaded = store.Load();
         Assert.Equal("offline",loaded.PrimaryTranslationEngine);
-        Assert.Equal("hy-mt2",loaded.OfflineTranslationModel);
+        Assert.Equal("hy-mt3",loaded.OfflineTranslationModel);
         Assert.Equal("cuda",loaded.OfflineTranslationDevice);
         Assert.Equal(@"D:\Games\Example.exe",loaded.GameExecutable);
         Assert.Equal("ru",loaded.SourceLanguage);
@@ -72,7 +72,7 @@ public sealed class ProviderSettingsMigrationTests
         var store=new AppSettingsStore(Path.Combine(directory.Path,"settings.json"));
         store.Save(new AppSettings { PrimaryTranslationEngine="google", OfflineTranslationModel="opus-en-zh", OfflineTranslationDevice=device });
         var loaded=store.Load();
-        Assert.Equal("offline",loaded.PrimaryTranslationEngine); Assert.Equal("hy-mt2",loaded.OfflineTranslationModel);
+        Assert.Equal("offline",loaded.PrimaryTranslationEngine); Assert.Equal("hy-mt3",loaded.OfflineTranslationModel);
         Assert.Equal(device,loaded.OfflineTranslationDevice);
     }
 
@@ -104,7 +104,7 @@ public sealed class ProviderSettingsMigrationTests
         var settings=new AppSettings { PrimaryTranslationEngine="codex", OfflineTranslationModel="opus-en-zh" };
         try { TranslationRuntime.ValidateTranslationProviderPreflight(settings); }
         catch(TranslationProviderException exception) { Assert.Equal("OFFLINE_MISSING_FILES",exception.ErrorCode); }
-        Assert.Equal("offline",settings.PrimaryTranslationEngine); Assert.Equal("hy-mt2",settings.OfflineTranslationModel);
+        Assert.Equal("offline",settings.PrimaryTranslationEngine); Assert.Equal("hy-mt3",settings.OfflineTranslationModel);
     }
 
     [Fact]

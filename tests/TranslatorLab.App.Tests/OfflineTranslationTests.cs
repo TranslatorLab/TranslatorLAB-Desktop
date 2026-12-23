@@ -22,6 +22,9 @@ public sealed class OfflineTranslationTests
     }
     [Theory]
     [InlineData("hy-mt2", "auto")]
+    [InlineData("hy-mt3", "auto")]
+    [InlineData("hy-mt3", "cpu")]
+    [InlineData("hy-mt3", "cuda")]
     
     [InlineData("hy-mt2", "cpu")]
     [InlineData("hy-mt2", "cuda")]

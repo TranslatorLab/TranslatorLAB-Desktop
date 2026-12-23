@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "边玩边译 · 本地网页翻译",
   "version": "0.1.5",
-  "description": "使用本机 HY-MT2 翻译网页与本地 HTML 游戏，支持 38 种来源和 20 种目标语言，按需加载，空闲自动释放模型。",
+  "description": "使用本机 HY-MT3 翻译网页与本地 HTML 游戏，支持 38 种来源和 20 种目标语言，按需加载，空闲自动释放模型。",
   "minimum_chrome_version": "120",
   "permissions": [
     "activeTab",

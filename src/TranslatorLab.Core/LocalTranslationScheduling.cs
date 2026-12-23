@@ -11,8 +11,8 @@ internal static class LocalTranslationScheduling
     internal static bool IsLocal(AppSettings settings) => settings.PrimaryTranslationEngine == "offline";
     internal static int TextHorizon(AppSettings settings) => IsLocal(settings) ? Ahead : RuntimeRouteBufferWindow.MaximumAhead;
 
-    // HY already keeps four native slots busy. Short batches bound the time a new
-    // visible sentence waits behind prediction.
+    // Only unstructured UI queues use this limit. Story requests bypass
+    // these queues and submit the complete script unit to the model.
     internal static int BatchSize(AppSettings settings, TranslationCoordinator.RequestPriority priority) =>
-        4;
+        priority == TranslationCoordinator.RequestPriority.Lookahead ? 4 : 30;
 }

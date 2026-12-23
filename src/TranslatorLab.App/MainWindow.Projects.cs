@@ -86,7 +86,7 @@ public partial class MainWindow
                 _projectStoreBlocked = true;
                 ShowProjectStoreError(result.Error);
             }
-            else if (_projects.Count == 0 && !string.IsNullOrWhiteSpace(previousPath))
+            else if (_projects.Count == 0 && !File.Exists(_gameProjectStore.StorePath) && !string.IsNullOrWhiteSpace(previousPath))
             {
                 try
                 {

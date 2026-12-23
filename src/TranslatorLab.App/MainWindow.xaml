@@ -5,14 +5,19 @@
     <Grid x:Name="RootGrid" RequestedTheme="Dark" UseLayoutRounding="True" Background="{ThemeResource WorkspaceBackground}" SizeChanged="WorkspaceSizeChanged">
         <Grid.Resources>
             <DataTemplate x:Key="ProjectTemplate" x:DataType="local:GameProjectViewItem">
-                <Grid Padding="10,7" ColumnSpacing="10" ToolTipService.ToolTip="{x:Bind ToolTipText, Mode=OneWay}" AutomationProperties.Name="{x:Bind AccessibleName, Mode=OneWay}">
-                    <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                <Grid Padding="10,3,4,3" ColumnSpacing="5" ToolTipService.ToolTip="{x:Bind ToolTipText, Mode=OneWay}" AutomationProperties.Name="{x:Bind AccessibleName, Mode=OneWay}">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
                     <TextBlock Text="{x:Bind DisplayName, Mode=OneWay}" FontSize="14" MaxLines="1" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
                     <Grid Grid.Column="1" Width="14" Height="14" VerticalAlignment="Center" Visibility="{x:Bind IndicatorVisibility, Mode=OneWay}">
                         <ProgressRing Width="14" Height="14" MinWidth="0" MinHeight="0" IsActive="{x:Bind IsTranslating, Mode=OneWay}" IsIndeterminate="True" Visibility="{x:Bind ProgressVisibility, Mode=OneWay}" Foreground="{ThemeResource WorkspaceMuted}" IsTabStop="False" AutomationProperties.AccessibilityView="Raw" />
                         <FontIcon Glyph="&#x25A0;" FontFamily="Segoe UI" FontSize="9" Visibility="{x:Bind StopVisibility, Mode=OneWay}" Foreground="{ThemeResource WorkspaceMuted}" AutomationProperties.AccessibilityView="Raw" />
                         <Ellipse Width="7" Height="7" Fill="#3B82F6" Visibility="{x:Bind CompletedVisibility, Mode=OneWay}" AutomationProperties.AccessibilityView="Raw" />
                     </Grid>
+                    <Button Grid.Column="2" Style="{StaticResource QuietButton}" Padding="0" Width="27" Height="27" MinHeight="0" MinWidth="0"
+                        Click="RemoveGameClicked" IsEnabled="{x:Bind CanRemove, Mode=OneWay}" VerticalAlignment="Center"
+                        ToolTipService.ToolTip="{x:Bind RemoveHint, Mode=OneWay}" AutomationProperties.Name="{x:Bind RemoveHint, Mode=OneWay}">
+                        <FontIcon Glyph="&#xE74D;" FontSize="14" Foreground="{ThemeResource WorkspaceMuted}" />
+                    </Button>
                 </Grid>
             </DataTemplate>
             <DataTemplate x:Key="ActivityTemplate" x:DataType="local:ActivityRow">
@@ -198,7 +203,7 @@
                 <Button x:Name="QuickServiceButton" Grid.Column="3" Height="36" Padding="9,4" CornerRadius="10" Background="Transparent" BorderThickness="0" AutomationProperties.Name="HY 模型与设备">
   <Button.Flyout><Flyout x:Name="QuickSettingsFlyout" Opened="QuickSettingsOpened" Placement="TopEdgeAlignedLeft">
     <StackPanel Width="300" Spacing="14">
-      <TextBlock Text="HY-MT2 · 本地翻译" FontSize="18" FontWeight="SemiBold" />
+      <TextBlock Text="HY-MT3 · 本地翻译" FontSize="18" FontWeight="SemiBold" />
       <TextBlock x:Name="QuickModelStatus" TextWrapping="Wrap" />
       <ProgressBar x:Name="QuickModelBar" Visibility="Collapsed" Maximum="100" />
       <Button x:Name="QuickModelAction" Click="ModelActionClicked" />
@@ -206,7 +211,7 @@
       <TextBlock x:Name="QuickConfigurationHintTextBlock" TextWrapping="Wrap" Foreground="{ThemeResource WorkspaceMuted}" />
     </StackPanel>
   </Flyout></Button.Flyout>
-  <StackPanel Orientation="Horizontal" Spacing="6"><Ellipse x:Name="ModelDot" Width="8" Height="8" VerticalAlignment="Center" /><TextBlock x:Name="QuickServiceLabel" Text="HY-MT2" FontSize="13" TextTrimming="CharacterEllipsis" /><FontIcon Glyph="&#xE70D;" FontSize="10" /></StackPanel>
+  <StackPanel Orientation="Horizontal" Spacing="6"><Ellipse x:Name="ModelDot" Width="8" Height="8" VerticalAlignment="Center" /><TextBlock x:Name="QuickServiceLabel" Text="HY-MT3" FontSize="13" TextTrimming="CharacterEllipsis" /><FontIcon Glyph="&#xE70D;" FontSize="10" /></StackPanel>
 </Button>
                 
                 <Grid Grid.Column="5" Height="38" ColumnSpacing="6">
@@ -237,7 +242,7 @@
                     </Grid>
                     <StackPanel Grid.Row="1" Spacing="8"><TextBlock x:Name="ServiceLiveStateTextBlock" FontSize="13" TextWrapping="Wrap" /><TextBlock x:Name="ServiceProviderStateTextBlock" FontSize="12" Foreground="{ThemeResource WorkspaceMuted}" TextWrapping="Wrap" /></StackPanel>
                     <Grid Grid.Row="2" ColumnSpacing="8"><Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
-                        <ComboBox x:Name="ServiceFilterComboBox" SelectedIndex="0" SelectionChanged="ServiceFilterChanged" AutomationProperties.Name="筛选翻译记录"><ComboBoxItem Tag="all" Content="全部记录" /><ComboBoxItem Tag="HY-MT2" Content="HY-MT2" /></ComboBox>
+                        <ComboBox x:Name="ServiceFilterComboBox" SelectedIndex="0" SelectionChanged="ServiceFilterChanged" AutomationProperties.Name="筛选翻译记录"><ComboBoxItem Tag="all" Content="全部记录" /><ComboBoxItem Tag="HY-MT3" Content="HY-MT3" /></ComboBox>
                         <ToggleButton x:Name="FollowServiceToggle" Checked="FollowServiceChanged" Unchecked="FollowServiceChanged" Grid.Column="1" IsChecked="True" ToolTipService.ToolTip="跟随最新服务记录" AutomationProperties.Name="跟随服务记录"><FontIcon Glyph="&#xE74B;" FontSize="13" /></ToggleButton>
                     </Grid>
                     <ListView x:Name="ServiceActivityList" Grid.Row="3" SelectionMode="None" HorizontalContentAlignment="Stretch" ScrollViewer.HorizontalScrollBarVisibility="Disabled" AutomationProperties.Name="HY 翻译活动详情">
@@ -266,7 +271,7 @@
                             </Border>
                             <Border x:Name="OfflineSettingsPanel" Style="{StaticResource SettingsSection}">
   <StackPanel Spacing="14">
-    <TextBlock Text="HY-MT2 · 本地翻译" FontSize="18" FontWeight="SemiBold" />
+    <TextBlock Text="HY-MT3 · 本地翻译" FontSize="18" FontWeight="SemiBold" />
     <TextBlock x:Name="ModelStatus" TextWrapping="Wrap" FontWeight="SemiBold" />
     <ProgressBar x:Name="ModelBar" Visibility="Collapsed" Maximum="100" />
     <ComboBox x:Name="ModelChoices" Header="翻译模型" HorizontalAlignment="Stretch" SelectionChanged="ModelChoiceChanged" />

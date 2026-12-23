@@ -13,6 +13,7 @@ public sealed class BrowserMultilingualRegressionTests
         Assert.Equal("auto", options.SourceLanguage);
         Assert.Equal("zh-CN", options.TargetLanguage);
         options.Validate();
+        Assert.Equal("hy-mt3", OfflineBrowserBackend.CreateSettings(options).OfflineTranslationModel);
     }
 
     public static IEnumerable<object[]> Targets => HyLanguageCatalog.Languages.Where(language => language.GameTarget)
@@ -30,7 +31,7 @@ public sealed class BrowserMultilingualRegressionTests
         Assert.Equal("auto", settings.SourceLanguage);
         Assert.Equal(target, settings.TargetLanguage);
         Assert.Equal("cpu", settings.OfflineTranslationDevice);
-        Assert.Equal("hy-mt2", settings.OfflineTranslationModel);
+        Assert.Equal("hy-mt3", settings.OfflineTranslationModel);
     }
 
     [Theory]

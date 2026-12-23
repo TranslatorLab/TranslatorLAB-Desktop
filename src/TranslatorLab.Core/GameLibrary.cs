@@ -10,7 +10,7 @@ namespace TranslatorLab.App;
 internal sealed record LibraryBinding(string Executable, string Id, string Engine, string? Parent,
     string? Current, string? SaveId, string? Previous = null);
 
-internal sealed class GameLibrary
+internal sealed partial class GameLibrary
 {
     // Async-local scope keeps isolated tests and migration tools off the installed library.
     internal static readonly AsyncLocal<string?> IsolatedRoot = new();
@@ -110,7 +110,7 @@ internal sealed class GameLibrary
 
     internal static string? Candidate(GameInfo game, IEnumerable<string> known)
     {
-        if (File.Exists(Index(game.ExecutablePath))) return null;
+        if (File.Exists(Index(game.ExecutablePath)) || IsFreshInstallation(game.ExecutablePath)) return null;
         var id = SaveId(game);
         var name = Path.GetFileNameWithoutExtension(game.ExecutablePath);
         var paths = new List<string>();
@@ -150,7 +150,8 @@ internal sealed class GameLibrary
         previous = Path.GetFullPath(previous);
         if (Key(previous) == Key(game.ExecutablePath)) throw new InvalidOperationException("请选择不同版本的游戏程序。");
         using var lease = LockIndex(game.ExecutablePath);
-        if (File.Exists(Index(game.ExecutablePath))) throw new InvalidOperationException("此安装已有独立资料库，请选择尚未开始翻译的新版本。");
+        if (File.Exists(Index(game.ExecutablePath)) || IsFreshInstallation(game.ExecutablePath))
+            throw new InvalidOperationException("此安装已有独立资料库，请选择尚未开始翻译的新版本。");
         var parent = Lookup(previous);
         if ((parent?.Engine ?? GameDetector.Detect(previous).Engine.ToString()) != game.Engine.ToString())
             throw new InvalidOperationException("两个项目的游戏引擎不一致。");
@@ -212,6 +213,14 @@ internal sealed class GameLibrary
 
     internal IEnumerable<(string? Directory, GameInfo? Original)> Sources()
     {
+        // A reset is per executable, including future language pairs. A fresh snapshot
+        // may still follow a later upgrade of this installation, never an older parent.
+        if (IsFreshInstallation(Source.ExecutablePath))
+        {
+            if (Prior != null && Path.GetFileName(Prior).StartsWith(Key(Source.ExecutablePath) + "-", StringComparison.Ordinal))
+                yield return (Prior, null);
+            yield break;
+        }
         if (Prior != null) yield return (Prior, null);
         if (binding.Parent != null && Source.Engine is GameEngineKind.Godot or GameEngineKind.UnityIl2Cpp)
             yield return (Path.Combine(ArchivePath(binding.Parent), "LiveTranslatorData"), null);

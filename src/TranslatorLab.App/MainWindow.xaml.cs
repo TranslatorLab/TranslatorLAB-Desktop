@@ -99,6 +99,7 @@ public partial class MainWindow : Window
             _windowClosed = true;
             _inspectHy?.Cancel();
             CancelDlss5CapabilityCheck();
+            DetachChapterOverlay();
             DisposeDlss5Notifications();
             DisposeDlss5Hotkey();
 
@@ -454,7 +455,7 @@ public partial class MainWindow : Window
                 UpdateStatus(UiText("该游戏正在导出语言包，请等待导出完成后再开始翻译。"));
                 return;
             }
-            if (_uiState != RuntimeUiState.Idle
+            if (_removingProject || _uiState != RuntimeUiState.Idle
                 || _setupCancellation is not null
                 || _runtime is not null
                 || _startupTask is not null
@@ -586,6 +587,7 @@ public partial class MainWindow : Window
                     _runtimeExitSubscription = exitSubscription;
                     _runtime = attachedRuntime;
                     _uiState = RuntimeUiState.Running;
+                    AttachChapterOverlay(attachedRuntime);
                     AttachDlss5Notifications(attachedRuntime, generation);
 
                     candidateRuntime = null;
@@ -780,6 +782,7 @@ public partial class MainWindow : Window
         {
             runtime = _runtime;
             if (runtime is not null) RememberTranslationProgress(runtime);
+            DetachChapterOverlay();
             DetachDlss5Notifications(runtime);
             _runtime = null;
             startupTask = _startupTask;
@@ -895,6 +898,7 @@ public partial class MainWindow : Window
         }
 
         eventArgs.Cancel = true;
+        if (_removingProject) return;
         if (_closingRequested)
         {
             return;
@@ -974,10 +978,11 @@ public partial class MainWindow : Window
         }
 
         GameNameTextBlock.Text = _selectedProject?.DisplayName ?? UiText("选择一个游戏项目");
+        if (_removalRunningId != _runningProjectId) RefreshRemovalButtons();
         LanguageSummaryTextBlock.Text = _runningLanguageSummary ?? (SelectedLabel(SourceLanguageComboBox, "英语")
                                         + " → "
                                         + SelectedLabel(TargetLanguageComboBox, "简体中文"));
-        TranslationModeSummaryTextBlock.Text = UiText("HY-MT2 · 本地翻译");
+        TranslationModeSummaryTextBlock.Text = UiText("HY-MT3 · 本地翻译");
         var state = UiText(_uiState switch
         {
             RuntimeUiState.Running when _liveAttachmentTask is not null => "正在连接游戏",

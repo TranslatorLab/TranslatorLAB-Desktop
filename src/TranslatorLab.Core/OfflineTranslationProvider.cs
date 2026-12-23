@@ -10,11 +10,28 @@ internal sealed class OfflineTranslationProvider : IStreamingTranslationProvider
     ITranslationProviderCapacity, ITranslationProviderResultQuality, IAsyncDisposable
 {
     private readonly OfflineWorkerClient _worker;
-    public OfflineTranslationProvider(string? runtimeRoot = null, string? workerScript = null, HyChoice? trial = null, bool testing = false)
-        => _worker = new(runtimeRoot, workerScript, trial:trial, testing:testing);
+    private readonly bool _gameSession;
+    public OfflineTranslationProvider(string? runtimeRoot = null, string? workerScript = null, HyChoice? trial = null,
+        bool testing = false, bool standalone = false)
+    {
+        _gameSession = !testing && !standalone;
+        _worker = new(runtimeRoot, workerScript, usage:_gameSession ? "game" : "standalone", trial:trial, testing:testing);
+    }
 
-    public string DisplayName => "HY-MT2";
+    public string DisplayName => "HY-MT3";
     public string DeviceDescription => _worker.DeviceDescription;
+    internal Task<IReadOnlyList<string>> TranslateChapterAsync(IReadOnlyList<string> texts, string terms,
+        AppSettings settings, Action<int> progress, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (texts.Count is 0 or >99_999 || terms.Length>2048 ||
+            texts.Sum(t=>(long)t.Length+3)+terms.Length>256*1024)
+            throw Failure("整章超出本地翻译容量，已保留原文。","CHAPTER_LIMIT");
+        static bool BadControl(string value) => value.Any(c=>char.IsControl(c) || c is '\u2028' or '\u2029');
+        if (BadControl(terms) || texts.Any(t=>string.IsNullOrWhiteSpace(t) || BadControl(t)))
+            throw Failure("章节控制符损坏，未回填。","CHAPTER_MARKERS");
+        return _worker.TranslateAsync(texts, settings, () => { }, token, chapterProgress:progress, chapterTerms:terms);
+    }
     public int MaximumBatchItems => 30;
     public long MaximumBatchUtf8Bytes => 12_000;
     public TranslationResultQuality DefaultResultQuality => TranslationResultQuality.MachineDraft;
@@ -23,8 +40,8 @@ internal sealed class OfflineTranslationProvider : IStreamingTranslationProvider
     internal static void ValidateSettings(AppSettings settings, bool checkFiles = true, string? runtimeRoot = null, HyChoice? trial = null, bool testing = false)
     {
         if (settings.PrimaryTranslationEngine != AppSettings.OfflineTranslationEngine
-            || settings.OfflineTranslationModel != AppSettings.HyTranslationModel)
-            throw Failure("本软件仅支持本地 HY-MT2 翻译。请重新保存设置后开始翻译。", "MODEL_INVALID", true);
+            || !AppSettings.IsHyModel(settings.OfflineTranslationModel))
+            throw Failure("本软件仅支持本地 HY-MT3 翻译。请重新保存设置后开始翻译。", "MODEL_INVALID", true);
         if (settings.OfflineTranslationDevice is not ("auto" or "cuda" or "cpu"))
             throw Failure("请选择离线翻译的运算设备。", "DEVICE_INVALID", true);
         var source = HyLanguageCatalog.Normalize(settings.SourceLanguage, allowAuto: true);
@@ -38,8 +55,9 @@ internal sealed class OfflineTranslationProvider : IStreamingTranslationProvider
         try { root = runtimeRoot ?? PackagePaths.ResolveResourceDirectory("offline/runtime"); }
         catch (Exception e) when (e is IOException) { throw Failure("离线翻译组件缺失，请使用包含模型的完整软件包。", "MISSING_FILES", true); }
         var choice=testing?trial:HyModels.Read(root);
-        string[] files = ["python/python.exe", "llama/llama-server.exe", choice==null?HyModelDownload.Relative:HyModels.FileFor(root,choice.Name)];
-        if (files.Any(f => !File.Exists(Path.Combine(root, f))))
+        var model=choice==null ? UpdateProtocol.Safe(root,HyModelDownload.Relative) : HyModels.FileFor(root,choice.Name);
+        if (!File.Exists(Path.Combine(root,"python/python.exe")) || !File.Exists(Path.Combine(root,"llama/llama-server.exe"))
+            || !File.Exists(model) && (choice!=null || !File.Exists(HyModels.FileFor(root,HyModelDownload.FileName))))
             throw Failure("离线翻译组件缺失，请使用包含模型的完整软件包。", "MISSING_FILES", true);
     }
 
@@ -55,7 +73,7 @@ internal sealed class OfflineTranslationProvider : IStreamingTranslationProvider
         if (items.Count == 0) return new Dictionary<string, string>();
         ValidateSettings(settings, checkFiles: false);
         if (items.Count > MaximumBatchItems || items.Sum(i => (long)i.Text.Length) > 32_000)
-            throw Failure("本次离线翻译文本过长，请缩小批次。", "INPUT_LIMIT");
+            throw Failure("本次离线翻译文本超出容量，已保留原文。", "INPUT_LIMIT");
         var sentences = items.Where(item => item.WholeSentence != null)
             .ToDictionary(item => item.Id, item => item.WholeSentence!, StringComparer.Ordinal);
         var prepared = items.Select(item => item.WholeSentence is { } whole
@@ -67,6 +85,28 @@ internal sealed class OfflineTranslationProvider : IStreamingTranslationProvider
         void Report(TranslationRequestStage stage, string description, int parsed = 0) => progress?.Invoke(new(
             stage, description, DateTimeOffset.UtcNow, items.Count, ParsedItems: parsed, Provider: DisplayName));
         Report(TranslationRequestStage.PreparingRequest, "正在准备离线翻译");
+        var labels=plan.Texts.Select(t=>LocationCodes.Create(t,settings.SourceLanguage)).ToArray();
+        var input=plan.Texts.Select((text,i)=>labels[i]?.Masked??text).ToArray();
+        void Ready() => Report(TranslationRequestStage.ServerInitialized, _worker.DeviceDescription switch
+        {
+            "NVIDIA GPU" => "离线模型已加载（NVIDIA GPU）",
+            "CPU" => "离线模型已加载（CPU）",
+            _ => "离线模型已加载（GPU 不可用，已回退 CPU）",
+        });
+        if (_gameSession)
+        {
+            // One numbered generation for the entire dynamic batch. No partial
+            // results or marker-specific retries can bypass the batch checks.
+            IReadOnlyList<string> output = input.Length == 0 ? [] :
+                await _worker.TranslateAsync(input, settings, Ready, cancellationToken,
+                    gameContexts:plan.GameContexts).ConfigureAwait(false);
+            var complete = RestoreGameBatch(plan, output, labels, sentences);
+            cancellationToken.ThrowIfCancellationRequested();
+            Report(TranslationRequestStage.Completed, "离线翻译完成", complete.Count);
+            return complete;
+        }
+        // Independent creator export, OCR and model checks do not represent
+        // a running game. Preserve their original item and repair semantics.
         var stream = plan.CreateStream();
         void Publish(IReadOnlyDictionary<string, string> ready)
         {
@@ -78,8 +118,6 @@ internal sealed class OfflineTranslationProvider : IStreamingTranslationProvider
                 if (value != null) itemCompleted?.Invoke(new(result.Key, value, TranslationResultQuality.MachineDraft));
             }
         }
-        var labels=plan.Texts.Select(t=>LocationCodes.Create(t,settings.SourceLanguage)).ToArray();
-        var input=plan.Texts.Select((text,i)=>labels[i]?.Masked??text).ToArray();
         // Delay only masked items until their final marker counts are known.
         var held=new Dictionary<int,string>();
         void Receive(int index,string text)
@@ -88,13 +126,7 @@ internal sealed class OfflineTranslationProvider : IStreamingTranslationProvider
             if(labels[index]==null)Publish(stream.Accept(index,text));
             else if(!held.TryAdd(index,text))throw Failure("离线模型返回的译文不完整，本批结果未回填。","INVALID_RESPONSE");
         }
-        IReadOnlyList<string> raw = input.Length == 0 ? [] : await _worker.TranslateAsync(input, settings,
-            () => Report(TranslationRequestStage.ServerInitialized, _worker.DeviceDescription switch
-            {
-                "NVIDIA GPU" => "离线模型已加载（NVIDIA GPU）",
-                "CPU" => "离线模型已加载（CPU）",
-                _ => "离线模型已加载（GPU 不可用，已回退 CPU）",
-            }),
+        IReadOnlyList<string> raw = input.Length == 0 ? [] : await _worker.TranslateAsync(input, settings, Ready,
             cancellationToken, Receive, items.All(item => item.RetryWithoutReference) ? null : plan.GameContexts).ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
         if(raw.Count!=labels.Length)throw Failure("离线模型返回的译文不完整，本批结果未回填。","INVALID_RESPONSE");
@@ -140,6 +172,25 @@ internal sealed class OfflineTranslationProvider : IStreamingTranslationProvider
         return results;
     }
 
+    internal static IReadOnlyDictionary<string,string> RestoreGameBatch(OfflineTextPlan plan,
+        IReadOnlyList<string> output, IReadOnlyList<LocationCodes?> labels,
+        IReadOnlyDictionary<string,OfflineVariableSentence> sentences)
+    {
+        static TranslationProviderException Invalid() =>
+            Failure("离线模型返回的译文不完整，本批结果未回填。","INVALID_RESPONSE");
+        if(output.Count!=labels.Count || output.Count!=plan.Texts.Count) throw Invalid();
+        var fragments=output.ToArray();
+        for(int i=0;i<fragments.Length;i++)
+        {
+            if(string.IsNullOrWhiteSpace(fragments[i]) || fragments[i].AsSpan().IndexOfAny('\r','\n')>=0) throw Invalid();
+            if(labels[i] is {} label) fragments[i]=label.Restore(fragments[i]) ?? throw Invalid();
+        }
+        var result=new Dictionary<string,string>(plan.Restore(fragments),StringComparer.Ordinal);
+        foreach(var (id,whole) in sentences)
+            result[id]=result.TryGetValue(id,out var value) ? whole.Restore(value) ?? throw Invalid() : throw Invalid();
+        return result;
+    }
+
     internal static TranslationProviderException Failure(string message, string code, bool configuration = false)
     {
         var kind = code switch
@@ -151,7 +202,7 @@ internal sealed class OfflineTranslationProvider : IStreamingTranslationProvider
         var retryable = !configuration && kind is (TranslationProviderFailureKind.Timeout
             or TranslationProviderFailureKind.ServiceUnavailable);
         return new(message, retryable, "OFFLINE_" + code, isConfigurationError: configuration,
-            failureKind: kind, providerIdentity: "HY-MT2");
+            failureKind: kind, providerIdentity: "HY-MT3");
     }
     public ValueTask DisposeAsync() => _worker.DisposeAsync();
 }
@@ -272,7 +323,7 @@ internal sealed class OfflineTextPlan
             }
         }
         if (result._texts.Count > 256)
-            throw OfflineTranslationProvider.Failure("本次离线翻译文本过长，请缩小批次。", "INPUT_LIMIT");
+            throw OfflineTranslationProvider.Failure("本次离线翻译文本超出容量，已保留原文。", "INPUT_LIMIT");
         return result;
     }
 
@@ -353,11 +404,12 @@ internal sealed class OfflineWorkerClient(string? runtimeRoot = null, string? wo
     public async Task<IReadOnlyList<string>> TranslateAsync(IReadOnlyList<string> texts, AppSettings settings,
         Action initialized, CancellationToken token, Action<int, string>? itemCompleted = null,
         IReadOnlyList<GameTranslationContext>? gameContexts = null,
-        IReadOnlyList<BrowserTranslationContext>? browserContexts = null)
+        IReadOnlyList<BrowserTranslationContext>? browserContexts = null,
+        Action<int>? chapterProgress = null, string chapterTerms = "")
     {
         using var admission = CancellationTokenSource.CreateLinkedTokenSource(token, _shutdown.Token);
         await _gate.WaitAsync(admission.Token).ConfigureAwait(false);
-        var task = ExecuteAsync(texts, settings, initialized, token, itemCompleted, gameContexts, browserContexts);
+        var task = ExecuteAsync(texts, settings, initialized, token, itemCompleted, gameContexts, browserContexts, chapterProgress, chapterTerms);
         try { return await task.WaitAsync(admission.Token).ConfigureAwait(false); }
         finally
         {
@@ -375,10 +427,11 @@ internal sealed class OfflineWorkerClient(string? runtimeRoot = null, string? wo
 
     private async Task<IReadOnlyList<string>> ExecuteAsync(IReadOnlyList<string> texts, AppSettings settings,
         Action initialized, CancellationToken caller, Action<int, string>? itemCompleted,
-        IReadOnlyList<GameTranslationContext>? gameContexts, IReadOnlyList<BrowserTranslationContext>? browserContexts)
+        IReadOnlyList<GameTranslationContext>? gameContexts, IReadOnlyList<BrowserTranslationContext>? browserContexts, Action<int>? chapterProgress, string chapterTerms)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_shutdown.Token);
-        timeout.CancelAfter(TimeSpan.FromSeconds(120));
+        timeout.CancelAfter(usage=="game" ? TimeSpan.FromMinutes(30) : TimeSpan.FromSeconds(120));
+        bool rejectedAtEnd=false;
         try
         {
             caller.ThrowIfCancellationRequested();
@@ -386,16 +439,21 @@ internal sealed class OfflineWorkerClient(string? runtimeRoot = null, string? wo
             caller.ThrowIfCancellationRequested();
             initialized();
             var id = Guid.NewGuid().ToString("N");
-            if (gameContexts is not null && (settings.OfflineTranslationModel != "hy-mt2" || gameContexts.Count != texts.Count))
+            if (gameContexts is not null && (!AppSettings.IsHyModel(settings.OfflineTranslationModel) || gameContexts.Count != texts.Count))
                 throw OfflineTranslationProvider.Failure("离线翻译上下文与文本不匹配。", "INPUT_INVALID");
-            if (browserContexts is not null && (usage != "browser" || settings.OfflineTranslationModel != "hy-mt2"
+            if (browserContexts is not null && (usage != "browser" || !AppSettings.IsHyModel(settings.OfflineTranslationModel)
                     || browserContexts.Count != texts.Count || gameContexts is not null))
                 throw OfflineTranslationProvider.Failure("网页翻译上下文与文本不匹配。", "INPUT_INVALID");
             if (browserContexts is not null) foreach (var context in browserContexts) context.Validate();
-            await WriteAsync(CreateRequest(id, texts, settings, gameContexts, browserContexts), timeout.Token).ConfigureAwait(false);
+            object request = chapterProgress != null ?
+                new { type="translate", id, texts, source_language=HyLanguageCatalog.Normalize(settings.SourceLanguage,allowAuto:true),
+                    target_language=HyLanguageCatalog.Normalize(settings.TargetLanguage), prompt_profile="game-chapter-v1", terms=chapterTerms }
+                : usage=="game" ? CreateGameBatchRequest(id, texts, settings, gameContexts)
+                : CreateRequest(id, texts, settings, gameContexts, browserContexts);
+            await WriteAsync(request, timeout.Token, chapterProgress!=null).ConfigureAwait(false);
             using var cancellation = caller.Register(() => { _ = CancelRequestAsync(id); });
             return await ReadTranslationsAsync(id, texts.Count, () => ReadAsync(timeout.Token),
-                itemCompleted, caller).ConfigureAwait(false);
+                itemCompleted, caller, chapterProgress, () => rejectedAtEnd=usage=="game").ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (caller.IsCancellationRequested && !timeout.IsCancellationRequested)
         { throw; }
@@ -407,9 +465,9 @@ internal sealed class OfflineWorkerClient(string? runtimeRoot = null, string? wo
         }
         catch (TranslationProviderException)
         {
-            // Invalid partial output must not leave the next request reading this
-            // request's remaining messages. Only our own worker is restarted.
-            StopProcess();
+            // A matching terminal rejection is already drained. Reuse the loaded
+            // model and its current window, but restart on corrupt partials.
+            if (!rejectedAtEnd) StopProcess();
             throw;
         }
         catch (Exception e) when (e is IOException or JsonException or System.ComponentModel.Win32Exception or InvalidOperationException)
@@ -417,6 +475,31 @@ internal sealed class OfflineWorkerClient(string? runtimeRoot = null, string? wo
             StopProcess();
             throw OfflineTranslationProvider.Failure("离线翻译进程异常退出，请重新检测模型。", "PROCESS_FAILED");
         }
+    }
+
+    internal static object CreateGameBatchRequest(string id, IReadOnlyList<string> texts, AppSettings settings,
+        IReadOnlyList<GameTranslationContext>? contexts)
+    {
+        if (contexts is null || texts.Count!=contexts.Count || texts.Count is <1 or >256)
+            throw OfflineTranslationProvider.Failure("离线翻译上下文与文本不匹配。","INPUT_INVALID");
+        // Bound repeated references on the wire even when one formatted row
+        // has many visible fragments. Never shorten a translation target.
+        var budget=64_000/contexts.Count;
+        var references=contexts.Select(c => c.Previous.Length+c.Following.Length+c.Related.Length+
+            c.Terms.Length+c.Utterance.Length<=budget ? c : c with
+        {
+            Previous=GameTranslationContext.Visible(c.Previous.Split('\n').Last(),budget/3),
+            Following=GameTranslationContext.Visible(c.Following,budget/6),
+            Related=GameTranslationContext.Visible(c.Related,budget/6),
+            Utterance="", Terms=GameTranslationContext.Visible(c.Terms,budget/3)
+        }).ToArray();
+        return new
+        {
+            type="translate", id, texts, stream=false,
+            source_language=HyLanguageCatalog.Normalize(settings.SourceLanguage,allowAuto:true),
+            target_language=HyLanguageCatalog.Normalize(settings.TargetLanguage),
+            prompt_profile="game-batch-v1", contexts=references
+        };
     }
 
     internal static object CreateRequest(string id, IReadOnlyList<string> texts, AppSettings settings,
@@ -430,7 +513,8 @@ internal sealed class OfflineWorkerClient(string? runtimeRoot = null, string? wo
     };
 
     internal static async Task<IReadOnlyList<string>> ReadTranslationsAsync(string id, int count,
-        Func<Task<JsonDocument>> read, Action<int, string>? itemCompleted, CancellationToken caller)
+        Func<Task<JsonDocument>> read, Action<int, string>? itemCompleted, CancellationToken caller,
+        Action<int>? chapterProgress = null, Action? terminalRejection = null)
     {
         var received = new Dictionary<int, string>();
         while (true)
@@ -439,6 +523,13 @@ internal sealed class OfflineWorkerClient(string? runtimeRoot = null, string? wo
             var root = response.RootElement;
             if (!root.TryGetProperty("id", out var returned) || returned.GetString() != id)
                 throw OfflineTranslationProvider.Failure("离线模型返回的请求标识无效，本批结果未回填。", "INVALID_RESPONSE");
+            if (root.TryGetProperty("type", out var progressType) && progressType.GetString()=="progress" && chapterProgress!=null)
+            {
+                if (!root.TryGetProperty("done",out var done) || !done.TryGetInt32(out var n) || n<0 || n>count)
+                    throw OfflineTranslationProvider.Failure("章节进度无效。","INVALID_RESPONSE");
+                if (!caller.IsCancellationRequested) chapterProgress(n);
+                continue;
+            }
             if (root.TryGetProperty("type", out var type) && type.GetString() == "item")
             {
                 if (!root.TryGetProperty("index", out var indexValue) || !indexValue.TryGetInt32(out var index)
@@ -457,15 +548,26 @@ internal sealed class OfflineWorkerClient(string? runtimeRoot = null, string? wo
             }
             caller.ThrowIfCancellationRequested();
             if (root.TryGetProperty("error", out var error))
-                throw error.GetString() switch
+            {
+                var code=error.GetString();
+                if (received.Count==0 && !root.TryGetProperty("type",out _) && !root.TryGetProperty("texts",out _)
+                    && code is "CHAPTER_LIMIT" or "CHAPTER_ALIGNMENT" or "CHAPTER_MARKERS"
+                        or "INPUT_LIMIT" or "OUTPUT_LIMIT" or "INVALID_OUTPUT" or "TARGET_LANGUAGE")
+                    terminalRejection?.Invoke();
+                throw code switch
                 {
+                    "CHAPTER_LIMIT" => OfflineTranslationProvider.Failure("整章超出模型上下文上限，保留原文。","CHAPTER_LIMIT"),
+                    "CHAPTER_ALIGNMENT" => OfflineTranslationProvider.Failure("整章编号缺失或错位，未回填。","CHAPTER_ALIGNMENT"),
+                    "CHAPTER_MARKERS" => OfflineTranslationProvider.Failure("章节控制符损坏，未回填。","CHAPTER_MARKERS"),
                     "LANGUAGE_INVALID" => OfflineTranslationProvider.Failure("请选择支持的原文语言和译文语言。", "LANGUAGE", true),
-                    "INPUT_LIMIT" => OfflineTranslationProvider.Failure("本次离线翻译文本过长，请缩小批次。", "INPUT_LIMIT"),
+                    "INPUT_LIMIT" when chapterProgress != null => OfflineTranslationProvider.Failure("整章超出本地翻译容量，已保留原文。","CHAPTER_LIMIT"),
+                    "INPUT_LIMIT" => OfflineTranslationProvider.Failure("本次离线翻译文本超出容量，已保留原文。", "INPUT_LIMIT"),
                     "OUTPUT_LIMIT" => OfflineTranslationProvider.Failure("离线模型生成达到长度上限，本批结果未回填。", "OUTPUT_LIMIT"),
                     "INVALID_OUTPUT" => OfflineTranslationProvider.Failure("离线模型返回的内容无效，本批结果未回填。", "INVALID_RESPONSE"),
                     "TARGET_LANGUAGE" => OfflineTranslationProvider.Failure("离线模型返回的文字不符合目标语言，本批结果未回填。", "TARGET_LANGUAGE"),
                     _ => OfflineTranslationProvider.Failure("离线模型推理失败，本批结果未回填。", "INFERENCE_FAILED"),
                 };
+            }
             if (!root.TryGetProperty("texts", out var values) || values.ValueKind != JsonValueKind.Array)
                 throw OfflineTranslationProvider.Failure("离线模型返回的译文不完整，本批结果未回填。", "INVALID_RESPONSE");
             var result = values.EnumerateArray().Select(v => v.GetString() ?? "").ToArray();
@@ -477,15 +579,22 @@ internal sealed class OfflineWorkerClient(string? runtimeRoot = null, string? wo
 
     private async Task EnsureStartedAsync(AppSettings settings, CancellationToken token)
     {
-        if (usage is not ("game" or "browser"))
+        if (usage is not ("game" or "browser" or "standalone"))
             throw OfflineTranslationProvider.Failure("离线翻译使用类型无效。", "INPUT_INVALID");
-        var selection = settings.OfflineTranslationModel + ":" + settings.OfflineTranslationDevice + ":" + usage;
-        if (_process is { HasExited: false } && _selection == selection) return;
-        StopProcess();
         var root = runtimeRoot ?? PackagePaths.ResolveResourceDirectory("offline/runtime");
         var choice=testing?trial:HyModels.Read(root);
+        var selection = (choice?.Hash ?? HyModelDownload.Sha) + ":" + settings.OfflineTranslationDevice + ":" + usage;
+        if (_process is { HasExited: false } && _selection == selection) return;
+        StopProcess();
         OfflineTranslationProvider.ValidateSettings(settings, runtimeRoot:root,trial:choice,testing:true);
         if(choice!=null) await HyModels.VerifyAsync(root,choice,token).ConfigureAwait(false);
+        else
+        {
+            var verified=await HyModelDownload.VerifiedPathAsync(root,token).ConfigureAwait(false);
+            if(verified==null) throw OfflineTranslationProvider.Failure("HY 模型校验失败，请重新下载。","MODEL_INVALID",true);
+            if(verified!=UpdateProtocol.Safe(root,HyModelDownload.Relative))
+                choice=new(HyModelDownload.FileName,HyModelDownload.Sha);
+        }
         var script = workerScript ?? PackagePaths.ResolveResourceFile("offline/worker.py");
         var info = new ProcessStartInfo(Path.Combine(root, "python", "python.exe"))
         {
@@ -494,10 +603,11 @@ internal sealed class OfflineWorkerClient(string? runtimeRoot = null, string? wo
             StandardInputEncoding = new UTF8Encoding(false), StandardOutputEncoding = new UTF8Encoding(false),
             StandardErrorEncoding = new UTF8Encoding(false),
         };
-        foreach (var arg in new[] { "-I", "-u", script, "--root", root, "--model", settings.OfflineTranslationModel,
+        foreach (var arg in new[] { "-I", "-u", script, "--root", root, "--model", AppSettings.HyTranslationModel,
             "--device", settings.OfflineTranslationDevice, "--parent-pid", Environment.ProcessId.ToString() }) info.ArgumentList.Add(arg);
         if(choice!=null){info.ArgumentList.Add("--weights"); info.ArgumentList.Add(choice.Name);}
-        if (usage == "browser") { info.ArgumentList.Add("--usage"); info.ArgumentList.Add("browser"); }
+        info.ArgumentList.Add("--usage");
+        info.ArgumentList.Add(usage);
         _process = Process.Start(info) ?? throw new IOException("Offline worker did not start.");
         // Drain diagnostics to avoid blocking the child; they may include local file paths.
         _process.ErrorDataReceived += (_, _) => { };
@@ -530,7 +640,7 @@ internal sealed class OfflineWorkerClient(string? runtimeRoot = null, string? wo
         throw new IOException("Worker response exceeds limit.");
     }
 
-    private async Task WriteAsync(object message, CancellationToken token)
+    private async Task WriteAsync(object message, CancellationToken token, bool chapter=false)
     {
         await _writes.WaitAsync(token).ConfigureAwait(false);
         try
@@ -538,8 +648,10 @@ internal sealed class OfflineWorkerClient(string? runtimeRoot = null, string? wo
             var writer = _process?.StandardInput ?? throw new IOException("Worker is not running.");
             var json = JsonSerializer.Serialize(message, new JsonSerializerOptions
                 { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
-            if (json.Length > 256 * 1024)
-                throw OfflineTranslationProvider.Failure("本次离线翻译文本过长，请缩小批次。", "INPUT_LIMIT");
+            // The worker's bounded reader includes the terminating newline.
+            if (json.Length + writer.NewLine.Length > 256 * 1024)
+                throw chapter ? OfflineTranslationProvider.Failure("整章超出本地翻译容量，已保留原文。","CHAPTER_LIMIT")
+                    : OfflineTranslationProvider.Failure("本次离线翻译文本超出容量，已保留原文。", "INPUT_LIMIT");
             await writer.WriteLineAsync(json.AsMemory(), token).ConfigureAwait(false);
             await writer.FlushAsync(token).ConfigureAwait(false);
         }

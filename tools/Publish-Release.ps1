@@ -314,13 +314,10 @@ if ($OfflineTranslationRuntimePath) {
     if ($offlineManifest.schemaVersion -ne 1 -or !$offlineManifest.files) { throw 'Invalid offline runtime manifest.' }
     $hyFiles = @($offlineManifest.files | Where-Object {
         $path = ([string]$_.path).Replace('\','/')
-        $path -match '^python/[^/]+$' -or $path -match '^llama/[^/]+$' -or $path -match '^models/hy-mt2/[^/]+$'
+        $path -match '^python/[^/]+$' -or $path -match '^llama/[^/]+$'
     })
-    foreach ($required in @('python/python.exe','python/python312.zip','llama/llama-server.exe','models/hy-mt2/Hy-MT2-1.8B-Q4_K_M.gguf','models/hy-mt2/LICENSE.txt')) {
+    foreach ($required in @('python/python.exe','python/python312.zip','llama/llama-server.exe')) {
         if ($required -notin @($hyFiles | ForEach-Object { ([string]$_.path).Replace('\','/') })) { throw "HY runtime component missing: $required" }
-    }
-    if ($DownloadModelOnDemand) {
-        $hyFiles = @($hyFiles | Where-Object { $_.path -notmatch '\.gguf$' })
     }
     foreach ($entry in $hyFiles) {
         $relative = [string]$entry.path
@@ -335,9 +332,12 @@ if ($OfflineTranslationRuntimePath) {
         Copy-Item -LiteralPath $inputFile -Destination $target
         if ((Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash -ne $entry.sha256) { throw "Offline runtime copy verification failed: $relative" }
     }
-    $hyManifest = [ordered]@{schemaVersion=1; models=@('hy-mt2'); modelOnDemand=[bool]$DownloadModelOnDemand; python=$offlineManifest.python; llama=$offlineManifest.llama; files=$hyFiles}
+    # The engine payload can come from an older bundle. Its weight selection,
+    # custom models and runtime state must never become part of a release.
+    $hyFiles += @( & (Join-Path $PSScriptRoot 'offline\Stage-HyModel.ps1') -RuntimeRoot $offlineRoot -OutputRuntime (Join-Path $outputPath 'resources\offline\runtime') -DownloadModelOnDemand:$DownloadModelOnDemand )
+    $hyManifest = [ordered]@{schemaVersion=1; models=@('hy-mt3'); modelOnDemand=[bool]$DownloadModelOnDemand; python=$offlineManifest.python; llama=$offlineManifest.llama; files=$hyFiles}
     [IO.File]::WriteAllText((Join-Path $outputPath 'resources\offline\runtime\bundle-manifest.json'), ($hyManifest | ConvertTo-Json -Depth 6), $utf8)
-    $hyNotice = "HY-only local translation runtime. Model license and provenance: models/hy-mt2/LICENSE.txt and PROVENANCE.json. llama.cpp license: llama/LICENSE and LICENSE-LLVM-OpenMP. Python license: python/LICENSE.txt. NVIDIA CUDA runtime DLLs are used by the llama GPU backend. No OPUS, CTranslate2, online provider, account credential, or login CLI is bundled."
+    $hyNotice = "Tencent Hy-MT3 1.8B Q4_K_M (Apache-2.0). Model license and provenance: models/hy-mt3/LICENSE.txt and PROVENANCE.json. llama.cpp license: llama/LICENSE and LICENSE-LLVM-OpenMP. Python license: python/LICENSE.txt. NVIDIA CUDA runtime DLLs are used by the llama GPU backend. No OPUS, CTranslate2, online provider, account credential, or login CLI is bundled."
     [IO.File]::WriteAllText((Join-Path $outputPath 'resources\offline\runtime\THIRD_PARTY.md'), $hyNotice, $utf8)
 }
 if ($dlss5Bundle) {
@@ -384,7 +384,7 @@ $layout = [ordered]@{schemaVersion=1; product='TranslatorLAB'; layout='app-resou
 if ($dlss5Bundle) { $layout['publicReleaseAllowed'] = $false }
 [IO.File]::WriteAllText((Join-Path $outputPath 'package-layout.json'), ($layout | ConvertTo-Json), $utf8)
 [IO.File]::WriteAllText((Join-Path $outputPath 'diagnostics\publish-file-map.json'), ($mapping | ConvertTo-Json -Depth 4), $utf8)
-[IO.File]::WriteAllText((Join-Path $outputPath 'diagnostics\build.json'), (@{version=$version; distribution=$packageDistribution; stages=$stages; nativeLauncherSha256=$launcher.Sha256; translationBackend='hy-mt2'; requiresLogin=$false; dlss5Bundle=$dlss5Bundle} | ConvertTo-Json -Depth 7), $utf8)
+[IO.File]::WriteAllText((Join-Path $outputPath 'diagnostics\build.json'), (@{version=$version; distribution=$packageDistribution; stages=$stages; nativeLauncherSha256=$launcher.Sha256; translationBackend='hy-mt3'; requiresLogin=$false; dlss5Bundle=$dlss5Bundle} | ConvertTo-Json -Depth 7), $utf8)
 $rootFiles = @(Get-ChildItem -LiteralPath $outputPath -File | ForEach-Object Name | Sort-Object)
 $expectedRootFiles = @('TranslatorLAB.exe','package-layout.json','测试全部游戏.cmd')
 if (Compare-Object $expectedRootFiles $rootFiles) { throw 'Unexpected loose files at package root.' }

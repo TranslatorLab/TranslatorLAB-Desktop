@@ -55,7 +55,7 @@ public partial class MainWindow
             var names=langs.Select(l=>(UiLanguages.FirstOrDefault(u=>HyLanguageCatalog.Normalize(u.Tag)==l.Code).Label??l.EnglishName)+" · "+l.Code).ToArray();
             var source=Add(UiText("原文语言"),names,Array.FindIndex(langs,l=>l.Code==(settings.SourceLanguage=="auto"?"en":settings.SourceLanguage)));
             var target=Add(UiText("翻译为"),names,Array.FindIndex(langs,l=>l.Code==settings.TargetLanguage));
-            var engine=Add(UiText("翻译模型"),["HY-MT2 · GGUF","API"],0);
+            var engine=Add(UiText("翻译模型"),["HY-MT3 · GGUF","API"],0);
             format.SelectionChanged+=(_,_)=>{
                 engine.IsEnabled=(CreatorFormat)format.SelectedIndex is not (CreatorFormat.UnityMono or CreatorFormat.UnityCaptions);
                 if(!engine.IsEnabled)engine.SelectedIndex=0;
@@ -168,7 +168,7 @@ public partial class MainWindow
                     await PrepareHyModelAsync(s=>state.Text=s,stop.Token,choice);
                     OfflineTranslationProvider.ValidateSettings(settings);
                 }
-                await using var local=adapter==null?new OfflineTranslationProvider():null;
+                await using var local=adapter==null?new OfflineTranslationProvider(standalone:true):null;
                 ITranslationProvider provider=adapter==null?local!:new ApiTranslationProvider(adapter);
                 var id=adapter==null?choice?.Hash??HyModelDownload.Sha:adapter.Endpoint.AbsoluteUri+" "+adapter.Model;
                 var pattern=UiText("已处理 {0:N0} 条");

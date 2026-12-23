@@ -45,7 +45,7 @@ if (Test-Path -LiteralPath $OutputDirectory) { throw 'Output directory must be n
 if (Test-Path -LiteralPath $BuildDirectory) { throw 'Build directory must be new.' }
 $runtime = (Resolve-Path -LiteralPath $OfflineTranslationRuntimePath).ProviderPath
 Assert-OrdinaryTree $runtime
-foreach ($relative in @('python\python.exe', 'llama\llama-server.exe', 'models\hy-mt2\Hy-MT2-1.8B-Q4_K_M.gguf')) {
+foreach ($relative in @('python\python.exe', 'llama\llama-server.exe', 'models\hy-mt3\Hy-MT3-1.8B-Q4_K_M.gguf')) {
     if ($DownloadModelOnDemand -and $relative.EndsWith('.gguf')) { continue }
     if (!(Test-Path -LiteralPath (Join-Path $runtime $relative) -PathType Leaf)) { throw "Offline model component missing: $relative" }
 }

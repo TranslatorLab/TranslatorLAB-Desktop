@@ -62,7 +62,7 @@ public partial class MainWindow
             var source=new ComboBox{Header=UiText("原文语言")+" · Windows OCR",HorizontalAlignment=HorizontalAlignment.Stretch,
                 ItemsSource=sources.Select(x=>x.lang.NativeName+" · "+x.lang.LanguageTag).ToArray(),
                 SelectedIndex=Math.Max(0,Array.FindIndex(sources,x=>x.code==(settings.SourceLanguage=="auto"?"en":settings.SourceLanguage)))};
-            var target=new ComboBox{Header=UiText("翻译为")+" · HY-MT2",HorizontalAlignment=HorizontalAlignment.Stretch,
+            var target=new ComboBox{Header=UiText("翻译为")+" · HY-MT3",HorizontalAlignment=HorizontalAlignment.Stretch,
                 ItemsSource=targets.Select(l=>(UiLanguages.FirstOrDefault(u=>HyLanguageCatalog.Normalize(u.Tag)==l.Code).Label??l.EnglishName)+" · "+l.Code).ToArray(),
                 SelectedIndex=Math.Max(0,Array.FindIndex(targets,l=>l.Code==settings.TargetLanguage))};
             body.Children.Add(source);body.Children.Add(target);
@@ -170,7 +170,7 @@ public partial class MainWindow
             caption.Closed+=(_,_)=>{shown=false;if(!stop.IsCancellationRequested)stop.Cancel();};
             caption.Activate();
             shown=true;
-            await using(var model=new OfflineTranslationProvider())
+            await using(var model=new OfflineTranslationProvider(standalone:true))
             {
                 async Task<string> Translate(string text,CancellationToken token)
                 {

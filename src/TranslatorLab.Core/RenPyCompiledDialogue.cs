@@ -7,7 +7,11 @@ namespace TranslatorLab.App;
 internal static class RenPyCompiledDialogue
 {
     private sealed record Symbol(string Module,string Name);
-    private sealed class Node(Symbol? type) { public Symbol? Type { get; }=type; }
+    private sealed class Node(Symbol? type,int offset)
+    {
+        public Symbol? Type { get; }=type;
+        public int Offset { get; }=offset;
+    }
     private sealed class Fields
     {
         public Symbol? Display;
@@ -19,7 +23,10 @@ internal static class RenPyCompiledDialogue
     private sealed record TupleValue(object? First, object? Second);
     private static readonly UTF8Encoding Utf8=new(false,true);
 
-    internal readonly record struct Visible(string Text,string Kind,int Line,int Offset);
+    internal readonly record struct Visible(string Text,string Kind,int Line,int Offset)
+    {
+        public int StoryChapter { get; init; }
+    }
 
     internal static IReadOnlyList<string> Read(byte[] data,CancellationToken token) =>
         ReadVisible(data,token,includeMarkers:true).Select(row=>row.Text).ToArray();
@@ -32,6 +39,7 @@ internal static class RenPyCompiledDialogue
         var marks=new Stack<int>();
         var memo=new Dictionary<int,object?>();
         var result=new List<Visible>();
+        var labels=new List<(int Line,int Offset)>();
         using var stream=new MemoryStream(data,false);
         using var input=new BinaryReader(stream,Utf8);
         int operations=0, inspected=0;
@@ -102,11 +110,11 @@ internal static class RenPyCompiledDialogue
                 for(int j=i;j<stack.Count;j++)list.Add(stack[j]);
             stack.RemoveRange(i,stack.Count-i);
         }
-        void Add(string? text,string kind,int line)
+        void Add(string? text,string kind,int line,bool screenButton=false)
         {
             if(text is not {Length:>0 and <=8192})return;
             if((inspected+=text.Length)>16*1024*1024 || result.Count>=250000)throw Bad();
-            result.Add(new(text,kind,line,(int)stream.Position-1));
+            result.Add(new(text,kind,line,(int)stream.Position-1){StoryChapter=screenButton?-1:0});
         }
         while(stream.Position<stream.Length)
         {
@@ -140,7 +148,7 @@ internal static class RenPyCompiledDialogue
                     var name=Pop() as string;var module=Pop() as string;
                     stack.Add(new Symbol(module??"",name??""));break;
                 case 0x92:Pop();goto case 0x81;
-                case 0x81:Pop();stack.Add(new Node(Pop() as Symbol));break;
+                case 0x81:Pop();stack.Add(new Node(Pop() as Symbol,(int)stream.Position-1));break;
                 case (byte)'R':
                     var tuple=Pop() as TupleValue;
                     var constructor=Pop() as Symbol;
@@ -187,9 +195,15 @@ internal static class RenPyCompiledDialogue
                         var literal=expression.Trim();
                         if(literal.StartsWith("_(",StringComparison.Ordinal) && literal.EndsWith(')'))literal=literal[2..^1];
                         if(GameTextCatalogScanner.TryReadWholeRenPyStringLiteral(literal,out var visible))
-                            Add(visible,fields.Display.Name=="_textbutton"?"menu":"ui",fields.ScreenLine);
+                            Add(visible,fields.Display.Name=="_textbutton"?"menu":"ui",fields.ScreenLine,
+                                screenButton:fields.Display.Name=="_textbutton");
                     }
                     if(type.Module!="renpy.ast")break;
+                    if(type.Name=="Label")
+                    {
+                        if(labels.Count>=250000)throw Bad();
+                        labels.Add((fields.Line,((Node)stack[^1]!).Offset));
+                    }
                     if(type.Name is "Say" or "TranslateSay")Add(fields.Say,"dialogue",fields.Line);
                     if(type.Name=="Menu" && fields.Choices!=null)
                     {
@@ -199,10 +213,32 @@ internal static class RenPyCompiledDialogue
                     break;
                 case (byte)'.':
                     if(stack.Count!=1 || marks.Count!=0 || stream.Position!=stream.Length)throw Bad();
+                    AssignChapters(result,labels,token);
                     return result;
                 default:throw Bad();
             }
         }
         throw Bad();
+    }
+
+    // BUILD for a Label may follow all of its nested dialogue. Resolve only
+    // after STOP. Prefer script line numbers. If they are absent, the start
+    // of each inert Label object is still a boundary in serialization order.
+    private static void AssignChapters(List<Visible> rows,List<(int Line,int Offset)> labels,CancellationToken token)
+    {
+        if(labels.Count==0)return;
+        var byLine=labels.Where(x=>x.Line>0).OrderBy(x=>x.Line).ToArray();
+        var lines=byLine.Select(x=>x.Line).ToArray();
+        var offsets=labels.Select(x=>x.Offset).Order().ToArray();
+        for(int i=0;i<rows.Count;i++)
+        {
+            if((i&1023)==0)token.ThrowIfCancellationRequested();
+            var row=rows[i];
+            if(row.StoryChapter<0 || row.Kind is not ("dialogue" or "menu"))continue;
+            bool numbered=row.Line>0 && lines.Length==offsets.Length;
+            int index=Array.BinarySearch(numbered?lines:offsets,numbered?row.Line:row.Offset);
+            if(index<0)index=~index-1;
+            if(index>=0)rows[i]=row with {StoryChapter=numbered?byLine[index].Offset:offsets[index]};
+        }
     }
 }

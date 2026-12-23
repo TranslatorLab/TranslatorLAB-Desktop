@@ -57,6 +57,7 @@ internal sealed class TranslationRuntime : IAsyncDisposable
     private GameLibrary? _library;
     private GameInfo ProcessIdentity => _library?.Launch ?? _game;
     private readonly string _dataDirectory;
+    internal string ChapterProgressDirectory => _dataDirectory;
     private readonly TranslationCache _cache;
     private readonly AppSettings _settings;
     internal bool UsesApi=>_settings.SessionAdapter!=null;
@@ -202,6 +203,7 @@ internal sealed class TranslationRuntime : IAsyncDisposable
             // coordinator's reset gate before it can join the new mode.
             if (_backgroundWorkStarted != 0) _catalogRunCancellation?.Cancel();
             _coordinator.SetProjectPretranslationEnabled(enabled);
+            _coordinator.FollowChapter(enabled ? -1 : _coordinator.AnchorChapter(_projectCatalogAnchor));
             if (_backgroundWorkStarted != 0)
             {
                 if (enabled) _coordinator.ResetProjectBackground();
@@ -243,12 +245,21 @@ internal sealed class TranslationRuntime : IAsyncDisposable
         lock (_gameProcessGate)
         {
             if (Volatile.Read(ref _disposed) != 0) return;
+            var chapter = _coordinator.AnchorChapter(anchor);
+            if (!OfflineTranslationEnabled) _coordinator.FollowChapter(chapter);
+            if (chapter >= 0 && chapter == _coordinator.AnchorChapter(_projectCatalogAnchor))
+            {
+                _projectCatalogGeneration = generation;
+                _projectCatalogAnchor = anchor;
+                return;
+            }
             if (IsInsideCompletedProjectBuffer(anchor))
             {
+                _projectCatalogAnchor = anchor;
                 _projectCatalogGeneration = generation;
                 return;
             }
-            if (_projectCatalogGeneration == generation && _projectCatalogAnchor is { } previous
+            if (chapter < 0 && _projectCatalogGeneration == generation && _projectCatalogAnchor is { } previous
                 && string.Equals(previous.Batch.Source, anchor.Batch.Source, StringComparison.OrdinalIgnoreCase)) return;
             _projectCatalogAnchor = anchor;
             _projectCatalogCompletedFrontier = anchor.Ordinal;
@@ -295,6 +306,7 @@ internal sealed class TranslationRuntime : IAsyncDisposable
             if (Volatile.Read(ref _disposed) != 0 || _projectCatalogHoldForUnresolved && _projectUnresolvedText == text) return;
             _projectCatalogAnchor = null;
             _projectCatalogHoldForUnresolved = true;
+            _coordinator.FollowChapter(-1);
             _projectUnresolvedText = text;
             if (!OfflineTranslationEnabled || _backgroundWorkStarted == 0) return;
             _catalogRunCancellation?.Cancel();
@@ -530,6 +542,7 @@ internal sealed class TranslationRuntime : IAsyncDisposable
                 .ConfigureAwait(false);
             library.Commit();
             runtime._catalogEntries = catalogEntries.ToArray();
+            coordinator.AttachChapters(runtime._catalogEntries, dataDirectory, game.Engine);
             runtime._catalogSourceBatchIndex = new CatalogSourceBatchIndex(runtime._catalogEntries);
             CompleteStartupStage(new Dictionary<string, long>(StringComparer.Ordinal)
             {
@@ -898,7 +911,9 @@ internal sealed class TranslationRuntime : IAsyncDisposable
             if (restrictToPreferredSourceSuffix)
             {
                 Volatile.Write(ref _offlineScanning, 0);
-                ForwardStatus("当前位置的可读取后续片段已翻完；等待下一剧情锚点，退出游戏后继续全目录预翻译。");
+                ForwardStatus(preferredAnchor is null ? "等待可识别的剧情位置。"
+                    : Volatile.Read(ref _catalogActivity).Failed > 0 ? "部分章节未能完成，保留原文。"
+                    : "当前位置的后续剧情已翻完，等待下一剧情锚点。");
                 await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken).ConfigureAwait(false);
             }
             var activity = Volatile.Read(ref _catalogActivity);
@@ -973,6 +988,7 @@ internal sealed class TranslationRuntime : IAsyncDisposable
                 Kind: entry.Kind, Utterance: GameTranslationContext.Visible(text, GameTranslationContext.UtteranceCharacters))));
         }
         var pending = new List<(CatalogEntry Entry, GameTranslationContext Context)>();
+        var startChapter = coordinator.AnchorChapter(preferredAnchor);
         var allowed = restrictToPreferredSourceSuffix
             ? preferredAnchor?.Batch.Entries.Skip(preferredAnchor.Ordinal)
                 .Select(static entry => TextIdentity.Canonicalize(entry.Text)).ToHashSet(StringComparer.Ordinal)
@@ -987,12 +1003,32 @@ internal sealed class TranslationRuntime : IAsyncDisposable
             if (NativeTextPolicy.IsAlreadyChinese(item.Entry.Text, settings.TargetLanguage, settings.SourceLanguage, coordinator.NativeSourceLanguageHint)
                 || CacheSatisfiesProvider(cache, coordinator.ConfiguredResultQuality, settings.SourceLanguage,
                     settings.TargetLanguage, item.Entry.Kind, identityContext, item.Entry.Text)) cached++;
-            else if (allowed is null || allowed.Contains(item.Entry.Text)) pending.Add(item);
+            else if (allowed is null || (startChapter >= 0 && coordinator.ChapterNumber(item.Entry) is int n && n >= 0
+                ? n >= startChapter : allowed.Contains(item.Entry.Text))) pending.Add(item);
         }
         coordinator.MarkProgressCatalogInitialized();
         var translated = 0;
         var failed = 0;
         ReportCatalogProgress(progress, ordered.Count, translated, cached, failed);
+        // Submit chapters directly. The legacy per-screen queue is only for
+        // inventory, menus and other text without a script boundary.
+        var groups = pending.GroupBy(item => coordinator.ChapterNumber(item.Entry))
+            .Where(g => g.Key >= 0).OrderBy(g => g.Key < startChapter).ThenBy(g => g.Key).ToArray();
+        foreach (var group in groups)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            await coordinator.EnsureChapterAsync(group.Key, cancellationToken).ConfigureAwait(false);
+            foreach (var item in group)
+            {
+                var entry = item.Entry;
+                if (CacheSatisfiesProvider(cache, coordinator.ConfiguredResultQuality, settings.SourceLanguage,
+                    settings.TargetLanguage, entry.Kind, coordinator.NativeIdentityContext(entry.Kind), entry.Text))
+                    translated++;
+                else failed++;
+            }
+            ReportCatalogProgress(progress, ordered.Count, translated, cached, failed);
+        }
+        pending.RemoveAll(item => coordinator.ChapterNumber(item.Entry) >= 0);
         var inFlight = new List<Task<bool>>();
         var next = 0;
         while (next < pending.Count || inFlight.Count > 0)
@@ -1096,6 +1132,9 @@ internal sealed class TranslationRuntime : IAsyncDisposable
                 continue;
             }
 
+            // Live story translation starts at the player's resolved chapter.
+            // Cold startup must not launch the first chapter before a save loads.
+            if (coordinator.ChapterNumber(entry) >= 0) continue;
             if (IsRuntimeMissCatalogEntry(entry))
             {
                 text = RuntimeTextSource.Normalize(entry.Kind, text);
@@ -1273,7 +1312,7 @@ internal sealed class TranslationRuntime : IAsyncDisposable
         }
         settings.UseHyTranslation();
         OfflineTranslationProvider.ValidateSettings(settings);
-        progress?.Report("已选择本地 HY-MT2。首次使用时加载模型，后续围绕当前剧情持续翻译。");
+        progress?.Report("已选择本地 HY-MT3。首次使用时加载模型，后续围绕当前剧情持续翻译。");
         return new ResilientTranslationProvider(new OfflineTranslationProvider());
     }
 
@@ -1315,6 +1354,7 @@ internal sealed class TranslationRuntime : IAsyncDisposable
 
     private async Task DisposeCoreAsync()
     {
+        ChapterProgress.Clear(_dataDirectory);
         Interlocked.Exchange(ref _disposed, 1);
         _dlss5Startup.Stop();
         var failures = new List<Exception>();
@@ -4375,7 +4415,11 @@ internal sealed class TranslationRuntime : IAsyncDisposable
     {
         if (Volatile.Read(ref _disposed) == 0 && _playbackState.Observe(state, DateTimeOffset.UtcNow))
         {
-            if (state.IsSkipping && !state.WaitingInput) _coordinator.ClearPlaybackHistory();
+            if (state.IsSkipping && !state.WaitingInput)
+            {
+                _coordinator.ClearPlaybackHistory();
+                if (_coordinator.HasStoryChapters) HoldProjectCatalogForUnresolved([], forceClear: true);
+            }
             _progressSignal.Notify();
         }
     }
@@ -4437,6 +4481,7 @@ internal sealed class TranslationRuntime : IAsyncDisposable
                 Interlocked.Decrement(ref _directRuntimeProgressCount);
                 _routePredictions.CompleteCapture(stale.CaptureRevision);
             }
+            _coordinator.FollowChapter(-1);
             _coordinator.ResetLanguageContext();
             Interlocked.Increment(ref _nativeLanguageChangeRevision);
             lock (_gameProcessGate)
@@ -4645,6 +4690,7 @@ internal sealed class TranslationRuntime : IAsyncDisposable
         _coordinator.ClearPlaybackHistory();
         _dlss5Startup.Stop();
         _dlss5Display.Stop();
+        _coordinator.FollowChapter(-1);
         _coordinator.AdvanceFocusGeneration(_coordinator.CurrentFocusGeneration + 1);
         _routePredictions.CancelContinuation();
         Interlocked.Increment(ref _liveDetachRevision);

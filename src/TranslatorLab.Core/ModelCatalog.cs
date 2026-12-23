@@ -17,7 +17,7 @@ internal sealed record CatalogModel(string Id,int Revision,string Adapter,string
         const string seg="[a-zA-Z0-9_][a-zA-Z0-9._-]{0,150}";
         const string url=@"\Ahttps://(?:huggingface\.co/"+seg+"/"+seg+@"/resolve/[0-9a-f]{40}/|github\.com/"+
             seg+"/"+seg+"/releases/download/"+seg+"/)"+seg+@"\.gguf\z";
-        if(Adapter!="hy-mt2-gguf-v1" || Revision<=0 || Bytes is <4 or >34359738368 ||
+        if(Adapter is not ("hy-mt2-gguf-v1" or "hy-mt3-gguf-v1") || Revision<=0 || Bytes is <4 or >34359738368 ||
             !Regex.IsMatch(Id,@"\A[a-z0-9][a-z0-9-]{1,47}\z") || !Regex.IsMatch(Sha256,@"\A[a-f0-9]{64}\z") ||
             new[]{Author,License}.Any(s=>string.IsNullOrWhiteSpace(s)||!Regex.IsMatch(s,@"\A[A-Za-z0-9 ._+-]{1,64}\z")) ||
             Languages.Length is <1 or >40 || Languages.Any(s=>!Regex.IsMatch(s,@"\A(?:multilingual|[a-z]{2,3}(-[A-Z]{2})?)\z")) ||
@@ -28,6 +28,7 @@ internal sealed record CatalogModel(string Id,int Revision,string Adapter,string
     internal async Task Install(string root,IProgress<long>? progress,CancellationToken token,HttpClient? client=null)
     {
         Validate();
+        if(IsDefault && await HyModelDownload.VerifiedPathAsync(root,token)!=null) return;
         var file=PathIn(root);
         Directory.CreateDirectory(Path.GetDirectoryName(file)!);
         if(!IsDefault && File.Exists(file))

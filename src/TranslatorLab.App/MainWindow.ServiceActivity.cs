@@ -187,7 +187,7 @@ public partial class MainWindow
             .Concat(providers.Where(provider => !healthProviders.Contains(provider.Provider)).Select(provider =>
                 UiText("{0} · {1} · 执行 {2} / 等待 {3}", provider.Provider, ServiceStageLabel(provider.Stage), provider.ActiveRequests, provider.WaitingRequests))).ToArray();
         ServiceProviderStateTextBlock.Text = serviceLines.Length == 0
-            ? _previewMode ? UiText("HY-MT2：正在翻译当前剧情（示例）")
+            ? _previewMode ? UiText("HY-MT3：正在翻译当前剧情（示例）")
                 : offline is { Enabled: true, IsScanning: false, RemainingLines: 0 }
                     && offlineSnapshot?.TotalLines > 0 && live?.Catalog.HasError != true
                     && live?.Catalog.Failed == 0 ? UiText("全项目已知文本已翻译；已有译文可在游戏中使用。")

@@ -86,7 +86,7 @@ internal sealed class ScreenTextSession(Func<string,CancellationToken,Task<strin
             if(revision==id)show(text,result);
         }
         catch(OperationCanceledException) when(stop.IsCancellationRequested) {}
-        catch(Exception) {if(!stop.IsCancellationRequested && revision==id)show(text,"⚠ HY-MT2");}
+        catch(Exception) {if(!stop.IsCancellationRequested && revision==id)show(text,"⚠ HY-MT3");}
     }
     public async ValueTask DisposeAsync()
     {

@@ -5,7 +5,8 @@ internal sealed record HyLanguage(string Code, string Label, string EnglishName,
 /// <summary>Model-supported source languages; game targets require the bundled font's scripts.</summary>
 internal static class HyLanguageCatalog
 {
-    // Tencent's Hy-MT2 model card. Target choices cover CJK, Latin and Cyrillic;
+    // Keep the validated language subset shared by Hy-MT3 and earlier GGUF models.
+    // Target choices cover CJK, Latin and Cyrillic;
     // other source scripts can be translated into these without changing game fonts.
     internal static IReadOnlyList<HyLanguage> Languages { get; } = Array.AsReadOnly(new HyLanguage[]
     {

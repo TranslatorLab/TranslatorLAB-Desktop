@@ -110,7 +110,7 @@ internal static class RuntimeSessionStore
         throw new InvalidOperationException("当前游戏仍在运行，但使用旧版文字桥或不同的翻译语言。请先手动重启游戏，再开始翻译。");
     }
 
-    private static bool TryReadLiveGame(
+    internal static bool TryReadLiveGame(
         string dataDirectory,
         string expectedExecutable,
         out RuntimeSession? session,

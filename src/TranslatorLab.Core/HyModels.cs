@@ -63,7 +63,7 @@ internal static class HyModels
             return (HyState.Ready,0);
         }
         var path=UpdateProtocol.Safe(root,HyModelDownload.Relative);
-        if(await HyModelDownload.IsReadyAsync(path,token).ConfigureAwait(false))return (HyState.Ready,HyModelDownload.Bytes);
+        if(await HyModelDownload.VerifiedPathAsync(root,token).ConfigureAwait(false)!=null)return (HyState.Ready,HyModelDownload.Bytes);
         var part=new FileInfo(UpdateProtocol.Safe(root,HyModelDownload.Relative+".part"));
         if(part.Exists && part.Length is >0 and <=HyModelDownload.Bytes)return (HyState.Paused,part.Length);
         return (File.Exists(path)?HyState.Invalid:HyState.Missing,0);

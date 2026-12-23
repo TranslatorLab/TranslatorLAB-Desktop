@@ -2,7 +2,7 @@
 
 ## [⬇ 下载 Windows 版 · Download for Windows](https://github.com/TranslatorLab/TranslatorLAB-Desktop/releases/latest/download/TranslatorLAB-Windows-x64.zip)
 
-**免费 · Windows 10 / 11 x64 · ZIP 810 MB · v1.4.142**　[备用下载页 · Releases](https://github.com/TranslatorLab/TranslatorLAB-Desktop/releases/latest)
+**免费 · Windows 10 / 11 x64 · ZIP 810 MB · v1.4.143**　[备用下载页 · Releases](https://github.com/TranslatorLab/TranslatorLAB-Desktop/releases/latest)
 
 **游戏没有中文？选项看不懂，不知道下一步该选什么？** 用 TranslatorLAB 边玩边翻译剧情对白、分支选项和部分菜单。支持 F95Zone（F95）和 Steam 上常见的 Ren’Py、RPG Maker MV/MZ 等引擎。下载本地模型后即可离线翻译。
 
@@ -43,9 +43,9 @@ Examples are based on read-only data tests. See [what was checked for each game]
 
 1. 下载 ZIP，右键选择 **全部解压**。无需 GitHub 账号。
 2. 打开 **TranslatorLAB** 文件夹，双击 **`TranslatorLAB.exe`**，选择界面语言。
-3. 点击 **下载模型**（默认模型另需约 1.13 GB），选好翻译语言，再选择游戏启动文件。
+3. 点击 **下载模型**（默认模型另需约 1.35 GB），选好翻译语言，再选择游戏启动文件。
 
-Extract the ZIP, open **`TranslatorLAB/TranslatorLAB.exe`** and choose your language. Download the default model in the app (about 1.13 GB), choose your translation languages and select the game executable.
+Extract the ZIP, open **`TranslatorLAB/TranslatorLAB.exe`** and choose your language. Download the default model in the app (about 1.35 GB), choose your translation languages and select the game executable.
 
 **软件界面 · TranslatorLAB for Windows**
 
@@ -59,7 +59,7 @@ Extract the ZIP, open **`TranslatorLAB/TranslatorLAB.exe`** and choose your lang
 
 ## 可选的画面增强 · Optional DLSS5 visual enhancement
 
-**[1.4.142 更新说明 · Release notes](RELEASE_NOTES_v1.4.142.md)**
+**[1.4.143 更新说明 · Release notes](RELEASE_NOTES_v1.4.143.md)**
 
 在没有运行翻译任务时，点击 **编辑 → DLSS5 画面增强 → 安装 DLSS5**。软件会从 [Merserk 的 v7.0 发布页](https://github.com/Merserk/dlss5-visual-enhancer/releases/tag/v7.0) 下载约 543 MB，核对文件后安装，再测试显卡。请预留至少 1.5 GB 空间。兼容的 RTX 显卡和部分 Ren’Py 游戏可用。只需翻译可以跳过这一步。
 

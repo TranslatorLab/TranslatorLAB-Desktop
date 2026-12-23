@@ -18,12 +18,12 @@ export function normalizeLanguage(code, allowAuto = false) {
   const root = value.split('-')[0] === 'fil' ? 'tl' : value.split('-')[0];
   return LANGUAGES.find(language => language.code === root)?.code ?? null;
 }
-export const DEFAULTS = Object.freeze({ model: 'hy-mt2', device: 'auto', idleSeconds: 60,
+export const DEFAULTS = Object.freeze({ model: 'hy-mt3', device: 'auto', idleSeconds: 60,
   sourceLanguage: 'auto', targetLanguage: 'zh-CN' });
 export function options(value = {}) {
   const target = normalizeLanguage(value.targetLanguage);
   return {
-    model: 'hy-mt2',
+    model: 'hy-mt3',
     device: ['auto', 'cuda', 'cpu'].includes(value.device) ? value.device : 'auto',
     idleSeconds: [30, 60, 120, 300].includes(Number(value.idleSeconds)) ? Number(value.idleSeconds) : 60,
     sourceLanguage: normalizeLanguage(value.sourceLanguage, true) ?? DEFAULTS.sourceLanguage,

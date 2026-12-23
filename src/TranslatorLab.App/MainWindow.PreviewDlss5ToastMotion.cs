@@ -19,8 +19,10 @@ public partial class MainWindow
         Directory.CreateDirectory(folder);
         var settled = toast.CaptureSnapshot();
         var padding = (int)Math.Round(48 * settled.Dpi / 96d);
-        var bounds = new RectInt32(settled.X - padding, settled.Y - padding,
-            settled.Width + padding, settled.Height + padding * 2);
+        var left = Math.Max(settled.MonitorX, settled.X - padding);
+        var top = Math.Max(settled.MonitorY, settled.Y - padding);
+        var bounds = new RectInt32(left, top, settled.ViewportX + settled.ViewportWidth - left,
+            Math.Min(settled.MonitorY + settled.MonitorHeight, settled.Y + settled.Height + padding) - top);
         var backdrop = new Window
         {
             Title = "DLSS5 isolated animation preview",
@@ -59,7 +61,7 @@ public partial class MainWindow
                 var due = i * 1000d / 30;
                 var delay = due - clock.Elapsed.TotalMilliseconds;
                 if (delay > 0) await Task.Delay(TimeSpan.FromMilliseconds(delay));
-                if (i == 9) toast.Show(true, "DLSS5成功启动", null, target);
+                if (i == 9) toast.Show(true, "DLSS5 已启用", null, target);
                 var snapshot = toast.CaptureSnapshot();
                 hadVisible |= snapshot.Visible;
                 hadHidden |= i > 120 && !snapshot.Visible;

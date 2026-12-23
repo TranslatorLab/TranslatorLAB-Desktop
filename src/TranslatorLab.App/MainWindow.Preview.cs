@@ -63,12 +63,12 @@ private sealed record PreviewBitmapMetrics(
         AddPreviewRows(PreviewAuroraId,
         [
             PreviewRow(PreviewAuroraId,"capture","09:42:18.012","读取当前字幕","Capture","Anna, the train leaves at sunrise.","示例原文","\uE8F2"),
-            PreviewRow(PreviewAuroraId,"request","09:42:18.016","已提交当前文本","Request","结合前文与角色信息翻译当前对白。","HY-MT2 · 本地翻译","\uE768"),
-            PreviewRow(PreviewAuroraId,"fast","09:42:18.200","游戏已应用译文","FastTranslation","安娜，火车天一亮就走。","HY-MT2 · 示例译文","\uE945"),
-            PreviewRow(PreviewAuroraId,"buffer","09:42:19.010","附近字幕已准备","Lifecycle","沿当前剧情路线持续准备后续文本。","HY-MT2 · 示例缓冲","\uE946"),
+            PreviewRow(PreviewAuroraId,"request","09:42:18.016","已提交当前文本","Request","结合前文与角色信息翻译当前对白。","HY-MT3 · 本地翻译","\uE768"),
+            PreviewRow(PreviewAuroraId,"fast","09:42:18.200","游戏已应用译文","FastTranslation","安娜，火车天一亮就走。","HY-MT3 · 示例译文","\uE945"),
+            PreviewRow(PreviewAuroraId,"buffer","09:42:19.010","附近字幕已准备","Lifecycle","沿当前剧情路线持续准备后续文本。","HY-MT3 · 示例缓冲","\uE946"),
         ]);
         AddPreviewRows(PreviewMoonlitId,
-        [PreviewRow(PreviewMoonlitId,"fast","10:06:02.219","游戏已应用译文","FastTranslation","今晚月亮真好看。","HY-MT2 · 示例译文","\uE945")]);
+        [PreviewRow(PreviewMoonlitId,"fast","10:06:02.219","游戏已应用译文","FastTranslation","今晚月亮真好看。","HY-MT3 · 示例译文","\uE945")]);
         _previewActivityKeys[PreviewNorthboundId] = [];
         SetProjectIndicator(PreviewAuroraId, ProjectIndicatorState.Translating);
         SetProjectIndicator(PreviewMoonlitId, ProjectIndicatorState.Stopped);
@@ -80,7 +80,7 @@ private sealed record PreviewBitmapMetrics(
     {
         Key = "preview:" + projectId + ":" + key, Time = time, Title = title,
         Category = category, Body = body, Metadata = metadata, SummaryMetadata = metadata,
-        Glyph = glyph, Provider = "HY-MT2", Event = "preview_" + key,
+        Glyph = glyph, Provider = "HY-MT3", Event = "preview_" + key,
     };
     private void AssertPreviewIsolation(string phase)
     {

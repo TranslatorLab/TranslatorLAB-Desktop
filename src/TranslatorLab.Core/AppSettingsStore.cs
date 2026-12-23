@@ -8,7 +8,8 @@ internal sealed class AppSettings
     public const int CurrentSettingsVersion = 10;
     public const string OfflineTranslationEngine = "offline";
     public const string DefaultPrimaryTranslationEngine = OfflineTranslationEngine;
-    public const string HyTranslationModel = "hy-mt2";
+    public const string HyTranslationModel = "hy-mt3";
+    internal static bool IsHyModel(string model) => model is HyTranslationModel or "hy-mt2";
     public int SettingsVersion { get; set; } = CurrentSettingsVersion;
     public string Appearance { get; set; } = "dark";
     public string UiLanguage { get; set; } = "system";

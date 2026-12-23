@@ -114,7 +114,8 @@ internal static partial class RenPySourceReader
         RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
 
     internal static int Scan(Func<string?> readLine,string context,CancellationToken token,
-        Action<string,string,string,int> emit,Action<string,int>? emitSystemButton=null)
+        Action<string,string,string,int> emit,Action<string,int>? emitSystemButton=null,
+        Action<int>? enterLabel=null)
     {
         int skipped=0;
         int block=-1,screen=-1;
@@ -155,6 +156,7 @@ internal static partial class RenPySourceReader
             {
                 context="label:"+label;
                 story=true;
+                enterLabel?.Invoke(n);
             }
             if(TryReadRenPyBlockName(line,"screen",out var screenName))context="screen:"+screenName;
             if(line.StartsWith("screen ",StringComparison.Ordinal))

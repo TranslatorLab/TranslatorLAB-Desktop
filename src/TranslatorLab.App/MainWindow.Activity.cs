@@ -224,8 +224,13 @@ public partial class MainWindow
         {
             var directory = Path.GetDirectoryName(project.ExecutablePath)
                 ?? throw new InvalidOperationException("无法确定游戏项目目录。");
-            var activityDirectory = GameLibrary.Current(project.ExecutablePath)
-                ?? Path.Combine(directory, "LiveTranslatorData");
+            var activityDirectory = GameLibrary.Current(project.ExecutablePath);
+            if (activityDirectory == null && GameLibrary.IsFreshInstallation(project.ExecutablePath))
+            {
+                ActivityReaderStatusTextBlock.Text = "";
+                return;
+            }
+            activityDirectory ??= Path.Combine(directory, "LiveTranslatorData");
             _activityReader = new TranslationActivityReader(Path.Combine(activityDirectory, "translation-timeline.jsonl"));
             _activityReadCancellation = new CancellationTokenSource();
             _activityTimer?.Start();

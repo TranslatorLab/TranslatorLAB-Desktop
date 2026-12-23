@@ -11,7 +11,7 @@ def main():
     models=[]
     for manifest,gguf in args.approved:
         model=json.loads(manifest.read_text('utf-8-sig'))
-        if set(model)!={'Id','Revision','Adapter','Author','License','Languages','Bytes','Sha256','Urls'} or model['Adapter']!='hy-mt2-gguf-v1':
+        if set(model)!={'Id','Revision','Adapter','Author','License','Languages','Bytes','Sha256','Urls'} or model['Adapter'] not in ('hy-mt2-gguf-v1','hy-mt3-gguf-v1'):
             raise ValueError('Invalid v1 manifest')
         with gguf.open('rb') as stream:
             if stream.read(4)!=b'GGUF' or gguf.stat().st_size!=model['Bytes']:raise ValueError('Expected reviewed GGUF')

@@ -29,6 +29,7 @@ internal static class LegacyArchive
     internal static int Import(GameInfo game, CancellationToken token)
     {
         GameLibrary.CheckGame(game);
+        if (GameLibrary.IsFreshInstallation(game.ExecutablePath)) return 0;
 
         var final = GameLibrary.ArchivePath(game.ExecutablePath);
         GameLibrary.Guard(final);

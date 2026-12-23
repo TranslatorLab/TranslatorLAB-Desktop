@@ -24,7 +24,15 @@ internal sealed record CatalogEntry(
     string Text,
     string Context,
     string Source,
-    string Node);
+    string Node)
+{
+    // Keep playback locations and the existing context independent of
+    // chapter boundaries. Entries with no metadata still load from v1 files.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public int StoryChapter { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public int StorySequence { get; init; }
+}
 
 internal sealed record CatalogScanDiagnostic(
     string Source,
@@ -2238,9 +2246,16 @@ internal sealed class GameTextCatalogScanner
         int lineOffset = 0)
     {
         using var iterator = lines.GetEnumerator();
+        int chapter = 0, lastLine = -1, sequence = 0;
         RenPySourceReader.Scan(() => iterator.MoveNext() ? iterator.Current : null, initialContext,
             cancellationToken, (text, kind, context, number) =>
-                AddCandidate(entries, kind, text, context, source, $"line:{lineOffset + number}"));
+            {
+                var story = kind is "dialogue" or "menu" && !context.StartsWith("screen:", StringComparison.Ordinal);
+                sequence = number == lastLine ? sequence + 1 : 0;
+                lastLine = number;
+                AddCandidate(entries, kind, text, context, source, $"line:{lineOffset + number}",
+                    storyChapter: story ? chapter : 0, storySequence: story ? sequence : 0);
+            }, enterLabel: line => chapter = lineOffset + line);
     }
 
     private void ScanRenPyArchive(
@@ -2427,13 +2442,21 @@ internal sealed class GameTextCatalogScanner
                         if (rows.Count > 0)
                         {
                             structured = new(StringComparer.Ordinal);
+                            string? lastPosition = null;
+                            int sequence = 0;
                             foreach (var row in rows)
                             {
                                 cancellationToken.ThrowIfCancellationRequested();
                                 var normalized = NormalizeText(row.Text);
                                 if (!IsPlayerVisibleCandidate(normalized)) continue;
                                 var position = row.Line > 0 ? $"line:{row.Line}" : $"pickle@0x{row.Offset:X}";
-                                entries.Add(new CatalogEntry(row.Kind, normalized, "compiled-ast", source, position));
+                                sequence = position == lastPosition ? sequence + 1 : 0;
+                                lastPosition = position;
+                                entries.Add(new CatalogEntry(row.Kind, normalized, "compiled-ast", source, position)
+                                {
+                                    StoryChapter = row.StoryChapter,
+                                    StorySequence = sequence
+                                });
                                 structured.Add(normalized);
                             }
                         }
@@ -3677,7 +3700,7 @@ internal sealed class GameTextCatalogScanner
         string context,
         string source,
         string node,
-        bool rpgMakerEvent = false)
+        bool rpgMakerEvent = false, int storyChapter = 0, int storySequence = 0)
     {
         var normalized = NormalizeText(text);
         // The engine displays the prose after indexed control codes. Retain
@@ -3693,7 +3716,7 @@ internal sealed class GameTextCatalogScanner
             normalized,
             SanitizeProvenance(context),
             source.Replace('\\', '/'),
-            SanitizeProvenance(node)));
+            SanitizeProvenance(node)) { StoryChapter = storyChapter, StorySequence = storySequence });
     }
 
     private static IReadOnlyList<CatalogEntry> NormalizeEntries(
@@ -3702,7 +3725,7 @@ internal sealed class GameTextCatalogScanner
         // Catalog rows describe occurrences, not translation requests. Reusing a
         // translation must not erase the later line/event that anchors playback.
         var selected = new Dictionary<
-            (string Kind, string Text, string Context, string Source, string Node), CatalogEntry>();
+            (string Kind, string Text, string Context, string Source, string Node, int Sequence), CatalogEntry>();
         foreach (var entry in entries)
         {
             if (entry is null)
@@ -3728,7 +3751,7 @@ internal sealed class GameTextCatalogScanner
                 Node = SanitizeProvenance(entry.Node),
             };
             var key = (normalized.Kind, normalized.Text, normalized.Context,
-                normalized.Source.ToUpperInvariant(), normalized.Node);
+                normalized.Source.ToUpperInvariant(), normalized.Node, normalized.StorySequence);
             if (!selected.TryGetValue(key, out var current)
                 || CompareCatalogProvenance(normalized, current) < 0)
             {
@@ -3740,6 +3763,7 @@ internal sealed class GameTextCatalogScanner
             .OrderBy(RuntimePriorityRank)
             .ThenBy(entry => entry.Source, StringComparer.OrdinalIgnoreCase)
             .ThenBy(entry => entry.Node, StringComparer.Ordinal)
+            .ThenBy(entry => entry.StorySequence)
             .ThenBy(entry => entry.Kind, StringComparer.Ordinal)
             .ThenBy(entry => entry.Text, StringComparer.Ordinal)
             .ToArray();

@@ -571,6 +571,17 @@ internal sealed partial class TranslationCache
             replaceEqualQuality: true);
     }
 
+    internal bool CanPublishChapterLine(string sourceLanguage, string targetLanguage, string kind,
+        string context, string source, string translation)
+    {
+        var key = Key(sourceLanguage, targetLanguage, kind, context, source);
+        translation = GameGlossary.Correct(sourceLanguage, targetLanguage, kind, source, translation);
+        lock (_gate)
+            return !LeakedLine(key, translation, TranslationResultQuality.MachineDraft)
+                && IsSafeOwnedRenPyTranslation(key, translation)
+                && !HasDefiniteDraftError(sourceLanguage, targetLanguage, kind, source, translation);
+    }
+
     internal CachePublishResult Publish(
         string sourceLanguage,
         string targetLanguage,

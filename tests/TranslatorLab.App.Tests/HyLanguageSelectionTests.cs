@@ -18,7 +18,7 @@ public sealed class HyLanguageSelectionTests
             OfflineWorkerClient.CreateRequest("request", ["Hello."], settings, null)));
         Assert.Equal(target, message.RootElement.GetProperty("target_language").GetString());
         Assert.Equal("auto", message.RootElement.GetProperty("source_language").GetString());
-        Assert.Equal("hy-mt2", settings.OfflineTranslationModel);
+        Assert.Equal("hy-mt3", settings.OfflineTranslationModel);
         Assert.Equal(JsonValueKind.Null, message.RootElement.GetProperty("prompt_profile").ValueKind);
     }
 

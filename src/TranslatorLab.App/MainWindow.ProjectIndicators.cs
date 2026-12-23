@@ -27,6 +27,13 @@ public sealed class GameProjectViewItem : INotifyPropertyChanged
     public string ToolTipText => DisplayName + "\n" + _project.ExecutablePath + "\n" + Subtitle + "\n" + StatusText;
     public string AccessibleName => DisplayName + "，" + StatusText;
     public bool IsTranslating => _indicatorState == ProjectIndicatorState.Translating;
+    public bool CanRemove { get; private set; }
+    public string RemoveHint { get; private set; } = "";
+    internal void UpdateRemoval(bool enabled, string hint)
+    {
+        if (CanRemove != enabled) { CanRemove = enabled; Notify(nameof(CanRemove)); }
+        if (RemoveHint != hint) { RemoveHint = hint; Notify(nameof(RemoveHint)); }
+    }
     public Visibility ProgressVisibility => IsTranslating ? Visibility.Visible : Visibility.Collapsed;
     public Visibility StopVisibility => _indicatorState is ProjectIndicatorState.Stopped or ProjectIndicatorState.Failed
         ? Visibility.Visible : Visibility.Collapsed;
@@ -143,6 +150,7 @@ public partial class MainWindow
             item.UpdateProject(project);
         }
         item.UpdateIndicator(_projectIndicators.GetValueOrDefault(project.Id, ProjectIndicatorState.Ready));
+        UpdateRemovalButton(item);
         return item;
     }
 }

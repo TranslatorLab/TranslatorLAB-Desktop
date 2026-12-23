@@ -27,7 +27,7 @@ async function refresh() {
     $('automatic-label').textContent = ui.target?.local ? '此本地游戏自动翻译' : '此网站自动翻译';
     $('file-access').hidden = !ui.target?.local || ui.fileAccessAllowed;
     $('automatic').checked = ui.sites.includes(ui.origin);
-    $('language-pair').textContent = `HY-MT2 / ${languageLabel(ui.options.sourceLanguage)} → ${languageLabel(ui.options.targetLanguage)}`;
+    $('language-pair').textContent = `HY-MT3 / ${languageLabel(ui.options.sourceLanguage)} → ${languageLabel(ui.options.targetLanguage)}`;
     $('start').disabled = $('automatic').disabled = operating || !ui.origin || (ui.target?.local && !ui.fileAccessAllowed);
     if (!loadedOptions) {
       $('model').value = ui.options.model; $('device').value = ui.options.device;

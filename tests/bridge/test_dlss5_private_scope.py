@@ -157,9 +157,82 @@ class MediaPrivateScopeTests(unittest.TestCase):
         notice.failure_lock.acquire()
         notice.failure_lock.release()
         notice.started_at, notice.deadline = 1.0, 6.0
-        self.assertEqual((0.0, 6.0, 1.0), notice._motion(2.0, 400))
+        self.assertEqual((0.0, 0.0, 1.0), notice._motion(2.0, 220))
         self.assertIsNot(notice._motion.__func__.__globals__, self.store)
         self.assertEqual(self.before, self.store)
+
+    def test_notices_follow_viewport_without_double_dpi_and_resize_back(self):
+        self.execute('dlss5_notifications.rpy')
+        notice = self.renpy._en_cn_dlss5_notifications(types.SimpleNamespace(now=lambda: 0))
+        self.renpy.display.interface = types.SimpleNamespace(dpi_scale=1.5)
+        for size, physical in (((720,1280),(360,640)), ((1080,1920),(288,512)),
+                               ((1920,1080),(576,324)), ((1920,1080),(1920,1080)),
+                               ((720,1280),(1200,720)), ((3840,2160),(1280,720))):
+            self.renpy.get_physical_size = lambda: physical
+            root = types.SimpleNamespace(width=size[0], height=size[1])
+            scale, width, height, margin = notice._geometry(root)
+            ratio = min(physical[0]/size[0], physical[1]/size[1])
+            self.assertLessEqual(width, size[0] * (.44 if size[0]<size[1] else .32)+1)
+            self.assertLessEqual(height, size[1] * .104+1)
+            self.assertLessEqual(width * ratio, 221)
+            self.assertGreater(scale, 0)
+            self.assertLessEqual(width + margin, size[0])
+            self.assertLessEqual(height + margin, size[1])
+            self.assertGreaterEqual(17 * scale * ratio, 9)
+
+    def test_notices_request_frames_only_during_motion_and_reverse_smoothly(self):
+        self.execute('dlss5_notifications.rpy')
+        self.renpy.config.needs_redraw_callbacks = []
+        self.renpy.config.periodic_callbacks = []
+        requests = []
+        self.renpy.maximum_framerate = requests.append
+        clock = [0.0]
+        session = types.SimpleNamespace(now=lambda: clock[0], redraw_needed=False)
+        notice = self.renpy._en_cn_dlss5_notifications(session)
+        notice.available = True
+        due = self.renpy.config.needs_redraw_callbacks[0]
+        self.assertFalse(due())
+        notice.after_draw(False, 0, False)
+        self.assertFalse(due())
+        notice.after_draw(True, 0, False)
+        self.assertTrue(due())
+        for rate in (30, 60, 120, 144, 175, 240):
+            frames = [notice._motion(i/float(rate), 220) for i in range(int(rate*.64))]
+            self.assertTrue(all(a[0]>=b[0] and a[1]>=b[1] and a[2]<=b[2] for a,b in zip(frames,frames[1:])))
+            self.assertEqual((0.0,0.0,1.0),frames[-1])
+            self.assertEqual((220.0,1.0,0.0),frames[0])
+            self.assertTrue(any(slide==0 and 0<cover<1 and alpha==0 for slide,cover,alpha in frames))
+            self.assertTrue(any(cover==0 and 0<alpha<1 for slide,cover,alpha in frames))
+        clock[0] = 1
+        self.assertFalse(due())
+        session.redraw_needed = False
+        self.renpy.config.periodic_callbacks[0]()
+        self.assertFalse(session.redraw_needed)
+        clock[0] = notice.deadline + 0.08
+        self.renpy.config.periodic_callbacks[0]()
+        self.assertTrue(session.redraw_needed)
+        before = notice._motion(clock[0],220)
+        notice.after_draw(False,1,True)
+        self.assertEqual('paused',notice.kind)
+        after = notice._motion(clock[0],220)
+        for a,b in zip(before,after):
+            self.assertAlmostEqual(a,b)
+        self.assertTrue(all(0 < t <= .56 for t in requests))
+        self.assertIsNone(notice._motion(notice.deadline+1,220))
+        self.assertFalse(due())
+
+    def test_notification_failure_priority_and_legacy_tick_path(self):
+        self.execute('dlss5_notifications.rpy')
+        notice = self.renpy._en_cn_dlss5_notifications(types.SimpleNamespace(now=lambda: 1.0, redraw_needed=False))
+        notice.available = True
+        self.assertFalse(notice.frame_hook)
+        self.assertFalse(notice.prepare_failure('helper_exited'))
+        self.assertTrue(notice.prepare_failure('frame_timeout'))
+        notice._consume_failure()
+        notice.after_draw(True, 42, False)
+        self.assertEqual('failed',notice.kind)
+        self.assertEqual('frame_timeout',notice.failure_reason)
+        self.assertGreater(notice.deadline-notice.started_at,5)
 
     def test_notice_font_when_renpy_does_not_load_system_fonts(self):
         self.execute('dlss5_notifications.rpy')

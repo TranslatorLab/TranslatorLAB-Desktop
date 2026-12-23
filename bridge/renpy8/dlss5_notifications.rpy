@@ -60,8 +60,21 @@ init 996 python hide:
                 if (getattr(cfg, "developer", False) and not getattr(cfg, "allow_sysfonts", False)
                         and _n_os.path.basename(self.font) == self.font):
                     self.font = "fonts/live_translator/NotoSansCJKsc-Regular.otf"
-                self.black = renpy.display.imagelike.Solid("#000000")
+                self.black = renpy.display.imagelike.Solid("#111417")
+                self.hairline = renpy.display.imagelike.Solid("#32363a")
+                self.amber = renpy.display.imagelike.Solid("#ffba56")
+                self.last_frame_complete = False
+                self.exiting = False
+                self.frame_hook = False
                 self.green = renpy.display.imagelike.Solid("#76b900")
+                # Older engines only supply the periodic callback. Use it to
+                # wake an idle screen once, not as the animation clock.
+                frames = getattr(cfg, "needs_redraw_callbacks", None)
+                ticks = getattr(cfg, "periodic_callbacks", None)
+                if frames is not None and ticks is not None:
+                    frames.append(self._frame_due)
+                    ticks.append(self._wake_exit)
+                    self.frame_hook = True
 
             def _diagnostic(self, event, detail=""):
                 # Never place paths, game text or pixels in these records.
@@ -103,9 +116,7 @@ init 996 python hide:
                 if reason is None:
                     return
                 self.failure_reason = reason
-                self.kind = "failed"
-                self.started_at = self.session.now()
-                self.deadline = self.started_at + 7.85
+                self._show("failed")
                 self._diagnostic("failure_prepared", reason)
 
             def after_draw(self, enhanced, revision, paused):
@@ -130,48 +141,109 @@ init 996 python hide:
                     self.last_revision = revision
                     kind = "paused" if paused else "resumed"
                 if kind is not None:
-                    now = self.session.now()
-                    replacing = self.kind is not None and now < self.deadline
-                    self.kind = kind
-                    # A new confirmed state during the hold replaces the content;
-                    # do not flash the full green cover for repeated key presses.
-                    self.started_at = now - 0.85 if replacing else now
-                    self.deadline = now + (4.0 if replacing else 4.85)
-                    self.session.redraw_needed = True
+                    self._show(kind)
                     self._diagnostic("confirmed", "%s revision=%s" % (kind, revision))
                 return True
+
+            ENTER = 0.54
+            EXIT = 0.39
+            HOLD = 2.50
+            ERROR_HOLD = 5.50
 
             @staticmethod
             def _clamp(value):
                 return max(0.0, min(1.0, value))
 
-            def _motion(self, now, panel_width):
-                elapsed = now - self.started_at
-                if now >= self.deadline:
-                    exit_time = now - self.deadline
-                    if exit_time >= 0.45:
-                        self.kind = None
-                        return None
-                    fade = 1.0 - self._clamp(exit_time / 0.10)
-                    cover = 6.0 + (panel_width - 6.0) * self._clamp((exit_time - 0.10) / 0.20) ** 2
-                    slide = panel_width * self._clamp((exit_time - 0.30) / 0.15) ** 2
-                    return slide, cover, fade
-                if elapsed < 0.10:
-                    slide = panel_width * (1.0 - self._clamp(elapsed / 0.10)) ** 3
-                    return slide, panel_width, 0.0
-                if elapsed < 0.40:
-                    cover = 6.0 + (panel_width - 6.0) * (1.0 - self._clamp((elapsed - 0.10) / 0.30)) ** 3
-                    return 0.0, cover, 0.0
-                fade = self._clamp((elapsed - 0.40) / 0.45)
-                return 0.0, 6.0, fade * fade * (3.0 - 2.0 * fade)
+            def _animate(self, seconds):
+                # This API only extends an existing request. Never clear the
+                # game's own frame-rate request, or drive the hold at full fps.
+                if self.frame_hook and seconds > 0:
+                    try:
+                        renpy.maximum_framerate(seconds + 0.018)
+                    except Exception:
+                        pass
 
-            def _logical_scale(self, root):
-                # 12 logical UI pixels, independent of the game's virtual resolution.
-                # Clamp hostile/unusual geometry and retain a small bounded surface.
-                dpi = float(getattr(renpy.display.interface, "dpi_scale", 1.0) or 1.0)
-                physical = renpy.get_physical_size()
-                ratio = min(float(physical[0]) / max(1, root.width), float(physical[1]) / max(1, root.height))
-                return max(0.5, min(4.0, dpi / max(0.25, ratio)))
+            def _show(self, kind):
+                now = self.session.now()
+                phase = 0.0
+                if self.kind is not None:
+                    phase = self._phase(now)
+                self.kind = kind
+                # Reversing an exit or replacing the label keeps the same
+                # position and opacity, even on consecutive confirmed toggles.
+                self.started_at = now - phase * self.ENTER
+                self.deadline = self.started_at + self.ENTER + (self.ERROR_HOLD if kind == "failed" else self.HOLD)
+                self.last_frame_complete = False
+                self.exiting = False
+                self.session.redraw_needed = True
+                self._animate((1.0 - phase) * self.ENTER)
+
+            def _phase(self, now):
+                if now >= self.deadline:
+                    return self._clamp(1.0 - (now - self.deadline) / self.EXIT)
+                return self._clamp((now - self.started_at) / self.ENTER)
+
+            def _frame_due(self):
+                if self.failed or self.kind is None:
+                    return False
+                return not self.last_frame_complete or self.session.now() >= self.deadline
+
+            def _wake_exit(self):
+                if self.failed or self.kind is None or self.exiting:
+                    return
+                if self.session.now() >= self.deadline:
+                    self.session.redraw_needed = True
+
+            def _ease(self, value):
+                value = self._clamp(value)
+                return value * value * (3.0 - 2.0 * value)
+
+            def _motion(self, now, panel_width):
+                if now >= self.deadline + self.EXIT:
+                    self.kind = None
+                    return None
+                if now >= self.deadline and not self.exiting:
+                    self.exiting = True
+                    # A static game can wake one periodic tick after the hold
+                    # ends. Start on the actual draw, without skipping its fade.
+                    if now - self.deadline < 0.075:
+                        self.deadline = now
+                    self._animate(self.deadline + self.EXIT - now)
+                phase = self._phase(now)
+                self.last_frame_complete = phase >= 1.0
+                # Use one reversible timeline. Expand from the right, pull the
+                # leading colour back into a rail, then reveal the label.
+                # There is no fully lit dwell between the first two stages.
+                slide = 1.0 - self._ease(phase / 0.26)
+                wipe = 1.0 - self._ease((phase - 0.22) / 0.49)
+                opacity = self._ease((phase - 0.65) / 0.35)
+                return panel_width * slide, wipe, opacity
+
+            def _geometry(self, root):
+                # Fit the actual letterboxed viewport first. Virtual pixels
+                # are used for drawing, physical pixels only for the DIP cap.
+                rw, rh = max(1, int(root.width)), max(1, int(root.height))
+                try:
+                    pw, ph = renpy.get_physical_size()
+                    ratio = min(float(pw) / rw, float(ph) / rh)
+                    if not (0.0 < ratio < 100.0):
+                        ratio = 1.0
+                except Exception:
+                    ratio = 1.0
+                # get_physical_size already returns window units on high-DPI
+                # backends. Applying interface.dpi_scale again oversizes a toast.
+                # A narrow phone needs a larger fraction of its width but a
+                # smaller fraction of its height. Interpolate at square sizes.
+                portrait = self._clamp((1.25 - float(rw) / rh) / 0.65)
+                cap = min(rw * (0.32 + 0.12 * portrait) / 220.0, rh * 0.104 / 52.0)
+                scale = min(4.0, 1.0 / ratio, cap)
+                # Quantize to one virtual pixel of panel height so a live
+                # resize doesn't reallocate fonts and surfaces on every frame.
+                scale = max(1, int(52.0 * scale + 0.001)) / 52.0
+                margin = max(0, int(round(min(18 * scale, min(rw, rh) * 0.020))))
+                width = min(rw - margin, max(1, int(round(220 * scale))))
+                height = min(rh - margin, max(1, int(round(52 * scale))))
+                return scale, width, height, margin
 
             def _prepare(self, scale):
                 if self.scale == scale:
@@ -180,37 +252,45 @@ init 996 python hide:
                 self.texts.clear()
                 self.icons.clear()
                 if self.language.startswith("en"):
-                    labels = ("DLSS5 started successfully", "DLSS5 paused", "DLSS5 resumed", "DLSS5 stopped:")
-                    size = 20
+                    labels = ("DLSS5 enabled", "DLSS5 paused", "DLSS5 resumed", "DLSS5 stopped")
                 elif self.language == "zh-Hant":
-                    labels = (u"DLSS5成功啟動", u"DLSS5暫停中", u"DLSS5已恢復", u"DLSS5啟動失敗：")
-                    size = 12
+                    labels = (u"DLSS5 已啟用", u"DLSS5 已暫停", u"DLSS5 已恢復", u"DLSS5 已停止")
                 else:
-                    labels = (u"DLSS5成功启动", u"DLSS5暂停中", u"DLSS5已恢复", u"DLSS5启动失败：")
-                    size = 12
+                    labels = (u"DLSS5 已启用", u"DLSS5 已暂停", u"DLSS5 已恢复", u"DLSS5 已停止")
                 for kind, label in zip(("started", "paused", "resumed", "failed"), labels):
                     self.texts[kind] = renpy.text.text.Text(label, slow=False, substitute=False,
-                        font=self.font, size=max(1, int(round(size * scale))), color="#e8e8e8",
+                        font=self.font, size=max(1, int(round(17 * scale))), color="#f4f6f7",
                         outlines=[], bold=True, text_align=0.0, line_spacing=0)
                     self.texts[kind]._en_cn_dlss5_notice = True
-                    width, height = max(1, int(round(56 * scale))), max(1, int(round(60 * scale)))
-                    surface = renpy.display.pgrender.surface((width, height), True)
+                    side = max(2, int(round(24 * scale)))
+                    smooth = getattr(getattr(_n_pygame, "transform", None), "smoothscale", None)
+                    factor = 3 if smooth is not None else 1
+                    size = side * factor
+                    surface = renpy.display.pgrender.surface((size, size), True)
                     surface.fill((0, 0, 0, 0))
-                    color = (172, 172, 172, 255) if kind in ("paused", "failed") else (118, 185, 0, 255)
+                    color = ((255, 186, 86, 255) if kind == "failed" else
+                             (217, 224, 228, 255) if kind == "paused" else (144, 210, 32, 255))
+                    def px(v):
+                        return max(1, int(round(v * size / 24.0)))
                     def point(x, y):
-                        return int(round(x * scale)), int(round(y * scale))
-                    thickness = max(1, int(round(5 * scale)))
-                    _n_pygame.draw.circle(surface, color, point(28, 30), max(1, int(round(24 * scale))), thickness)
+                        return px(x), px(y)
+                    thickness = px(2)
+                    _n_pygame.draw.circle(surface, color, point(12, 12), px(11), thickness)
                     if kind == "paused":
-                        for x in (18, 31):
-                            _n_pygame.draw.rect(surface, color, (int(x * scale), int(19 * scale), max(1, int(7 * scale)), max(1, int(23 * scale))))
+                        for x in (8, 13):
+                            _n_pygame.draw.rect(surface, color, (px(x), px(7), px(3), px(10)))
                     elif kind == "failed":
-                        _n_pygame.draw.rect(surface, color, (int(26 * scale), int(17 * scale), max(1, int(5 * scale)), max(1, int(18 * scale))))
-                        _n_pygame.draw.circle(surface, color, point(28, 41), max(1, int(3 * scale)))
+                        _n_pygame.draw.rect(surface, color, (px(11), px(6), px(2), px(8)))
+                        _n_pygame.draw.circle(surface, color, point(12, 17), px(1.3))
                     elif kind == "resumed":
-                        _n_pygame.draw.polygon(surface, color, (point(22, 18), point(22, 42), point(41, 30)))
+                        _n_pygame.draw.polygon(surface, color, (point(9, 6), point(9, 18), point(18, 12)))
                     else:
-                        _n_pygame.draw.lines(surface, color, False, (point(17, 30), point(25, 38), point(40, 22)), thickness)
+                        _n_pygame.draw.lines(surface, color, False, (point(6, 12), point(10, 16), point(18, 8)), thickness)
+                    if factor > 1:
+                        try:
+                            surface = smooth(surface, (side, side))
+                        except Exception:
+                            surface = _n_pygame.transform.scale(surface, (side, side))
                     self.icons[kind] = surface
 
             def compose(self, root):
@@ -223,13 +303,19 @@ init 996 python hide:
                     if (self.session.error is not None or self.session.stopped) and self.kind != "failed":
                         self.kind = None
                         return root
-                    scale = round(self._logical_scale(root), 3)
+                    scale, width, header, margin = self._geometry(root)
                     self._prepare(scale)
                     kind = self.kind or "started"
-                    width = max(1, min(int(root.width), int(round(400 * scale))))
-                    height = max(1, min(int(root.height), int(round(120 * scale))))
-                    text_width = max(1, width - int(round(168 * scale)))
-                    text = renpy.render(self.texts[kind], text_width, height, 0.0, 0.0)
+                    pad = max(1, int(round(14 * scale)))
+                    left = max(1, int(round(52 * scale)))
+                    text_width = max(1, width - left - pad)
+                    text = renpy.render(self.texts[kind], text_width, header, 0.0, 0.0)
+                    if kind != "failed":
+                        # Keep toggles the same width, with a little breathing
+                        # room for wider fonts. Errors need the full text column.
+                        compact = 208 if self.language.startswith("en") else 174
+                        width = min(width, max(int(round(compact * scale)), left + text.width + pad))
+                    height = header = min(root.height - margin, max(header, text.height + int(10 * scale)))
                     reason = None
                     if kind == "failed":
                         reason_key = (self.failure_reason, scale)
@@ -237,62 +323,60 @@ init 996 python hide:
                             column = 2 if self.language.startswith("en") else 1 if self.language == "zh-Hant" else 0
                             label = self.reasons.get(self.failure_reason, self.reasons["render_failed"])[column]
                             self.failure_text = renpy.text.text.Text(label, slow=False, substitute=False,
-                                font=self.font, size=max(1, int(round((16 if column == 2 else 12) * scale))),
-                                color="#d6d6d6", outlines=[], text_align=0.0, line_spacing=0)
+                                font=self.font, size=max(1, int(round(14 * scale))),
+                                color="#d9dfe2", outlines=[], text_align=0.0, line_spacing=max(0, int(2 * scale)))
                             self.failure_text._en_cn_dlss5_notice = True
                             self.failure_text_key = reason_key
-                        reason = renpy.render(self.failure_text, text_width, max(1, int(260 * scale)), 0.0, 0.0)
-                        height = min(int(root.height), max(height, int(round(56 * scale + text.height + reason.height))))
-                    # Readiness includes usable text and icon texture, not just a factory.
+                        reason = renpy.render(self.failure_text, max(1, width - 2 * pad),
+                            max(1, int(160 * scale)), 0.0, 0.0)
+                        height = min(int(root.height) - margin, header + reason.height + int(round(8 * scale)))
                     icon = renpy.display.draw.load_texture(self.icons[kind])
                     preparing = self.kind is None
-                    motion = (0.0, 6.0, 0.0) if preparing else self._motion(self.session.now(), width / scale)
+                    motion = (0.0, 0.0, 1.0) if preparing else self._motion(self.session.now(), width / scale)
                     if motion is None:
                         return root
-                    slide, cover, fade = motion
+                    slide, wipe, fade = motion
                     panel = renpy.Render(width, height)
                     panel.blit(renpy.render(self.black, width, height, 0.0, 0.0), (0, 0), focus=False)
-                    content = renpy.Render(width, height)
-                    content.blit(icon, (int(round(40 * scale)), max(0, int(round((height - 60 * scale) / 2)))), focus=False)
-                    content_height = text.height + (reason.height + int(round(8 * scale)) if reason is not None else 0)
-                    text_y = max(0, int((height - content_height) / 2))
-                    content.blit(text, (int(round(144 * scale)), text_y), focus=False)
-                    if reason is not None:
-                        content.blit(reason, (int(round(144 * scale)), text_y + text.height + int(round(8 * scale))), focus=False)
-                    content.alpha = fade
-                    if hasattr(content, "add_shader"):
-                        content.add_shader("renpy.alpha")
-                        content.add_uniform("u_renpy_alpha", fade)
-                        content.add_uniform("u_renpy_over", 1.0)
-                    panel.blit(content, (0, 0), focus=False)
-                    cover_width = min(width, max(1, int(round(cover * scale))))
-                    panel.blit(renpy.render(self.green, cover_width, height, 0.0, 0.0), (0, 0), focus=False)
-                    clipped = panel.subsurface((0, 0, width, height))
+                    stripe = self.amber if kind == "failed" else self.green
+                    panel.blit(renpy.render(self.hairline, width, 1, 0.0, 0.0), (0, 0), focus=False)
+                    if fade > 0:
+                        content = renpy.Render(width, height)
+                        content.blit(icon, (pad, max(0, int(round((header - 24 * scale) / 2.0)))), focus=False)
+                        content.blit(text, (left, max(0, int((header - text.height) / 2))), focus=False)
+                        if reason is not None:
+                            content.blit(reason, (pad, max(0, header - int(round(4 * scale)))), focus=False)
+                        if fade < 1.0:
+                            content.alpha = fade
+                            if hasattr(content, "add_shader"):
+                                content.add_shader("renpy.alpha")
+                                content.add_uniform("u_renpy_alpha", fade)
+                                content.add_uniform("u_renpy_over", 1.0)
+                        panel.blit(content, (0, 0), focus=False)
+                    rail = max(1, int(round(3 * scale)))
+                    cover = min(width, rail + int(round((width - rail) * wipe)))
+                    panel.blit(renpy.render(stripe, cover, height, 0.0, 0.0), (0, 0), focus=False)
                     if not self.available:
                         self.available = True
                         self._diagnostic("ready", self.language)
-                    if preparing:
-                        # Exercise the complete composition API before claiming the
-                        # in-game path. No preparation pixels are displayed.
-                        result = renpy.Render(root.width, root.height)
-                        result.blit(root, (0, 0), focus=True)
-                        result.depends_on(clipped, focus=False)
-                        return result
-                    x = int(round(root.width - width + slide * scale))
-                    visible = min(width, max(0, int(root.width) - x))
-                    y = min(max(0, int(root.height) - height), int(round(96 * scale)))
-                    if visible <= 0:
-                        return root
-                    # Ephemeral output wrapper: original focus and GC dependencies are
-                    # retained, notification contents are passive and never cached as NR.
                     result = renpy.Render(root.width, root.height)
                     result.blit(root, (0, 0), focus=True)
-                    result.blit(panel.subsurface((0, 0, visible, height)), (x, y), focus=False)
-                    self.session.redraw_needed = True
+                    if preparing:
+                        result.depends_on(panel, focus=False)
+                        return result
+                    # Keep the right edge pinned through the whole wipe.
+                    visible = min(width, max(0, width - int(round(slide * scale))))
+                    if visible > 0:
+                        layer = panel.subsurface((0, 0, visible, height))
+                        result.blit(layer, (int(root.width) - margin - visible, margin), focus=False)
+                    if not self.frame_hook:
+                        self.session.redraw_needed = True
                     return result
                 except Exception as error:
                     self._disable(error)
                     return root
+
+
 
         renpy._en_cn_dlss5_notifications = _DlssGameNotifications
 

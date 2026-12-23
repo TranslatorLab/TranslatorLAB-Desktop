@@ -70,7 +70,7 @@ internal static class GameNameTerminology
         ArgumentNullException.ThrowIfNull(settings);
         ArgumentNullException.ThrowIfNull(items);
         ArgumentNullException.ThrowIfNull(lookup);
-        if (!Supports(settings.SourceLanguage, settings.TargetLanguage, settings.PrimaryTranslationEngine == "offline" && settings.OfflineTranslationModel == "hy-mt2") || items.Count == 0)
+        if (!Supports(settings.SourceLanguage, settings.TargetLanguage, settings.PrimaryTranslationEngine == "offline" && AppSettings.IsHyModel(settings.OfflineTranslationModel)) || items.Count == 0)
         {
             return Array.Empty<GameNameTerm>();
         }
@@ -115,7 +115,7 @@ internal static class GameNameTerminology
                      .ThenBy(static name => name, StringComparer.Ordinal))
         {
             var cached = lookup(source);
-            var minimumQuality = settings.PrimaryTranslationEngine == "offline" && settings.OfflineTranslationModel == "hy-mt2"
+        var minimumQuality = settings.PrimaryTranslationEngine == "offline" && AppSettings.IsHyModel(settings.OfflineTranslationModel)
                 ? TranslationResultQuality.MachineDraft : TranslationResultQuality.CodexFinal;
             if (cached is not { } entry || entry.Quality < minimumQuality
                 || !IsSafeTarget(entry.Text, prefixes))

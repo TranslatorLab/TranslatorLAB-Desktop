@@ -4,12 +4,12 @@ using TranslatorLab.App;
 
 namespace TranslatorLab.BrowserHost;
 
-internal sealed record BrowserOptions(string Model = "hy-mt2", string Device = "auto", int IdleSeconds = 60,
+internal sealed record BrowserOptions(string Model = AppSettings.HyTranslationModel, string Device = "auto", int IdleSeconds = 60,
     string SourceLanguage = "auto", string TargetLanguage = "zh-CN")
 {
     internal void Validate()
     {
-        if (Model != AppSettings.HyTranslationModel || Device is not ("auto" or "cuda" or "cpu")
+        if (!AppSettings.IsHyModel(Model) || Device is not ("auto" or "cuda" or "cpu")
             || IdleSeconds is < 10 or > 600)
             throw new InvalidDataException("模型或空闲释放设置无效。");
         var source = HyLanguageCatalog.Normalize(SourceLanguage, allowAuto: true);
@@ -81,7 +81,7 @@ internal sealed class OfflineBrowserBackend(string runtimeRoot, string worker) :
     {
         options.Validate();
         return new() {
-            PrimaryTranslationEngine = "offline", OfflineTranslationModel = options.Model,
+            PrimaryTranslationEngine = "offline", OfflineTranslationModel = AppSettings.HyTranslationModel,
             OfflineTranslationDevice = options.Device,
             SourceLanguage = HyLanguageCatalog.Normalize(options.SourceLanguage, allowAuto: true)!,
             TargetLanguage = HyLanguageCatalog.Normalize(options.TargetLanguage)!,

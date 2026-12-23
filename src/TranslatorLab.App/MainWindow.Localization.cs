@@ -160,6 +160,7 @@ public sealed partial class MainWindow
     {
         RegisterUiTree(RootGrid, new HashSet<DependencyObject>());
         ApplyLocalizedBindings();
+        RefreshRemovalButtons();
     }
 
     private void RefreshLocalizedControl(DependencyObject control)

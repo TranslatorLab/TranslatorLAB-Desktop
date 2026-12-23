@@ -17,7 +17,7 @@ public partial class MainWindow
     private bool _preparingHy;
     private CancellationTokenSource? _inspectHy;
     private string? Candidate => ModelChoices.SelectedIndex>0 ? ModelChoices.SelectedItem as string : null;
-    private const string DefaultHy="HY-MT2 1.8B · Q4_K_M";
+    private const string DefaultHy="HY-MT3 1.8B · Q4_K_M";
 
     private void RefreshModelChoices()
     {
@@ -70,9 +70,9 @@ public partial class MainWindow
         var name=_activeHy??DefaultHy;
         var (label,detail,action,color)=_hyState switch
         {
-            HyState.Missing=>(UiText("未安装模型"),UiText("模型未安装 · 首次下载 1.13 GB"),"下载模型",0x8C96A6),
-            HyState.Paused=>(UiText("已暂停 {0:P0}",percent),UiText("下载已暂停 · {0:N0} / 1,133 MB",_hyReceived/1e6),"继续下载",0xCF8B26),
-            HyState.Downloading=>(UiText("下载 {0:P0}",percent),UiText("正在下载 · {0:N0} / 1,133 MB · {1:N1} MB/s",_hyReceived/1e6,_hySpeed),"暂停下载",0x368CF2),
+            HyState.Missing=>(UiText("未安装模型"),UiText("HY-MT3 未安装 · 下载 {0:N2} GB",HyModelDownload.Bytes/1e9),"下载模型",0x8C96A6),
+            HyState.Paused=>(UiText("已暂停 {0:P0}",percent),UiText("下载已暂停 · {0:N0} / {1:N0} MB",_hyReceived/1e6,HyModelDownload.Bytes/1e6),"继续下载",0xCF8B26),
+            HyState.Downloading=>(UiText("下载 {0:P0}",percent),UiText("正在下载 · {0:N0} / {1:N0} MB · {2:N1} MB/s",_hyReceived/1e6,HyModelDownload.Bytes/1e6,_hySpeed),"暂停下载",0x368CF2),
             HyState.Ready=>(UiText("HY 已就绪"),UiText("模型已就绪 · 可离线翻译")+"\n"+name,"检测 HY 模型",0x23AB75),
             HyState.Invalid=>(UiText("模型异常"),UiText("模型异常 · 请重新下载或选择其他模型")+"\n"+name,_activeHy==null?"重新下载":"试译并切换",0xDF5252),
             HyState.Failed=>(UiText("准备失败"),UiText("模型准备失败。请检查网络、磁盘空间和目录写入权限，再试一次。"),"重试下载",0xDF5252),

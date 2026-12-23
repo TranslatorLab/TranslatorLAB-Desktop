@@ -146,6 +146,7 @@ public sealed class GameTranslationContextTests
 
     [Theory]
     [InlineData("hy-mt2", true)]
+    [InlineData("hy-mt3", true)]
     [InlineData("opus-en-zh", false)]
     public async Task CoordinatorCarriesObservedContextAlongsideProtectedTextOnlyForHy(string model, bool contextual)
     {
