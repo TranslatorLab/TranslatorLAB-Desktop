@@ -12,7 +12,8 @@ internal sealed partial class TranslationCoordinator
 
     private const int ChapterSlots = OfflineWorkerClient.InitialSlots;
     private long _offlineGenerationVersion;
-    internal long OfflineGenerationVersion => Interlocked.Read(ref _offlineGenerationVersion);
+    internal long OfflineGenerationVersion => Interlocked.Read(ref _offlineGenerationVersion)
+        + (_localChapter?.GenerationVersion ?? 0);
     private GroupSubmit? _submitGroup;
     private RollingSubmit? _submitRolling;
     internal bool CanGroupLocalWork => _submitRolling != null || _submitGroup != null;
@@ -196,11 +197,7 @@ internal sealed partial class TranslationCoordinator
         }
         else
         {
-            var items = lines.Select((row, i) => new TranslationRequestItem(
-                i.ToString(System.Globalization.CultureInfo.InvariantCulture), row.Entry.Kind, row.Protected.Text,
-                NodeId: row.Entry.Node, BranchPath: row.Entry.Source, ProtectedPlaceholderPrefix: row.Protected.PlaceholderPrefix,
-                GameContext: job.Ui[i].Context, NativeSourceLanguageHint: NativeSourceLanguageHint)).ToArray();
-            ui = OfflineTranslationProvider.PrepareOfflineUi(items, _settings);
+            ui = PrepareGroupedUi(lines);
             input = ui.Input;
         }
         var size = input.Texts.Count == 0 ? 0 : OfflineWorkerClient.ChapterWireBytes(input);
@@ -248,9 +245,12 @@ internal sealed partial class TranslationCoordinator
         Action<int, IReadOnlyList<CatalogEntry>?> finished, CancellationToken token)
     {
         // Only non-story UI has a row cap. No prompt contains two chapters.
-        var jobs = MixChapters(chapters, live, token).Select(n => new GroupJob(n))
+        var order = MixChapters(chapters, live, token);
+        var window = !live && _submitRolling != null ? new OfflineChapterWindow() : null;
+        if (window != null) order = window.Schedule(order, token);
+        var jobs = order.Select(job => new GroupJob(job.Number))
             .Concat(other.Chunk(24).Select(rows => new GroupJob(-1, rows)));
-        return RunGroupsAsync(jobs, live, finished, token);
+        return RunGroupsAsync(jobs, live, finished, token, window);
     }
 
     // Estimate prompt and decode work separately. The worker owns the exact
@@ -258,9 +258,10 @@ internal sealed partial class TranslationCoordinator
     // estimate is enough to interleave independent jobs before the worker
     // starts. Cached lines only consume prompt space. Decode is more costly
     // than prefill. Quantize small differences to preserve script order.
-    private long ChapterWork(int number, string layer, CancellationToken token)
+    private ChapterEstimate ChapterWork(int number, string layer, CancellationToken token)
     {
-        long prompt = 0, pending = 0, count = 0;
+        long prompt = 0, pending = 0;
+        int count = 0;
         foreach (var row in _chapters[number])
         {
             token.ThrowIfCancellationRequested();
@@ -270,10 +271,11 @@ internal sealed partial class TranslationCoordinator
             pending += units;
             count++;
         }
-        return count == 0 ? 0 : 1 + (prompt / 6 + Math.Max(pending * 135 / 100, count * 10)) / 64;
+        var work = count == 0 ? 0 : 1 + (prompt / 6 + Math.Max(pending * 135 / 100, count * 10L)) / 64;
+        return new ChapterEstimate(number, work, count);
     }
 
-    private IEnumerable<int> MixChapters(IEnumerable<int> chapters, bool live, CancellationToken token)
+    private IEnumerable<ChapterEstimate> MixChapters(IEnumerable<int> chapters, bool live, CancellationToken token)
     {
         // Keep the player's current and next missing chapters first. Only
         // mix nearby prefetches. Detached scans can look further ahead.
@@ -281,18 +283,18 @@ internal sealed partial class TranslationCoordinator
         {
             var layer = NativeIdentityContext("dialogue");
             int priority = live ? 2 : 0;
-            var bands = new SortedList<long, Queue<int>>();
+            var bands = new SortedList<long, Queue<ChapterEstimate>>();
             foreach (var number in window)
             {
-                var work = ChapterWork(number, layer, token);
+                var job = ChapterWork(number, layer, token);
                 if (priority > 0)
                 {
-                    if (work > 0) priority--;
-                    yield return number;
+                    if (job.Work > 0) priority--;
+                    yield return job;
                     continue;
                 }
-                if (!bands.TryGetValue(work, out var jobs)) bands.Add(work, jobs = new());
-                jobs.Enqueue(number);
+                if (!bands.TryGetValue(job.Work, out var jobs)) bands.Add(job.Work, jobs = new());
+                jobs.Enqueue(job);
             }
             // Rotate large, small and intermediate jobs. A bounded window
             // drains fully before the next one, so no band can starve.
@@ -307,7 +309,7 @@ internal sealed partial class TranslationCoordinator
     }
 
     private async Task RunGroupsAsync(IEnumerable<GroupJob> jobs, bool live,
-        Action<int, IReadOnlyList<CatalogEntry>?> finished, CancellationToken token)
+        Action<int, IReadOnlyList<CatalogEntry>?> finished, CancellationToken token, OfflineChapterWindow? window)
     {
         using var it = jobs.GetEnumerator();
         // Keep only jobs still outstanding, in submission order. A live
@@ -339,6 +341,7 @@ internal sealed partial class TranslationCoordinator
                 if (!queue.Remove(job)) return;
                 if (job.Number >= 0)
                 {
+                    window?.Finish(job.Number);
                     if (!ok)
                     {
                         _failedChapters.TryAdd((job.Number, layer), Environment.TickCount64 + 30000);
@@ -376,6 +379,8 @@ internal sealed partial class TranslationCoordinator
                             Finish(job, true);
                             continue;
                         }
+                        if (window != null && window.NeedsUpdate(job.Number, rows.Count - (known?.Count ?? 0)))
+                            window.Update(ChapterWork(job.Number, layer, slice.Token));
                         if (_failedChapters.TryGetValue((job.Number,layer), out var until) && Environment.TickCount64 < until)
                         {
                             Finish(job, false, "等待下次重试。");

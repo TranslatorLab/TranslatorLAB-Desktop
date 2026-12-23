@@ -6,6 +6,7 @@ import argparse
 import concurrent.futures
 import ctypes
 import http.client
+import math
 import json
 import os
 from pathlib import Path
@@ -261,9 +262,11 @@ def target_script_mismatch(source, translated, target, kind=None):
     return False
 
 
-def worker_error_code(error):
+def worker_error_code(error, detailed=False):
     code = str(error)
-    return code if code in ('INPUT_LIMIT', 'OUTPUT_LIMIT', 'INVALID_OUTPUT', 'LANGUAGE_INVALID', 'TARGET_LANGUAGE','CHAPTER_LIMIT','CHAPTER_ALIGNMENT','CHAPTER_MARKERS') else 'INFERENCE_FAILED'
+    if code=='CHAPTER_OUTPUT_REJECTED' and not detailed:
+        return 'CHAPTER_MARKERS'
+    return code if code in ('INPUT_LIMIT', 'OUTPUT_LIMIT', 'INVALID_OUTPUT', 'LANGUAGE_INVALID', 'TARGET_LANGUAGE','CHAPTER_LIMIT','CHAPTER_ALIGNMENT','CHAPTER_MARKERS','CHAPTER_OUTPUT_REJECTED') else 'INFERENCE_FAILED'
 
 def normalize_language(value, allow_auto=False):
     if not isinstance(value, str) or len(value) > 32:
@@ -547,7 +550,8 @@ class HyMt:
             env = dict(os.environ,CUDA_VISIBLE_DEVICES=self.card[0])
             command.extend(['--device','CUDA0','--split-mode','none','--main-gpu','0'])
         elif self.usage=='game' and self.device=='cpu':
-            env = dict(os.environ,CUDA_VISIBLE_DEVICES='')
+            env = dict(os.environ,CUDA_VISIBLE_DEVICES='-1')
+            command.extend(['--device','none','--no-op-offload','--no-kv-offload'])
         if (self.start_deadline and time.monotonic()>=self.start_deadline
                 or self.startup_stop and self.startup_stop.is_set()):
             raise TimeoutError('MODEL_LOAD_TIMEOUT')
@@ -830,6 +834,18 @@ def chapter_prose(text):
     # Do not impose a minimum on menu names, initials, or vocalizations.
     return len(text)>=40 and len(set(re.findall(r'[a-zA-Z]{2,}',text.casefold())))>=7
 
+_ACTION_START = re.compile(
+    r"(?i)^(?:(?:enable|disable|turn (?:on|off)|change|adjust|toggle|hide|show)"
+    r"(?:/(?:disable|enable))?\s+[A-Za-z]{2,}|(?:buy|sell|pay|wait|sneak|enter|leave|open|close|save|load)"
+    r"\s+(?:for\b|in\b|the\b|a\b|\(\$[0-9]))")
+
+def copied_action(src,value):
+    if not _ACTION_START.match(src):return False
+    prefix=re.split(r'\s*[(（]',src,1)[0].strip().casefold()
+    rendered=re.split(r'\s*[(（]',value,1)[0].strip().casefold()
+    return prefix==rendered and not re.search(r'[\u3400-\u9fff]',prefix)
+
+
 def chapter_grammar(texts, bounded=False, refs=None, chinese=False):
     # A single deterministic path for the IDs. Do not generate alternatives
     # over all possible rows or repeat an unbounded "ID | any contents" rule.
@@ -856,10 +872,18 @@ def chapter_grammar(texts, bounded=False, refs=None, chinese=False):
                 pieces.append('"'+tag+'"')
             if spans[-1]: pieces.append(span(spans[-1]))
         else:
-            if chinese and chapter_prose(src):
+            if chinese and _ACTION_START.match(src):
+                pieces.extend(('onset',span(src)))
+            elif chinese and (chapter_prose(src) or
+                    len(src)>19 and re.match(r'(?i)^([a-z])-\1[a-z]',src) and len(src.split())>=5):
                 # Avoid ending a long sentence at a lone initial (e.g. "P-please").
                 # A stammer often becomes fluent Chinese without the Latin initial.
-                first = 'onset' if re.match(r'(?i)^([a-z])-\1[a-z]',src) else 'c'
+                stutter=re.match(r'(?i)^([a-z])-\1[a-z]',src)
+                # Keep leading names, product codes, numbers and tagged lines free.
+                # Otherwise an initial block of cached rows can prime verbatim
+                # copying of the first uncached English paragraphs.
+                narrative=bounded and re.match(r"(?i)^(?:i|he|it|they|we|she|you|just|my|his|her|our|their)\b",src)
+                first='onset' if stutter or narrative else 'c'
                 pieces.extend((first,'c','c',span(src,True)))
             else:
                 pieces.append(span(src,True))
@@ -874,6 +898,11 @@ def chapter_grammar(texts, bounded=False, refs=None, chinese=False):
         grammar+=r'c ::= [^\x00-\x1f\x7f-\x9f\u2028\u2029\x5b\x5d\x7b\x7d|｜#]'+'\nt1 ::= c\n'
     if bounded:
         grammar+=''.join('t%d ::= c t%d?\n'%(k,k-1) for k in range(2,321))
+    # Mask delimiters must come from the terminal literals. A full-width
+    # lookalike in a free span is a second, unbound copy of the same mask.
+    if chinese and any('[V' in t for t in texts) and not any(
+            '［' in t or '］' in t for t in texts):
+        grammar=grammar.replace('|｜','|｜［］')
     return grammar
 
 def chapter_request(texts, target, terms='', repair=(), known=None):
@@ -906,6 +935,38 @@ def chapter_request(texts, target, terms='', repair=(), known=None):
     direction = LANGUAGES[target] + '：'
     return direction+'\n'+'\n'.join('%03d|%s' % (i+1,t) for i,t in enumerate(texts))
 
+def shifted_chapter(texts,values):
+    # English to Chinese only. A single exclamation, or a run of short menu
+    # items, does not provide enough evidence to reject a whole translation.
+    if len(values)<15:return False
+    rows=[]
+    for a,b in zip(texts,values):
+        if a=='#':continue
+        # Length and question/statement patterns are two different signals.
+        words=re.findall(r'[A-Za-z]+',_CHAPTER_TAG.sub('',a))
+        han=re.findall(r'[\u3400-\u9fff]',b)
+        rows.append((len(words),len(han),'?' in a,('?' in b or '？' in b)))
+    def corr(x,y):
+        n=len(x)
+        sx,sy=sum(x),sum(y)
+        var=(n*sum(v*v for v in x)-sx*sx)*(n*sum(v*v for v in y)-sy*sy)
+        return (n*sum(u*v for u,v in zip(x,y))-sx*sy)/math.sqrt(var) if var>0 else 0.
+    width=14
+    for shift in (1,-1):
+        for start in range(max(0,-shift),len(rows)-width-max(0,shift)+1):
+            current=rows[start:start+width]
+            other=rows[start+shift:start+width+shift]
+            if sum(a>=4 and b>=3 for a,b,_,_ in current)<10:continue
+            mismatches=sum(x[2]!=x[3] for x in current)
+            delta=mismatches-sum(y[2]!=x[3] for x,y in zip(current,other))
+            if delta<4:continue
+            a,b,_,_=zip(*current)
+            x=corr(a,b)
+            y=corr([z[0]for z in other],b)
+            if y>.86 and y-x>.53 and delta>=4:
+                return True
+    return False
+
 def collapsed_output(texts,values):
     # Repeated choices and cries are normal. Detect a long generated clause
     # copied over many distinct prompts, including alternating A/B loops.
@@ -920,6 +981,44 @@ def collapsed_output(texts,values):
         keys.add(source)
         if len(keys)>=5:return True
     return False
+
+
+def lost_dialogue(source,body):
+    if len(source)<16 or re.search(r'[\u3400-\u9fff]',body):return False
+    visible=_CHAPTER_TAG.sub(' ',source).strip()
+    if re.match(r'(?i)^([a-z])-\1[a-z]',visible) and len(visible.split())>=5:
+        if re.fullmatch(r'(?i)[a-z][-–—.…]{0,6}',body.strip()):return True
+    if len(visible)<20 or not (re.search(
+            r"(?i)\b(?:ca|wo|would|should|could|do|did|does|is|are)n['’]t\s+(?:you|he|we|she|i|it|they)\b",visible) or re.search(
+            r"(?i)\b(i|we|you|they|he|she|it)(?:['’](?:ll|ve|m|re|d|s)|\s+(?:think|say|said|know|mean|want|can|might|did|have|are|were|am|feel|should|was|will))\b",visible)):
+        return False
+    # Sentence initials in a paragraph are not additional proper names.
+    names=visible if len(visible)<90 else re.sub(r'[.!?]\s+[A-Z]', ' ',visible)
+    if len(re.findall(r'\b[A-Z][a-z]+',names))>2 or re.search(
+            r'(?i)\b(keyboard|button|copyright|studios|gamepad|bindings?|shortcuts?)\b|[{}<>\\_/]',visible):
+        return False
+    words=re.findall('[a-z]+',visible.lower())
+    return (len(set(w for w in words if len(w)>1))>=4 and sum(map(len,words))>=15
+            and (len(words)>=8 or visible.endswith(('.','!','?','…')))
+            and words==re.findall('[a-z]+',body.lower()))
+
+def carried_quantity(originals,indices,values):
+    # A brief reaction after a cached line can be replaced with the preceding
+    # statistic. Limit this check to explicit large quantities, avoiding
+    # ordinary counters, year numbers and currency unit conversions.
+    suspect=[]
+    scale=r'(?i)\b(?:million|billion|trillion)s?\b'
+    for i,v in zip(indices,values):
+        if not i or not re.search(r'[0-9０-９一二两兩三四五六七八九十百千][十百千]?[万萬亿億]',v):
+            continue
+        t=originals[i]
+        if not 8<=len(t)<=54 or _CHAPTER_TAG.search(t) or re.search(
+                r'(?i)[\d$€£]|\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|hundred|thousand|million|billion|trillion|many|much|lot|same|twice)\b',t):
+            continue
+        previous=originals[i-1]
+        if len(previous)>=2*len(t) and re.search(scale,previous) and len(re.findall(r'[\u3400-\u9fff]',v))>=12:
+            suspect.append(i)
+    return suspect
 
 
 def chapter_rows(raw, texts, target):
@@ -937,6 +1036,11 @@ def chapter_rows(raw, texts, target):
                 or re.search(r'[0-9]{3,6}[|｜]',body)
                 or any(c in body for c in '[]{}') or not body.strip() and _CHAPTER_TAG.sub('',src).strip()
                 or target in ('zh-CN','zh-TW') and len(re.sub(r'[\W_]+','',body))<3 and chapter_prose(_CHAPTER_TAG.sub('',src))
+                or '[V' in src and re.search(r'(?<![a-zA-Z0-9])[VＶ][0-9０-９]{3,7}(?![a-zA-Z0-9])',body)
+                    and not re.search(r'(?<![a-zA-Z0-9])[VＶ][0-9０-９]{3,7}(?![a-zA-Z0-9])',_CHAPTER_TAG.sub('',src))
+                or re.search(r'[［【]\s*[vVＶｖ][0-9０-９]{3,7}\s*[］】]',body)
+                    and not re.search(r'[［【]\s*[vVＶｖ][0-9０-９]{3,7}\s*[］】]',src)
+                or target in ('zh-CN','zh-TW') and (lost_dialogue(src,body) or copied_action(src,body))
                 or '<think>' in body or target_script_mismatch(src,body,target,'dialogue')):
             damaged.append(i)
         values.append(value)
@@ -946,6 +1050,8 @@ def chapter_rows(raw, texts, target):
         body = ''.join(_CHAPTER_TAG.sub('', t) for t in values)
         if len(re.findall(r'[a-zA-Z]{2,}', source_words)) >= 3 and not re.search(r'[\u3400-\u9fff]',body):
             damaged=list(range(len(values)))
+        else:
+            damaged=sorted(set(damaged).union(copied_dialogue(texts,values)))
     return values,damaged
 
 def chapter_budget(backend, prompt, count):
@@ -957,20 +1063,30 @@ def chapter_budget(backend, prompt, count):
         {'content':source,'add_special':False})['tokens'])
     need=tokens+max(512,int(missing*1.35),count*10)+128
     if need>65536: raise ValueError('CHAPTER_LIMIT')
-    # Long Chinese dialogue can include costly Chinese punctuation and
-    # numbered stage directions. Use headroom without forcing a KV resize.
+    # The final pass can follow a bad alignment or rejected content, not
+    # necessarily a length stop. Give a long retry more decode room inside
+    # the already allocated KV pool. Only a measured stop can force growth.
     if getattr(prompt,'ids',None) and missing>=4096:
+        allowance = 2*missing if getattr(prompt,"retry",False) else int(missing*1.60)
         need=max(need,min(getattr(backend,'chapter_window',need),65536,
-                          tokens+int(missing*1.60)+128))
+                          tokens+allowance+128))
     return tokens,need
 
 
-def retry_budget(tokens, need, count, previous, limit):
+def retry_budget(tokens, need, count, previous, limit, sources=()):
     # Re-estimate only output after a genuine length stop. A retry may share
     # the device with other jobs. Never offer more than one slot can use.
     output, completed = previous
     estimate = ((output*count*12+completed*10-1)//(completed*10)
                 if completed else output+output//2)
+    if output>=4096 and 0<completed<count and len(sources)==count:
+        # Cached rows emit a short fixed reference. A prefix with many
+        # references or short lines can understate the cost of the tail.
+        # Use this estimate only to raise the existing bounded projection.
+        weights = [4 if s=='#' else 4+(len(s.encode('utf-8'))+3)//4+2*s.count('[V')
+                   for s in sources]
+        seen = sum(weights[:completed])
+        estimate = max(estimate,(output*sum(weights)*12+seen*10-1)//(seen*10))
     grown = max(output+512,min(2*output,estimate))
     return min(65536,limit,max(need,tokens+grown+128))
 
@@ -986,9 +1102,9 @@ def ensure_chapter_window(backend, need):
     # lock when there are no active requests. Never resize another task's KV.
     if need<=backend.chapter_window:
         return
-    if need>backend.window_limit:
+    if need>min(65536,backend.window_limit):
         raise ValueError('CHAPTER_LIMIT')
-    window=next(n for n in (16384,32768,65536) if need<=n)
+    window=min(backend.window_limit,next(n for n in (16384,32768,49152,65536) if need<=n))
     previous=backend.chapter_window
     def stop():
         backend.child.terminate()
@@ -1003,19 +1119,58 @@ def ensure_chapter_window(backend, need):
         if backend.child in CHILDREN:
             stop()
         backend.chapter_window=previous
-        backend.window_limit=window//2
+        # An existing 48K pool is still usable after a failed 64K start.
+        backend.window_limit=max(previous,window//2)
         backend._start()
         raise ValueError('CHAPTER_LIMIT') from exc
 
 
 def chapter_stream(backend, prompt, count, event, report):
     tokens,need=chapter_budget(backend,prompt,count)
+    if getattr(prompt,'serial_limit',None):
+        if need>backend.window_limit:raise ValueError('CHAPTER_LIMIT')
+        need=retry_budget(tokens,need,count,prompt.serial_limit,backend.window_limit,prompt.sources)
     if event.is_set():raise TranslationCancelled()
     ensure_chapter_window(backend,need)
-    return chapter_http(backend,prompt,count,event,report,min(65536,backend.chapter_window)-tokens-128)
+    available=min(65536,backend.chapter_window)-tokens-128
+    try:
+        return chapter_http(backend,prompt,count,event,report,available)
+    except ChapterTruncated as exc:
+        exc.available=available
+        raise
 
 
-def chapter_http(backend, prompt, count, event, report, available, sent=None, scope=None, repeat_penalty=1.05):
+def copied_sentence(src,value):
+    if len(src)<16 or re.search(r'[\u3400-\u9fff]',value):return False
+    def words(s):return re.findall('[a-z]+',_CHAPTER_TAG.sub('',s).casefold())
+    parts=words(src)
+    return (len(parts)>=4 and sum(map(len,parts))>=12 and
+            len(set(parts))>=3 and parts==words(value))
+
+
+def copied_dialogue(texts,values):
+    # Short interjections or titles can be legitimate. Inside a run of
+    # repeated sentences retry the whole passage, including those short rows.
+    run=[];evidence=0;bad=[];previous=-1
+    for i,(src,value) in enumerate(zip(texts,values)):
+        if src=='#':continue
+        if i-previous>3:
+            if evidence>=3:bad.extend(run)
+            run=[];evidence=0
+        previous=i
+        if copied_sentence(src,value):
+            evidence+=1
+        elif not (re.search('[A-Za-z]',src) and src.strip().casefold()==value.strip().casefold()):
+            if evidence>=3:bad.extend(run)
+            run=[];evidence=0
+            continue
+        run.append(i)
+    if evidence>=3:bad.extend(run)
+    return bad
+
+
+def chapter_http(backend, prompt, count, event, report, available, sent=None, scope=None, repeat_penalty=1.05,
+                 generated=None):
     if event.is_set():raise TranslationCancelled()
     payload={'messages':[{'role':'user','content':prompt}], 'temperature':0, 'top_p':0.6,
         'top_k':20,'repeat_penalty':repeat_penalty,'max_tokens':available,'stream':True,
@@ -1051,6 +1206,7 @@ def chapter_http(backend, prompt, count, event, report, available, sent=None, sc
         if sent:sent()
         response=conn.getresponse()
         if response.status!=200:raise ValueError('INFERENCE_FAILED')
+        echoes=0;previous=-1
         for line in response:
             if event.is_set():raise TranslationCancelled()
             if not line.startswith(b'data: '):continue
@@ -1064,6 +1220,7 @@ def chapter_http(backend, prompt, count, event, report, available, sent=None, sc
             if choice.get('finish_reason'):finish=choice['finish_reason']
             value=choice.get('delta',{}).get('content') or ''
             if not value:continue
+            if generated is not None:generated()
             out.append(value);size+=len(value);tail+=value
             if size>512*1024 or len(tail)>65536:raise ValueError('INVALID_OUTPUT')
             if isinstance(prompt,ChapterPrompt) and complete<len(prompt.sources):
@@ -1076,6 +1233,13 @@ def chapter_http(backend, prompt, count, event, report, available, sent=None, sc
                 keys=getattr(prompt,'ids',None)
                 if not match or complete>=count or int(match[1])!=(keys[complete] if keys else complete+1):
                     raise ValueError('CHAPTER_ALIGNMENT')
+                if getattr(prompt,'guard_echo',False):
+                    src=prompt.sources[complete]
+                    if src!='#':
+                        if complete-previous>3:echoes=0
+                        previous=complete
+                        echoes=echoes+1 if copied_sentence(src,match[2]) else 0
+                        if echoes>=3:raise ValueError('CHAPTER_ALIGNMENT')
                 complete+=1
                 percent=min(99,100*complete//count)
                 if percent!=last:
@@ -1099,7 +1263,14 @@ def translate_chapter(backend,texts,target,terms,event,report,stream=None,known=
     indices=[i for i in range(len(texts)) if i not in skip]
     if not indices:return list(texts)
     missing=[texts[i] for i in indices]
-    compact=target in ('zh-CN','zh-TW') and (len(source)>24200 or len(missing)>210)
+    # Keep anchors even for medium chapters with scattered cached lines.
+    # Repeating the unnumbered chapter then requesting a second copy without
+    # those lines can move answers across the holes. If cached rows dominate,
+    # generating their placeholders can prime a repetitive response instead.
+    # Keep the full context in both forms. Prefer one copy for long inputs.
+    compact=target in ('zh-CN','zh-TW') and (
+        len(source)>24200 or len(missing)>210 or
+        0<len(skip)<=len(missing) and len(missing)>=12)
     kept=skip if compact else set()
     if kept:
         source=LANGUAGES[target]+'：\n'+'\n'.join('%03d|%s%s'%(i+1,'# ' if i in skip else '',s)for i,s in enumerate(texts))
@@ -1112,7 +1283,17 @@ def translate_chapter(backend,texts,target,terms,event,report,stream=None,known=
         if report and high_water<done<len(missing):
             high_water=done
             report(done if kept else len(skip)+done)
+    def parse_chapter(encoded):
+        values,bad=chapter_rows(encoded,missing,target)
+        if skip and target in ('zh-CN','zh-TW'):
+            output=(v for j,v in enumerate(values) if j not in kept)
+            suspect=set(carried_quantity(texts,indices,output))
+            if suspect:
+                bad=sorted(set(bad).union(suspect if kept else
+                    (j for j,i in enumerate(indices) if i in suspect)))
+        return values,bad
     best=None;repair=[]
+    serial_limit=None
     for attempt in range(2):
         if event.is_set():raise TranslationCancelled()
         text=source if not attempt else source.replace(LANGUAGES[target]+'：\n','→ '+target+'\n',1)
@@ -1131,6 +1312,8 @@ def translate_chapter(backend,texts,target,terms,event,report,stream=None,known=
         prompt.ids=ids
         prompt.retry=bool(attempt)
         prompt.sources=missing
+        prompt.serial_limit=serial_limit
+        prompt.guard_echo=target in ('zh-CN','zh-TW') and not attempt
         try:
             raw=(stream or chapter_stream)(backend,prompt,len(missing),event,progress)
             if ids:
@@ -1138,22 +1321,37 @@ def translate_chapter(backend,texts,target,terms,event,report,stream=None,known=
                 if len(decoded)!=len(ids) or any(not line.startswith('%03d|'%key) for key,line in zip(ids,decoded)):
                     raise ValueError('CHAPTER_ALIGNMENT')
                 raw='\n'.join('%03d|%s'%(i,line.split('|',1)[1]) for i,line in enumerate(decoded,1))
-            values,bad=chapter_rows(raw,missing,target)
-            if collapsed_output(missing,values):raise ValueError("CHAPTER_ALIGNMENT")
+            values,bad=parse_chapter(raw)
+            if (collapsed_output(missing,values) or
+                    target in ('zh-CN','zh-TW') and shifted_chapter(missing,values)):
+                raise ValueError("CHAPTER_ALIGNMENT")
         except ValueError as exc:
             if attempt or str(exc) not in ('CHAPTER_ALIGNMENT','OUTPUT_LIMIT'):raise
+            if stream is None and isinstance(exc,ChapterTruncated) and getattr(exc,'available',0):
+                serial_limit=(exc.available,exc.completed)
             continue
-        if best is None:best=values
+        if best is None or not bad:
+            # Prefer one coherent full answer when the retry passes all checks.
+            best=values
         else:
+            unusable=set(bad)
             for i in repair:
-                if i not in bad:best[i]=values[i]
-            bad=sorted(set(bad).intersection(repair))
+                if i not in unusable:best[i]=values[i]
+            bad=sorted(unusable.intersection(repair))
+            if not bad:
+                # Complementary repairs can introduce a new repetition or shift
+                # spanning the boundary. Validate the exact final chapter.
+                combined='\n'.join('%03d|%s'%(i,t) for i,t in enumerate(best,1))
+                best,bad=parse_chapter(combined)
+                if (collapsed_output(missing,best) or
+                        target in ('zh-CN','zh-TW') and shifted_chapter(missing,best)):
+                    raise ValueError('CHAPTER_ALIGNMENT')
         if not bad:
             restored=list(texts)
             for i,value in zip(indices,(v for j,v in enumerate(best) if j not in kept)):restored[i]=value
             return restored
         repair=bad
-    raise ValueError('CHAPTER_MARKERS')
+    raise ValueError('CHAPTER_OUTPUT_REJECTED')
 
 
 _BATCH_MARKER = re.compile(r'ZXV[A-Z]|QX[0-9]+|__RPT_[0-9]+__|\[V[0-9]+\]|⟦[0-9]+⟧', re.IGNORECASE)
@@ -1166,45 +1364,88 @@ def game_batch_prompt(texts, contexts, source, target, retry=False):
     return '\n'.join([direction, *('%03d|%s' % (n,t) for n,t in enumerate(texts,1))])
 
 
-def game_batch_rows(raw, texts, contexts, target):
+def game_batch_rows(raw, texts, contexts, target, isolate_ui=False):
     lines = raw.strip().splitlines()
-    if len(lines)!=len(texts):
+    if len(lines)!=len(texts) or len(contexts)!=len(texts):
         raise ValueError('INVALID_OUTPUT')
     out = []
     for number,(line,text,context) in enumerate(zip(lines,texts,contexts),1):
         match = _CHAPTER_ID.fullmatch(line.strip())
         if not match or int(match[1])!=number:
             raise ValueError('INVALID_OUTPUT')
+        # A damaged or ambiguous frame is never a partial result. Only accept
+        # an exact, complete numbered envelope from the grouped UI grammar.
+        if isolate_ui and (not line.startswith('%03d|'%number)
+                or re.search(r'[0-9]{3,6}[|｜]',match[2])):
+            raise ValueError('INVALID_OUTPUT')
         value = match[2].strip()
         kind = context['kind']
+        error = None
         if (not value or len(value)>8000 or '\0' in value
+                or isolate_ui and _CHAPTER_CONTROL.search(line)
                 or '<think>' in value or '</think>' in value
                 or _BATCH_MARKER.findall(text)!=_BATCH_MARKER.findall(value)
                 or any(value.count(c)>text.count(c) for c in '[{')
                 or prompt_boundary_mismatch(text,value) or label_leak(text,value,kind)
                 or value.startswith('{"previous":') and not text.startswith('{"previous":')):
-            raise ValueError('INVALID_OUTPUT')
-        if target_script_mismatch(text,value,target,kind):
-            raise ValueError('TARGET_LANGUAGE')
-        out.append(value)
+            error = 'INVALID_OUTPUT'
+        elif (target_script_mismatch(text,value,target,kind)
+                or target in ('zh-CN','zh-TW') and kind in ('menu','ui') and copied_action(text,value)):
+            error = 'TARGET_LANGUAGE'
+        if isolate_ui and not error and target in ('zh-CN','zh-TW') and kind in ('menu','ui'):
+            # English indefinite articles occasionally survive in front of an
+            # otherwise fully translated Chinese noun phrase. Never strip a
+            # key name, a variable, or an "A" grade.
+            if re.match(r'^(?:a|an) [a-z]{2,}\b',text):
+                article=re.match(r'^(a|an) +(?=[\u3400-\u9fff]{2})',value)
+                if article and text.startswith(article[1]+' '):
+                    value=value[article.end():]
+            if '[V' in text and ':' in text:
+                label=_CHAPTER_TAG.sub('',text).strip()
+                if (re.fullmatch(r'[A-Za-z]{2,}(?: +[A-Za-z]{2,}){1,6} *:',label)
+                        and label.casefold()==_CHAPTER_TAG.sub('',value).strip().casefold()):
+                    error='TARGET_LANGUAGE'
+        if error and not isolate_ui:
+            raise ValueError(error)
+        out.append(None if error else value)
     return out
 
 
-def translate_game_batch(backend, texts, contexts, source, target, event, stream=None, report=None):
+def translate_game_batch(backend, texts, contexts, source, target, event, stream=None, report=None, isolate_ui=False):
     if (not contexts or len(texts)!=len(contexts) or not 0<len(texts)<=256
             or any(not isinstance(t,str) or not t.strip() or len(t)>1000 or len(t.splitlines())>1
-                   or '\r' in t or '\n' in t for t in texts)):
+                   or '\r' in t or '\n' in t or isolate_ui and _CHAPTER_CONTROL.search(t) for t in texts)):
         raise ValueError('INPUT_LIMIT')
     # Never stream unverified rows back to the client. Any retry includes the
     # complete batch, including rows that were individually plausible.
+    best = [None]*len(texts)
     for attempt in range(2):
         if event.is_set():
             raise TranslationCancelled()
         prompt = game_batch_prompt(texts,contexts,source,target,retry=bool(attempt))
+        if isolate_ui:
+            # The same literal mask constraints as story dialogue apply to an
+            # intact UI string. No player text is interpolated into the grammar.
+            grammar=chapter_grammar(texts,False,None,target in ('zh-CN','zh-TW'))
+            prompt = ChapterPrompt(prompt,grammar,'\n'.join(texts))
+            prompt.retry = bool(attempt)
         try:
             raw = (stream or chapter_stream)(backend,prompt,len(texts),event,report or (lambda _done: None))
-            return game_batch_rows(raw,texts,contexts,target)
+            if event.is_set():
+                raise TranslationCancelled()
+            values = game_batch_rows(raw,texts,contexts,target,isolate_ui)
+            if not isolate_ui:
+                return values
+            # Never merge from a failed frame. A numbered fragment validated
+            # in the first full pass wins; publish a single terminal result.
+            best = [old or new for old,new in zip(best,values)]
+            if all(best):return best
+            if attempt:
+                if any(best):return best
+                raise ValueError('INVALID_OUTPUT')
         except ValueError as exc:
+            if attempt and any(best) and str(exc) in ('CHAPTER_ALIGNMENT','OUTPUT_LIMIT','INVALID_OUTPUT','TARGET_LANGUAGE'):
+                return best
             if attempt or str(exc) not in ('CHAPTER_ALIGNMENT','OUTPUT_LIMIT','INVALID_OUTPUT','TARGET_LANGUAGE'):
                 if str(exc)=='CHAPTER_ALIGNMENT':
                     raise ValueError('INVALID_OUTPUT') from exc
@@ -1276,6 +1517,8 @@ class GameGroup:
         self.jobs = request.get('chapters')
         self.live = request.get('live', False)
         self.activity = request.get('report_activity',False)
+        self.generation = request.get('report_generation',False) is True
+        self.detailed = request.get('report_chapter_errors') is True
         if (backend.usage != 'game' or not isinstance(self.jobs, list)
                 or not 1 <= len(self.jobs) <= MAX_GAME_JOBS or not isinstance(self.live, bool)
                 or not isinstance(self.activity,bool) or request.get('texts') is not None or request.get('contexts') is not None):
@@ -1330,6 +1573,21 @@ class GameGroup:
                     self.feed.delivered()
                 emit(dict(type=kind, id=self.identifier, index=index, **fields))
 
+    def _defer(self, head, ticket, need):
+        if self.priority_waiting:return True
+        if head is None or head is ticket:return False
+        age,oldest=self.waiters[head]
+        if self.grants<age:return False
+        window=self.backend.chapter_window
+        # A resize needs a drained pool. An older request that already fits
+        # must run next. Never take a live foreground chapter's capacity.
+        if self.live or oldest>window or self.reserved+oldest<=window:return True
+        # When a long chapter is decoding and the next long one cannot fit,
+        # use a bounded number of small jobs to fill otherwise unused space.
+        # After that, drain even if short jobs keep arriving.
+        return (self.grants-age>=min(8,max(1,self.slots//4))
+                or need>min(window//10,oldest//3))
+
     def _reserve(self, prompt, count, full, priority):
         # Count readers so a resize cannot terminate their server. No network
         # operation here may prevent a completed sibling from releasing its KV.
@@ -1365,11 +1623,11 @@ class GameGroup:
             if need>self.backend.window_limit:
                 raise ValueError('CHAPTER_LIMIT')
             if full:
-                need=retry_budget(tokens,need,count,full,self.backend.window_limit)
+                need=retry_budget(tokens,need,count,full,self.backend.window_limit,getattr(prompt,'sources',()))
             if self.feed and not priority:
                 # Allow backfill, then drain for the oldest waiting chapter.
                 # A stream of short refills must not starve a large resize.
-                self.waiters[ticket] = self.grants + max(4,self.slots//2)
+                self.waiters[ticket] = (self.grants + max(4,self.slots//2),need)
             try:
                 while not self.event.is_set():
                     if getattr(self.backend,'unavailable',False):
@@ -1377,8 +1635,7 @@ class GameGroup:
                     if need > self.backend.window_limit:
                         raise ValueError('CHAPTER_LIMIT')
                     head = next(iter(self.waiters),None)
-                    if not priority and (self.priority_waiting or
-                            head is not None and head is not ticket and self.grants >= self.waiters[head]):
+                    if not priority and self._defer(head,ticket,need):
                         self.capacity.wait(.05)
                         continue
                     if not (self.active or self.tokenizers) and need > self.backend.chapter_window:
@@ -1410,15 +1667,32 @@ class GameGroup:
     def _translate(self, index, job, progress=None):
         if not isinstance(job, dict) or not isinstance(job.get('texts'), list):
             raise ValueError('INPUT_LIMIT')
+        isolate_ui = job.get('isolate_ui',False)
+        if not isinstance(isolate_ui,bool) or 'isolate_ui' in job and job.get('contexts') is None:
+            raise ValueError('INPUT_LIMIT')
         texts = job['texts']
         priority = self.live and index == 0
         full = False
         if progress is None:
-            progress = [0]
+            progress = [0,0]
+        # New clients opt in. Long retries can stream for minutes without
+        # advancing the high-water row. Only a real nonempty delta can signal
+        # generation, never elapsed time, a wait in the queue or an SSE ping.
+        last = time.monotonic()
+        def generated():
+            nonlocal last
+            now = time.monotonic()
+            if now - last >= 15:
+                last = now
+                progress[1] += 1
+                self._send('generation', index, seq=progress[1])
+        activity = {'generated':generated} if self.feed and self.activity and self.generation else {}
 
         def report(done):
+            nonlocal last
             if (self.live or self.feed and self.activity) and progress[0] < done < len(texts):
                 progress[0] = done
+                last = time.monotonic()
                 self._send('progress', index, done=done)
                 if priority:
                     self.first_progress.set()
@@ -1431,7 +1705,7 @@ class GameGroup:
             try:
                 return chapter_http(backend, prompt, count, event, callback, available,
                                     self.first_sent.set if priority else None, self.scope,
-                                    1.0 if self.feed or len(self.jobs)>1 else 1.05)
+                                    1.0 if self.feed or len(self.jobs)>1 else 1.05, **activity)
             except ValueError as exc:
                 full = (available,getattr(exc,'completed',0)) if str(exc)=='OUTPUT_LIMIT' else False
                 raise
@@ -1444,15 +1718,17 @@ class GameGroup:
                     self.capacity.notify_all()
 
         if job.get('contexts') is not None:
-            if job.get('terms','') != '' or job.get('known'):
+            if job.get('terms','') != '' or job.get('known') is not None:
                 raise ValueError('INPUT_LIMIT')
             contexts = request_contexts({'prompt_profile':'game-batch-v1', 'contexts':job['contexts']},
                                         self.model, len(texts))
             values = translate_game_batch(self.backend, texts, contexts, self.source, self.target,
-                                          self.event, stream, report)
+                                          self.event, stream, report, isolate_ui=isolate_ui)
             # Reject invalid UI controls per job before the strict wire reader
             # can reject the entire group, including unrelated valid chapters.
-            if any(_CHAPTER_CONTROL.search(value) for value in values):
+            if len(values)!=len(texts) or not any(values) or any(
+                    not isinstance(value,str) or not value.strip() or _CHAPTER_CONTROL.search(value)
+                    for value in values if value is not None or not isolate_ui):
                 raise ValueError('INVALID_OUTPUT')
             return values
         return translate_chapter(self.backend, texts, self.target, job.get('terms', ''),
@@ -1466,7 +1742,7 @@ class GameGroup:
         # failure can move an entire uncommitted job to a healthy sibling.
         attempted = set()
         last_error = None
-        progress = [0]
+        progress = [0,0]
         while not self.event.is_set():
             with self.routing:
                 choices = [lane for lane in self.lanes if lane not in attempted
@@ -1520,7 +1796,7 @@ class GameGroup:
         try:
             texts = self._dispatch(index, job)
         except Exception as exc:
-            self._send('chapter', index, error=worker_error_code(exc))
+            self._send('chapter', index, error=worker_error_code(exc,self.detailed))
         else:
             self._send('chapter', index, texts=texts)
         finally:
@@ -1697,7 +1973,7 @@ def main():
                 else:
                     emit({'id':identifier,'texts':[],'cancelled':True})
             else:
-                code = worker_error_code(error)
+                code = worker_error_code(error,request.get('report_chapter_errors') is True)
                 emit({'id': identifier, 'error': code})
         finally:
             feeds.pop(identifier, None)

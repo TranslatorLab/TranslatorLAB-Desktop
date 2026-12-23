@@ -2,9 +2,9 @@
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <TargetFramework>net8.0-windows</TargetFramework>
-    <Version>1.4.147</Version>
-    <AssemblyVersion>1.4.147.0</AssemblyVersion>
-    <FileVersion>1.4.147.0</FileVersion>
+    <Version>1.4.148</Version>
+    <AssemblyVersion>1.4.148.0</AssemblyVersion>
+    <FileVersion>1.4.148.0</FileVersion>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\TranslatorLab.Core\TranslatorLab.Core.csproj" />

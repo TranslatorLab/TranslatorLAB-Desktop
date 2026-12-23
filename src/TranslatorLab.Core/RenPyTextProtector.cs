@@ -152,6 +152,27 @@ internal static class RenPyTextProtector
         return Read(source,true) && Read(translation,false) && source.IndexOf('{',next)<0;
     }
 
+    private static string? NumberedUiShape(string text)
+    {
+        // Keep the ordered fields and separators. Other syntax is forbidden,
+        // even if stripping letters would make {name} look like {}.
+        var shape=new StringBuilder();
+        bool label=false;
+        for (int i=0; i<text.Length; i++)
+        {
+            if (char.IsLetter(text[i])) label=true;
+            else if (text[i]==' ') continue;
+            else if (text[i] is '+' or '·') shape.Append(text[i]);
+            else if (text[i]=='{' && i+1<text.Length && text[i+1]=='}')
+            {
+                shape.Append("{}");
+                i++;
+            }
+            else return null;
+        }
+        return label ? shape.ToString() : null;
+    }
+
     // Ren'Py interpolates expressions before interpreting text tags. Check
     // both without evaluating Python. Manual entries may move expressions,
     // but neither change their multiplicity nor rewrite ordered text tags.
@@ -160,6 +181,8 @@ internal static class RenPyTextProtector
         if (source.AsSpan().IndexOfAny('[','{')<0 && translation.AsSpan().IndexOfAny('[','{')<0)
             return true;
         int first=source.IndexOf('{');
+        if (first>=0 && CommonGameUiTranslations.NumberedUiLabels.ContainsKey(source))
+            return NumberedUiShape(source) is string shape && shape==NumberedUiShape(translation);
         if (first>0 && QuotedSlot(source,first-1))
             return SameQuotedTemplate(source,translation);
         var variables=new Dictionary<string,int>(StringComparer.Ordinal);

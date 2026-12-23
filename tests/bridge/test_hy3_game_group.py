@@ -118,6 +118,42 @@ def server(slow_path):
 
 
 class RollingGroupTests(unittest.TestCase):
+    def test_retry_generation_only_for_real_deltas_and_opted_in_clients(self):
+        # The first attempt reached the penultimate line. No further visible
+        # progress is possible, even across a six-minute retry.
+        class Response:
+            status = 200
+            def __init__(self, entries):
+                self.entries = entries
+            def __iter__(self):
+                for seconds, content, finish in self.entries:
+                    clock[0] += seconds
+                    packet = dict(choices=[dict(delta=dict(content=content),finish_reason=finish)])
+                    yield ('data: '+json.dumps(packet)+'\n\n').encode()
+        for opt_in in (False, True):
+            clock = [0]
+            model = backend()
+            model.url = 'http://127.0.0.1:32100'
+            job = dict(texts=['Hello.', 'Wait.'])
+            request = rolling([job])
+            request['report_activity'] = True
+            if opt_in:
+                request['report_generation'] = True
+            group = worker.GameGroup(model,'hy-mt3',request,threading.Event())
+            frames = []
+            first = Response([(0, '001|你好。\n', 'length')])
+            retry = Response([(20, '', None), (20, '001|你', None), (1, '好。\n', None),
+                              (20, '002|', None)] + [(20,'等',None)] * 16 + [(0,'。','stop')])
+            with patch.object(worker.time, 'monotonic', lambda: clock[0]), \
+                    patch.object(worker.http.client, 'HTTPConnection') as connection, \
+                    patch.object(worker, 'emit', frames.append):
+                connection.return_value.getresponse.side_effect = [first,retry]
+                self.assertEqual(['你好。','等'*16+'。'], group._translate(0,job))
+                self.assertEqual(2, connection.return_value.getresponse.call_count)
+            self.assertEqual([1], [r['done'] for r in frames if r['type']=='progress'])
+            self.assertEqual(list(range(1,19)) if opt_in else [],
+                             [r['seq'] for r in frames if r['type']=='generation'])
+
     def test_known_positions_roundtrip_single_group_then_rolling_refill(self):
         job=dict(texts=['One','Kept [V001]','Two'],known=[1])
         def stream(model,prompt,count,event,report,available,*rest):
@@ -282,6 +318,60 @@ class RollingGroupTests(unittest.TestCase):
             feed.delivered()
             self.assertIsNone(feed.take())
             self.assertTrue(feed.event.is_set())
+
+    def test_only_small_offline_refills_can_pass_blocked_head_for_bounded_time(self):
+        run=worker.GameGroup(backend(),'hy-mt3',rolling([dict(texts=['One'])]),threading.Event())
+        head,ticket=object(),object()
+        run.slots=32
+        run.grants=16
+        run.waiters={head:(16,10000),ticket:(24,800)}
+        run.reserved=9000
+        self.assertFalse(run._defer(head,ticket,800))
+        self.assertTrue(run._defer(head,ticket,2200))
+        run.live=True
+        self.assertTrue(run._defer(head,ticket,800))
+        run.live=False
+        run.reserved=5900
+        self.assertTrue(run._defer(head,ticket,800))
+        run.reserved=9000
+        run.grants=24
+        self.assertTrue(run._defer(head,ticket,800))
+        self.assertFalse(run._defer(head,head,10000))
+        run.priority_waiting=True
+        self.assertTrue(run._defer(head,head,10000))
+
+    def test_limited_backfill_keeps_slots_available_for_head(self):
+        model=backend()
+        model._http.side_effect=lambda path,body:{'tokens':range(4500 if body['content']=='Big' else 160)}
+        event=threading.Event()
+        run=worker.GameGroup(model,'hy-mt3',rolling([dict(texts=['One'])]),event)
+        run.slots=4
+        def release(n):
+            with run.capacity:
+                run.active-=1
+                run.reserved-=n
+                run.capacity.notify_all()
+        def small():
+            n,_=run._reserve('Small',1,False,False)
+            self.assertLessEqual(run.reserved,model.chapter_window)
+            release(n)
+        occupied,_=run._reserve('Big',1,False,False)
+        with concurrent.futures.ThreadPoolExecutor(2)as pool:
+            try:
+                other=pool.submit(run._reserve,'Big',1,False,False)
+                with run.capacity:
+                    self.assertTrue(run.capacity.wait_for(lambda:bool(run.waiters),timeout=1))
+                for _ in range(5):
+                    pool.submit(small).result(timeout=2)
+                held=pool.submit(small)
+                with self.assertRaises(concurrent.futures.TimeoutError):held.result(timeout=.05)
+                release(occupied)
+                n,_=other.result(timeout=2)
+                release(n)
+                held.result(timeout=2)
+                self.assertEqual((0,0,{}),(run.active,run.reserved,run.waiters))
+            finally:
+                event.set()
 
     def test_backfill_stops_for_an_older_resize_then_resumes(self):
         model=backend()

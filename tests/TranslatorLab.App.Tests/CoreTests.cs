@@ -1572,6 +1572,40 @@ public sealed class CoreTests
     }
 
     [Fact]
+    public void CompiledFallbackExcludesContractionFragmentsAndExactPlaybackInstructionsOnly()
+    {
+        using var temporary = new TemporaryDirectory();
+        var game = Path.Combine(temporary.Path, "game");
+        Directory.CreateDirectory(game);
+        string[] controls = [
+            "pause 1.4", "pause 5", "Dissolve (2)", "Dissolve (0.15113)",
+            "play sound \"<from 0 to 5 >audio/sound/example.mp3\" volume 0.05",
+            "play music \"<from 1.2>audio/music/theme.ogg\"",
+            "\"<from 0 to 5 >audio/sound/example.mp3\"",
+            "\"<from 1.2>audio/music/theme.ogg\"",
+            "call screen example(I'm ready and you're waiting.)",
+            "call screen example(You can't know until we'll arrive.)"];
+        string[] visible = [
+            "Please pause 5 seconds.", "Dissolve (2) sugar cubes.", "Pause 5",
+            "call screen example('Wait for me here.')",
+            "call screen example(u'Leave before sunset.')",
+            "call screen example(\"I'm ready and you're waiting.\")",
+            "\"pause 8\"", "call screen example('play sound controls')",
+            "\"Listen to <from 1.2>audio/music/theme.ogg next.\""];
+        File.WriteAllBytes(Path.Combine(game, "story.rpyc"),
+            CompressZlib(BuildPickleStrings([..controls, ..visible])));
+        var entries = new GameTextCatalogScanner().ScanDirectory(temporary.Path, GameEngineKind.RenPy);
+        var texts = entries.Select(entry => entry.Text).ToHashSet(StringComparer.Ordinal);
+        Assert.DoesNotContain(texts, t => controls.Contains(t) || t.StartsWith("<from", StringComparison.Ordinal));
+        Assert.DoesNotContain("m ready and you", texts);
+        Assert.DoesNotContain("t know until we", texts);
+        foreach (var expected in new[] { visible[0], visible[1], visible[2], "Wait for me here.",
+            "Leave before sunset.", "I'm ready and you're waiting.", "pause 8", "play sound controls",
+            "Listen to <from 1.2>audio/music/theme.ogg next." })
+            Assert.Contains(expected, texts);
+    }
+
+    [Fact]
     public void CatalogScannerFindsRenPyDialogueMenusScreenTextAndPlainFiles()
     {
         using var temporary = new TemporaryDirectory();

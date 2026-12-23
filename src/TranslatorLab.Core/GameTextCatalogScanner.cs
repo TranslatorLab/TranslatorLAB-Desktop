@@ -298,6 +298,17 @@ internal sealed class GameTextCatalogScanner
         @"\p{L}[.!?…。！？]+\)?\s*\z",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
+    private static readonly Regex RenPyTimedCommand = new(
+        @"\A(?:pause[ \t]+[0-9]+(?:\.[0-9]+)?|Dissolve[ \t]*\([ \t]*[0-9]+(?:\.[0-9]+)?[ \t]*\))\z",
+        RegexOptions.CultureInvariant);
+
+    private static readonly Regex RenPyPlaybackClip = new(
+        @"\A<from[ \t]+[0-9]+(?:\.[0-9]+)?(?:[ \t]+to[ \t]+[0-9]+(?:\.[0-9]+)?)?[ \t]*>audio/[^<>\r\n]+\.(?:mp3|ogg|wav|opus|flac)\z",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    private static readonly Regex ContractionSuffix = new(
+        @"\A(?:s|t|m|ll|re|ve|d)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
     private static readonly Regex RenPyCompositeAssignmentRegex = new(
         @"(?m)^\s*(?:[A-Za-z_]\w*(?:\[[^\]\r\n]*\])+|[A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)+)\s*=",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
@@ -2493,7 +2504,10 @@ internal sealed class GameTextCatalogScanner
                     }
                     if (TryReadWholeRenPyStringLiteral(text, out var literal))
                     {
-                        if (structured?.Contains(NormalizeText(literal)) == true) continue;
+                        // A playback command and its raw audio argument can
+                        // occupy separate pickle entries in the same file.
+                        if (structured?.Contains(NormalizeText(literal)) == true
+                            || RenPyPlaybackClip.IsMatch(literal)) continue;
                         AddCandidate(
                             entries,
                             "ui",
@@ -2528,7 +2542,8 @@ internal sealed class GameTextCatalogScanner
                     // and so on). A quoted SL2 expression is handled above;
                     // unresolved one-word content is learned from the visible
                     // Text runtime instead of spending catalog work on metadata.
-                    if (structured?.Contains(text) == true || BareIdentifierRegex.IsMatch(text))
+                    if (structured?.Contains(text) == true || BareIdentifierRegex.IsMatch(text)
+                        || RenPyTimedCommand.IsMatch(text))
                     {
                         continue;
                     }
@@ -2552,6 +2567,10 @@ internal sealed class GameTextCatalogScanner
             }
         }
     }
+
+    private static bool IsWordApostrophe(string text, int quote) =>
+        quote > 0 && text[quote] == '\'' && char.IsAsciiLetter(text[quote - 1])
+        && ContractionSuffix.IsMatch(text.AsSpan(quote + 1));
 
     private static bool ScanRenPyCompiledCodeContainer(
         string text,
@@ -2588,6 +2607,14 @@ internal sealed class GameTextCatalogScanner
             {
                 continue;
             }
+
+            // Loose RPYC strings may contain prose. Two contractions
+            // ("I'm ... you're") are not delimiters of a UI literal.
+            if (IsWordApostrophe(text, value.Start) && IsWordApostrophe(text, value.End - 1))
+                continue;
+            if (index == 0 && RenPyPlaybackClip.IsMatch(value.Text)
+                && Regex.IsMatch(text, @"\A\s*play[ \t]+(?:sound|music|overlay_audio)[ \t]+", RegexOptions.CultureInvariant))
+                continue;
 
             var following = text.AsSpan(value.End).TrimStart();
             if (!following.IsEmpty && following[0] == ':')
@@ -3761,6 +3788,8 @@ internal sealed class GameTextCatalogScanner
                 Source = SanitizeSource(entry.Source),
                 Node = SanitizeProvenance(entry.Node),
             };
+            // Also applies to an older catalog loaded without a fresh scan.
+            if (RenPyCompiledMetadata.IsControl(normalized)) continue;
             var key = (normalized.Kind, normalized.Text, normalized.Context,
                 normalized.Source.ToUpperInvariant(), normalized.Node, normalized.StorySequence);
             if (!selected.TryGetValue(key, out var current)

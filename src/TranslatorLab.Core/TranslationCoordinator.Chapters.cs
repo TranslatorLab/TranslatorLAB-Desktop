@@ -151,7 +151,11 @@ internal sealed partial class TranslationCoordinator
             var source = TextIdentity.Canonicalize(e.Text);
             var p = RenPyTextProtector.Protect(source, _cache.UsesRpgMakerTextSyntax, renPySyntax: _cache.UsesRenPySyntax);
             var tags = new List<(string Id, string Token)>();
-            var masked = Regex.Replace(p.Text, Regex.Escape(p.PlaceholderPrefix) + @"[0-9]+__|\r\n?|\n", m =>
+            // RPG Maker can split bracketed narration across message commands.
+            // Escape only the literal delimiters left by the syntax protector.
+            var pattern = Regex.Escape(p.PlaceholderPrefix) + @"[0-9]+__|\r\n?|\n";
+            if (p.RpgMakerSyntax) pattern += @"|[\[\]{}]";
+            var masked = Regex.Replace(p.Text, pattern, m =>
             {
                 var id = FormattableString.Invariant($"[V{++serial:D3}]");
                 tags.Add((id, m.Value));
@@ -166,6 +170,8 @@ internal sealed partial class TranslationCoordinator
         var pos = 0;
         InvalidDataException BadLine() => new($"第 {line} 行译文或控制符未通过校验，整章未写入。");
         if (string.IsNullOrWhiteSpace(value) || value.IndexOfAny(['\r','\n']) >= 0) throw BadLine();
+        if (row.Protected.RpgMakerSyntax && ChapterTag.Replace(value, string.Empty).IndexOfAny(['[', ']', '{', '}']) >= 0)
+            throw BadLine();
         var unmasked = ChapterTag.Replace(value, match =>
         {
             if (pos >= row.Markers.Count || row.Markers[pos].Id != match.Value) throw BadLine();

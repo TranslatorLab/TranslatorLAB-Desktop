@@ -9,7 +9,7 @@ internal sealed class LocationCodes
 {
     private const string Place=@"(?i:road|route|gate|platform|sector|building|checkpoint|locker|room|terminal|hangar|zone|hall|corridor|exit|entrance)";
     private static readonly Regex Label=new(
-        @"\b"+Place+@"[ \t]+(?<code>[A-Z])(?=$|[,\.:;!?\)\]\r\n]|[ \t]+(?i:to|and|or|through)[ \t]+(?:the[ \t]+)?"+Place+@"[ \t]+[A-Z]\b)",
+        @"\b"+Place+@"[ \t]+(?<code>[A-Z])(?=$|[,\.:;!?\)\]\r\n]|\[V[0-9]{3,7}\]|[ \t]+(?i:to|and|or|through)[ \t]+(?:the[ \t]+)?"+Place+@"[ \t]+[A-Z]\b)",
         RegexOptions.CultureInvariant,TimeSpan.FromMilliseconds(100));
     private static readonly Regex Token=new(@"QX[0-9]+",RegexOptions.CultureInvariant|RegexOptions.IgnoreCase|RegexOptions.NonBacktracking);
     private readonly string[] letters;

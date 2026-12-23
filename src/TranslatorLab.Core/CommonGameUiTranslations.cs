@@ -5,6 +5,23 @@ internal static class CommonGameUiTranslations
 {
     internal const string CacheKind = "shared_ui";
 
+    // Ren'Py formats these standalone UI labels before parsing text tags.
+    // Do not treat a bare {} elsewhere as a valid tag or mine arbitrary fields.
+    internal static readonly IReadOnlyDictionary<string,string> NumberedUiLabels =
+        new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["Page {}"] = "第 {} 页",
+            ["Página {}"] = "第 {} 页",
+            ["Slot {}"] = "存档位 {}",
+            ["Save slot {}"] = "存档位 {}",
+            ["Chapter {}"] = "第 {} 章",
+            ["Day {}"] = "第 {} 天",
+            ["Day {} · {}"] = "第 {} 天 · {}",
+            ["+{} more"] = "+{} 项",
+            ["The last {} are kept"] = "保留最近 {} 条",
+            ["{} lines"] = "{} 行",
+        };
+
     // Exact labels only. Keep game-specific meanings and sentences contextual.
     internal static readonly IReadOnlyDictionary<string, string> EnglishToSimplifiedChinese =
         new Dictionary<string, string>(StringComparer.Ordinal)
@@ -64,6 +81,10 @@ internal static class CommonGameUiTranslations
                 if(UiPacks.Lookup("menus",tag+"/"+key) is string value)result[key]=value;
         return result;
     }
+
+    internal static bool NumberedLabelLanguage(string source, string label) =>
+        source.Equals("auto",StringComparison.OrdinalIgnoreCase)
+        || HyLanguageCatalog.Normalize(source)==(label.Equals("Página {}",StringComparison.OrdinalIgnoreCase) ? "es" : "en");
 
     internal static bool English(string source) => source.Equals("auto",StringComparison.OrdinalIgnoreCase)
         || HyLanguageCatalog.Normalize(source)=="en";

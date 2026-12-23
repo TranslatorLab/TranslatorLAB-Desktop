@@ -4,6 +4,127 @@ namespace TranslatorLab.App.Tests;
 
 public sealed class CacheDraftErrorTests : IDisposable
 {
+    private const string EchoLine = "I thought you said the parcel would arrive on Friday.";
+
+    [Theory]
+    [InlineData(EchoLine, EchoLine, true)]
+    [InlineData("But you said the train would stop at every station. The sign says otherwise. That means we still need to change trains.", "But you said the train would stop at every station. The sign says otherwise. That means we still need to change trains.", true)]
+    [InlineData(EchoLine, "i THOUGHT YOU SAID THE PARCEL WOULD ARRIVE ON FRIDAY！", true)]
+    [InlineData("Wait for us, you mean?", "WAIT FOR US… YOU MEAN？", true)]
+    [InlineData("At the dock, you say?", "at the dock you say", true)]
+    [InlineData("I will enter the old cabin through the back door.", "I will enter the old cabin through the back door.", true)]
+    [InlineData("I’ll open the gate after [hero] rings the bell.", "I'll open the gate, after [hero] rings the bell!", true)]
+    [InlineData("{i}Did you see [party[leader]!q] walk past the shop?{/i}",
+        "{i}did you see [party[leader]!q] walk past the shop？{/i}", true)]
+    [InlineData("I can tell [guest] more about the little station tomorrow",
+        "I CAN TELL [guest] MORE ABOUT THE LITTLE STATION TOMORROW", true)]
+    [InlineData("I can tell [guest] more about the little station tomorrow.",
+        "我明天会再跟[guest]讲讲那个小车站。", false)]
+    [InlineData("I can tell [guest] more about the little station tomorrow.",
+        "I can tell [other] more about the little station tomorrow.", false)]
+    [InlineData(EchoLine, "I thought you said the package would arrive on Friday.", false)]
+    [InlineData(EchoLine, "没错，I thought you said the parcel would arrive on Friday.", false)]
+    [InlineData(EchoLine, "I thought you said the parcel.", false)]
+    public void OnlyAnEntireVisibleEnglishClauseCountsAsAnEcho(string source, string result, bool reject)
+    {
+        foreach (var language in new[] { "en","auto" })
+        foreach (var target in new[] { "zh-CN","zh-TW" })
+            Assert.Equal(reject, TranslationCache.HasDefiniteDraftError(language,target,"dialogue",source,result));
+        foreach (var kind in new[] { "ui","name","menu","choice","script","native_ui" })
+            Assert.False(TranslationCache.HasDefiniteDraftError("en","zh-CN",kind,source,result));
+        Assert.False(TranslationCache.HasDefiniteDraftError("es","zh-CN","dialogue",source,result));
+        Assert.False(TranslationCache.HasDefiniteDraftError("en","fr","dialogue",source,result));
+    }
+
+    [Theory]
+    [InlineData("Professor Anne Elizabeth Woodward")]
+    [InlineData("Chief Officer of the Royal Academy of Sciences")]
+    [InlineData("The Day We Walked Across the Silver Bridge")]
+    [InlineData("We Know Why They Order More Tea!")]
+    [InlineData("Golden Leaf Interactive Entertainment Studios")]
+    [InlineData("Are you ready to begin the new game?")]
+    [InlineData("Are you sure you want to exit?")]
+    [InlineData("Do you want to overwrite the previous save?")]
+    [InlineData("Can you press the left arrow key now?")]
+    [InlineData("Can you press Enter to confirm this action?")]
+    [InlineData("Hold Ctrl + Shift and press F to continue.")]
+    [InlineData("Did you save my project.txt on the server?")]
+    [InlineData("I can run tools/update_file.py today.")]
+    [InlineData("A.B.C. D.E.F. G.H.I. U.S.A.")]
+    [InlineData("Ha-ha-ha! Ha-ha-ha! Ha-ha-ha!")]
+    [InlineData("{a=https://example.test/docs}Reference{/a}")]
+    [InlineData("[you_can_say_something_to_me] Yep!")]
+    [InlineData("I can see it.")]
+    [InlineData("Don't know where to start?")]
+    [InlineData("I AM THE KING OF THE CITY OF THE NORTH!")]
+    public void FixedLabelsEffectsNamesAndCodeAreNotEnglishEchoes(string text)
+    {
+        Assert.False(TranslationCache.HasDefiniteDraftError("auto","zh-CN","dialogue",text,text));
+    }
+
+    private const string Stammer = "T-the kettle in the attic boiled over...?";
+
+    [Theory]
+    [InlineData(Stammer,"T--",true)]
+    [InlineData(Stammer," t---... ",true)]
+    [InlineData(Stammer,"T—…",true)]
+    [InlineData(Stammer,"T……",true)]
+    [InlineData("W-we can do it now!", "W--",true)]
+    [InlineData("I-I can do it now!", "I--",true)]
+    [InlineData("I-I can go now!", "I--",false)]
+    [InlineData("S-somebody left the window open.", "S-",true)]
+    [InlineData(Stammer,"S--",false)]
+    [InlineData(Stammer,"T----",false)]
+    [InlineData(Stammer,"T--?",false)]
+    [InlineData(Stammer,"T--水开了。",false)]
+    [InlineData("T-the kettle?", "T--",false)]
+    [InlineData("T-the blue encyclopedia arrived.", "T--",false)]
+    [InlineData("T-the fall of the Ancient Kingdom of Moonlight", "T--",false)]
+    [InlineData("T-the kettle in [room] boiled over again.", "T--",false)]
+    [InlineData("T-the table in {i}this{/i} room is mine.", "T--",false)]
+    [InlineData("T-the shortcut to that window uses the tab key.", "T--",false)]
+    [InlineData("T-open the window in the attic again.", "T--",false)]
+    [InlineData("T-tick tick tick tick tick tick tick!", "T--",false)]
+    public void OnlyBrokenDialogueStammerInitialsAreRejected(string source,string result,bool reject)
+    {
+        Assert.Equal(reject,TranslationCache.HasDefiniteDraftError("auto","zh-CN","dialogue",source,result));
+        Assert.Equal(reject,TranslationCache.HasDefiniteDraftError("en","zh-TW","dialogue",source,result));
+        Assert.False(TranslationCache.HasDefiniteDraftError("en","zh-CN","name",source,result));
+        Assert.False(TranslationCache.HasDefiniteDraftError("en","zh-CN","menu",source,result));
+        Assert.False(TranslationCache.HasDefiniteDraftError("en","zh-CN","ui",source,result));
+        Assert.False(TranslationCache.HasDefiniteDraftError("en","de","dialogue",source,result));
+    }
+
+    [Fact]
+    public async Task DialogueEchoIsExcludedOnlyForDraftsAndBackedUpBeforeSaving()
+    {
+        string Entry(string context) => Key(EchoLine,context,"zh-CN");
+        var entries = new[] { "draft","manual","final","unknown" }.ToDictionary(Entry,_ => EchoLine);
+        var qualities = new Dictionary<string,int> { [Entry("draft")]=0,[Entry("manual")]=200,[Entry("final")]=100 };
+        var original = Write(entries,qualities);
+        var cache = new TranslationCache(JsonPath);
+        Assert.Equal(1,cache.RejectedDraftErrorCount);
+        Assert.Equal(original,File.ReadAllBytes(JsonPath));
+        Assert.Equal(original,File.ReadAllBytes(Assert.Single(Directory.GetFiles(Backups))));
+        Assert.False(cache.TryGet("auto","zh-CN","dialogue","draft",EchoLine,out _));
+        Assert.False(cache.CanPublishChapterLine("auto","zh-CN","dialogue","draft",EchoLine,EchoLine));
+        Assert.False(cache.Publish("auto","zh-CN","dialogue","draft",EchoLine,EchoLine.ToUpperInvariant(),
+            TranslationResultQuality.MachineDraft,true).CandidateAccepted);
+        const string translated = "我记得你说过包裹周五到。";
+        Assert.True(cache.Publish("auto","zh-CN","dialogue","draft",EchoLine,translated,
+            TranslationResultQuality.MachineDraft,true).CandidateAccepted);
+        Assert.True(cache.Publish("auto","zh-CN","dialogue","approved",EchoLine,EchoLine,
+            TranslationResultQuality.Curated,true).CandidateAccepted);
+        await cache.SavePendingAsync(default);
+        var reopened = new TranslationCache(JsonPath);
+        Assert.Equal(0,reopened.RejectedDraftErrorCount);
+        foreach (var context in new[] { "draft","manual","final","unknown","approved" })
+        {
+            Assert.True(reopened.TryGet("auto","zh-CN","dialogue",context,EchoLine,out var value));
+            Assert.Equal(context=="draft" ? translated : EchoLine,value);
+        }
+    }
+
     private readonly string _root = Path.Combine(Path.GetTempPath(), "drafts-" + Guid.NewGuid().ToString("N"));
     private string JsonPath => Path.Combine(_root, "translations.json");
     private string Backups => Path.Combine(_root, "language-repairs");
@@ -14,6 +135,21 @@ public sealed class CacheDraftErrorTests : IDisposable
         TranslationCache.Key("auto", target, kind, context, text);
     private static string Location(int line, string layer = "", string script = "story") =>
         RenPyNativeLanguageContext.Scope(layer, $"renpy:game/{script}.rpy:{line}:game/{script}.rpy:700:3#say");
+
+    [Fact]
+    public void RefusesGeneratedSurrogateOrUntranslatedQuestion()
+    {
+        Assert.True(TranslationCache.HasDefiniteDraftError("en","zh-CN","dialogue",
+            "Ask [actor] to return home.", "叫[actor]回到V001家。"));
+        Assert.False(TranslationCache.HasDefiniteDraftError("en","zh-CN","dialogue",
+            "Ask [actor] about V002.", "问问[actor]有关V002的事。"));
+        const string question = "C-can't we just ask someone in the library?";
+        Assert.True(TranslationCache.HasDefiniteDraftError("auto","zh-CN","dialogue",question,question));
+        Assert.True(TranslationCache.HasDefiniteDraftError("en","zh-TW","dialogue",question,"請問［V007］。"));
+        Assert.False(TranslationCache.HasDefiniteDraftError("en","zh-TW","dialogue",question,"請問圖書館管理員。"));
+        Assert.False(TranslationCache.HasDefiniteDraftError("en","zh-TW","dialogue",
+            "The item code is ［V007］.","物品的編號是［V007］。"));
+    }
 
     private const string LongSentence = "P-please stay here by the door until the little green light turns on.";
 

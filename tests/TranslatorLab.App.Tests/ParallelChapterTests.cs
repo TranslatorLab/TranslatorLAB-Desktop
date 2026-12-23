@@ -176,6 +176,104 @@ public sealed class ParallelChapterTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task DetachedRefillsKeepShortChaptersAvailableAlongsideIntactLongChapters()
+    {
+        int[] sizes = [200, 2, 20, 100];
+        var rows = Enumerable.Range(0, 128).SelectMany(n => Enumerable.Range(0, sizes[n % 4])
+            .Select(i => new CatalogEntry("dialogue", $"The story continues on page {n} line {i}.",
+                $"label:scene_{n}", "game/story.rpy", $"line:{n*200+i+1}"))).ToArray();
+        var finished = new HashSet<int>();
+        _coordinator.AttachChapters(rows, _root, GameEngineKind.RenPy,
+            rolling: (initial, _, complete, _, live, _, refill) =>
+            {
+                Assert.False(live);
+                Assert.Equal(32, initial.Count);
+                var active = initial.ToArray();
+                int shortSlot = Array.FindIndex(active, job => job.Texts.Count == 2);
+                Assert.InRange(active.Count(job => job.Texts.Count == 2), 8, 15);
+                Assert.InRange(active.Count(job => job.Texts.Count == 200), 1, 4);
+                for (int n = 0; n < 20; n++)
+                {
+                    complete(shortSlot, ["故事还在继续。", "故事仍在继续。"], null);
+                    var next = refill(shortSlot);
+                    Assert.NotNull(next);
+                    Assert.Equal(2, next.Texts.Count);
+                    active[shortSlot] = next;
+                }
+                // If the only released slot was heavy, a heavy chapter
+                // must get it even though many short candidates remain.
+                int heavySlot = Array.FindIndex(active, job => job.Texts.Count == 200);
+                complete(heavySlot, null, "test rejection");
+                Assert.Equal(200, refill(heavySlot)!.Texts.Count);
+                for (int slot = 0; slot < active.Length; slot++)
+                {
+                    do { complete(slot, null, "test rejection"); }
+                    while (refill(slot) is not null);
+                }
+                return Task.CompletedTask;
+            });
+        await _coordinator.RunCatalogGroupsAsync(Enumerable.Range(0, 128), [], false,
+            (n, _) => Assert.True(finished.Add(n)), default);
+        Assert.Equal(128, finished.Count);
+        Assert.Equal(40, rows.Count(row => Read(row) != null));
+    }
+
+    [Fact]
+    public void DetachedWindowBoundsLookaheadAndAdmitsHeavyWaitersDuringShortOnlyCompletions()
+    {
+        int read = 0;
+        IEnumerable<ChapterEstimate> Source()
+        {
+            for (int i = 0; i < 900; i++)
+            {
+                read++;
+                yield return new ChapterEstimate(i, i < 10 ? 240 : 2, 4);
+            }
+        }
+        var window = new OfflineChapterWindow();
+        var active = new List<ChapterEstimate>();
+        var received = new HashSet<int>();
+        foreach (var job in window.Schedule(Source(), default))
+        {
+            Assert.True(received.Add(job.Number));
+            Assert.InRange(read - received.Count, 0, 127);
+            active.Add(job);
+            if (received.Count == 32) Assert.InRange(active.Count(x => x.Work == 240), 1, 7);
+            if (received.Count == 160) Assert.Equal(10, active.Count(x => x.Work == 240));
+            if (active.Count < 32) continue;
+            var fast = active.First(x => x.Work == 2);
+            window.Finish(fast.Number);
+            active.Remove(fast);
+        }
+        Assert.Equal(900, received.Count);
+    }
+
+    [Fact]
+    public void DetachedWindowReclassifiesAdmittedCacheHitsAndStopsBeforeReadingMoreOnCancellation()
+    {
+        var window = new OfflineChapterWindow();
+        using var stop = new CancellationTokenSource();
+        var jobs = Enumerable.Range(0, 256).Select(i =>
+            new ChapterEstimate(i, i % 2 == 0 ? 110 : 1, i % 2 == 0 ? 110 : 1));
+        using var order = window.Schedule(jobs, stop.Token).GetEnumerator();
+        var active = new List<ChapterEstimate>();
+        while (active.Count < 32)
+        {
+            Assert.True(order.MoveNext());
+            active.Add(order.Current);
+        }
+        var heavy = active.First(x => x.Work == 110);
+        Assert.True(window.NeedsUpdate(heavy.Number, 1));
+        window.Update(new ChapterEstimate(heavy.Number, 1, 1));
+        Assert.False(window.NeedsUpdate(heavy.Number, 1));
+        window.Finish(active.First(x => x.Work == 1).Number);
+        Assert.True(order.MoveNext());
+        Assert.Equal(110, order.Current.Work);
+        stop.Cancel();
+        Assert.Throws<OperationCanceledException>(() => order.MoveNext());
+    }
+
+    [Fact]
     public async Task RollingRefillsBeforeTheLongestChapterCompletesAndPreservesReusedSlots()
     {
         var rows = Story(75);
@@ -332,7 +430,7 @@ public sealed class ParallelChapterTests : IAsyncDisposable
                 offset += inputs.Count;
                 return Task.CompletedTask;
             });
-        await Run(rows.Reverse().ToArray());
+        await Run(Enumerable.Reverse(rows).ToArray());
         await Run(rows);
         Assert.Equal(new[] { 32, 1 }, submitted);
         Assert.Equal("手动校订。", Read(rows[0]));
@@ -659,7 +757,7 @@ public sealed class ParallelChapterTests : IAsyncDisposable
             {
                 calls++;
                 Assert.Equal(3, inputs.Count);
-                Assert.Equal(new[] { 25, 24, 1 }, inputs.Select(i => i.Texts.Count));
+                Assert.Equal(new[] { 24, 24, 1 }, inputs.Select(i => i.Texts.Count));
                 for (int i = inputs.Count - 1; i >= 0; i--)
                 {
                     var batch = inputs[i];
@@ -668,9 +766,8 @@ public sealed class ParallelChapterTests : IAsyncDisposable
                     Assert.DoesNotContain(batch.Texts, text => text.Contains("[player]"));
                     completed(i, batch.Texts.Select(t => t switch
                     {
-                        "Gate QX71." => "QX71号门",
-                        "Help" => "帮助",
-                        "Hello" => "你好",
+                        "Gate QX71.[V001]Help" => "QX71号门[V001]帮助",
+                        "Hello [V001]" => "你好 [V001]",
                         _ => t.Replace("Button", "按钮")
                     }).ToArray(), null);
                 }
@@ -682,6 +779,132 @@ public sealed class ParallelChapterTests : IAsyncDisposable
         Assert.Equal("你好 [player]", Read(rows[24]));
         for (int i = 1; i < rows.Length; i++)
             if (i != 24) Assert.Equal($"按钮 {i}", Read(rows[i]));
+    }
+
+    [Fact]
+    public async Task UiVariablesNeverSplitSharedPrefixesOrPossessivesIntoSeparateRows()
+    {
+        var rows = Enumerable.Range(0,24).Select(i => new CatalogEntry("ui",
+            i<2 ? $"Label {i}" : $"At night, open [player{i}]'s locker {i}.",
+            "compiled-marked","game/screens.rpyc",$"pickle@0x{i:X}")).ToArray();
+        int calls=0;
+        _coordinator.AttachChapters(rows,_root,GameEngineKind.RenPy,
+            submitGroup:(inputs,_,completed,_,_,_)=>
+            {
+                calls++;
+                var batch=Assert.Single(inputs);
+                Assert.Equal(24,batch.Texts.Count);
+                Assert.Equal(24,batch.Contexts!.Count);
+                Assert.DoesNotContain("player",OfflineWorkerClient.EncodeChapters("x",inputs,_settings,false));
+                var reply=batch.Texts.Select((text,i)=>
+                {
+                    if (i<2) return $"标签 {i}";
+                    var id=FormattableString.Invariant($"[V{i-1:D3}]");
+                    Assert.Equal($"At night, open {id}'s locker {i}.",text);
+                    return $"晚上打开{id}的储物柜 {i}。";
+                }).ToArray();
+                completed(0,reply,null);
+                return Task.CompletedTask;
+            });
+        await Run(rows);
+        Assert.Equal(1,calls);
+        Assert.Equal(24,_cache.Count);
+        for (int i=2;i<24;i++) Assert.Equal($"晚上打开[player{i}]的储物柜 {i}。",Read(rows[i]));
+    }
+
+    [Fact]
+    public async Task GroupedUiKeepsNewlinesLocationCodesAndLongTextTogether()
+    {
+        string longer=string.Join(" ",Enumerable.Repeat("Every key has a different color.",17));
+        var source=new[] {"Gate I\nHelp [name]", "At {i}dawn{/i}, call [guide].", longer,
+            "[who]", "{u}", "{i}{/i}", "[missing", new string('x',1001), "Back"};
+        var rows=source.Select((s,i)=>new CatalogEntry("ui",s,"compiled-marked","game/screens.rpyc",$"pickle@0x{i:X}")).ToArray();
+        _coordinator.AttachChapters(rows,_root,GameEngineKind.RenPy,
+            submitGroup:(inputs,_,complete,_,_,_)=>
+            {
+                var batch=Assert.Single(inputs);
+                Assert.Equal(new[]{"Gate QX71[V001]Help [V002]","At [V003]dawn[V004], call [V005].",longer,"Back"},batch.Texts);
+                complete(0,["QX71号门[V001]帮助 [V002]","在[V003]黎明[V004]呼叫[V005]。","每把钥匙颜色不同。","返回"],null);
+                return Task.CompletedTask;
+            });
+        await Run(rows);
+        Assert.Equal("I号门\n帮助 [name]",Read(rows[0]));
+        Assert.Equal("在{i}黎明{/i}呼叫[guide]。",Read(rows[1]));
+        Assert.Equal("每把钥匙颜色不同。",Read(rows[2]));
+        for(int i=3;i<8;i++) Assert.Null(Read(rows[i]));
+        Assert.Equal("返回",Read(rows[8]));
+    }
+
+    [Fact]
+    public async Task DamagedUiMasksAreNeverReassignedToAnotherItem()
+    {
+        var bad = new[] { "缺失", "重复[V002][V002]", "错误[V004]", "损坏[V004]{nw}",
+            "原始[V005][player]", "损坏[V006] __RPT_9999__", "损坏[V007]【Ｖ００７】",
+            "损坏[V008] V008", "换行[V009]\n额外", "文字[V010]QX71", "[V011]", "", "交换[V014][V013]" };
+        var rows=bad.Select((_,i)=>new CatalogEntry("ui", $"Read [section{i}]"+(i==12 ? " with [friend]" : ""),
+            "compiled-marked","game/screens.rpyc",$"pickle@0x{i:X}"))
+            .Append(new CatalogEntry("ui","Check Gate B","compiled-marked","game/screens.rpyc","pickle@0xD"))
+            .Append(new CatalogEntry("ui","Keep [title]","compiled-marked","game/screens.rpyc","pickle@0xE")).ToArray();
+        _coordinator.AttachChapters(rows,_root,GameEngineKind.RenPy,
+            submitGroup:(inputs,_,complete,_,_,_)=>
+            {
+                var batch=Assert.Single(inputs);
+                Assert.Equal(rows.Length,batch.Texts.Count);
+                Assert.Equal("Check Gate QX71",batch.Texts[^2]);
+                Assert.Equal("Keep [V015]",batch.Texts[^1]);
+                complete(0,[..bad,"检查大门","保留[V015]"],null);
+                return Task.CompletedTask;
+            });
+        await Run(rows);
+        Assert.Equal(1,_cache.Count);
+        Assert.Equal("保留[title]",Read(rows[^1]));
+    }
+
+    [Fact]
+    public async Task PureControlUiNeverStartsGeneration()
+    {
+        var rows = new[] {"[Skip()]", "{i}{/i}", "[x] [y]", "{w=0.2}"}
+            .Select((s,i)=>new CatalogEntry("ui",s,"compiled-marked","game/screens.rpyc",$"pickle@0x{i:X}")).ToArray();
+        _coordinator.AttachChapters(rows,_root,GameEngineKind.RenPy,
+            submitGroup:(_,_,_,_,_,_)=>throw new InvalidOperationException("Pure control job reached generation."));
+        await Run(rows);
+        Assert.Equal(0,_cache.Count);
+    }
+
+    [Fact]
+    public async Task OnlyWholeBalancedUiStylesCanBypassGeneration()
+    {
+        var originals = new[] {
+            "{size=-5}{color=#DBCD21}Select [friend] now{/color}{/size}",
+            "{b}Gate I{/b}", "{u}Left{/u} and {u}right{/u}",
+            "{size=24}Check {i}both{/i} sides{/size}", "{color=[theme]}Exit{/color}",
+            "{a=journal}Journal{/a}", "{color=#fff}Wait{w}{/color}",
+            "{i}{b}Mismatched{/i}{/b}", "{b}[player]{/b}", "{i}Reject extras{/i}" };
+        var rows=originals.Select((s,i)=>new CatalogEntry("ui",s,"compiled-marked","game/screens.rpyc",$"pickle@0x{i:X}")).ToArray();
+        _coordinator.AttachChapters(rows,_root,GameEngineKind.RenPy,
+            submitGroup:(inputs,_,complete,_,_,_)=>
+            {
+                var batch=Assert.Single(inputs);
+                Assert.Equal(new[] {
+                    "Select [V003] now", "Gate QX71", "[V008]Left[V009] and [V010]right[V011]",
+                    "Check [V013]both[V014] sides", "[V016]Exit[V017]", "[V018]Journal[V019]",
+                    "[V020]Wait[V021][V022]", "[V023][V024]Mismatched[V025][V026]", "Reject extras" },batch.Texts);
+                complete(0,["立即选择[V003]", "QX71号门", "[V008]左[V009]和[V010]右[V011]",
+                    "检查[V013]两[V014]侧", "[V016]退出[V017]", "[V018]日志[V019]",
+                    "[V020]等待[V021][V022]", "", "[V030]多余的标记[V031]"],null);
+                return Task.CompletedTask;
+            });
+        await Run(rows);
+        Assert.Equal("{size=-5}{color=#DBCD21}立即选择[friend]{/color}{/size}",Read(rows[0]));
+        Assert.Equal("{b}I号门{/b}",Read(rows[1]));
+        Assert.Equal("{u}左{/u}和{u}右{/u}",Read(rows[2]));
+        Assert.Equal("{size=24}检查{i}两{/i}侧{/size}",Read(rows[3]));
+        Assert.Equal("{color=[theme]}退出{/color}",Read(rows[4]));
+        Assert.Equal("{a=journal}日志{/a}",Read(rows[5]));
+        Assert.Equal("{color=#fff}等待{w}{/color}",Read(rows[6]));
+        Assert.Null(Read(rows[7]));
+        Assert.Null(Read(rows[8]));
+        Assert.Null(Read(rows[9]));
     }
 
     private sealed class ApiStub : IGroupedTextAdapter

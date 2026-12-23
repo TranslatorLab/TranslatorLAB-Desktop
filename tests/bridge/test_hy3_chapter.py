@@ -58,7 +58,7 @@ class ChapterTransportTests(unittest.TestCase):
                                      call.args[1].splitlines()[-3:])
 
     def test_two_invalid_generations_never_return_partial_text(self):
-        for result, code in [(self.good[:-6], 'CHAPTER_MARKERS'), ('001|你好[V001]！', 'CHAPTER_ALIGNMENT')]:
+        for result, code in [(self.good[:-6], 'CHAPTER_OUTPUT_REJECTED'), ('001|你好[V001]！', 'CHAPTER_ALIGNMENT')]:
             with patch.object(worker, 'chapter_stream', return_value=result) as stream:
                 with self.assertRaisesRegex(ValueError, code):
                     self.translate()
@@ -96,6 +96,48 @@ class ChapterTransportTests(unittest.TestCase):
         actual=worker.translate_chapter(None,rows,'zh-CN','',self.event,progress.append,produce,[0,2,4])
         self.assertEqual([rows[0],'等等。',rows[2],'[V003]走！[V004]',rows[4]],actual)
         self.assertEqual([4],progress)
+
+    def test_medium_chapter_has_one_copy_and_anchors_even_around_cached_asides(self):
+        lines=['A new letter on the desk '+str(i) for i in range(90)]
+        known=[14,32,40,54,68]
+        def stream(model,prompt,count,event,report):
+            wire=prompt.splitlines()[1:]
+            self.assertEqual(len(lines),count)
+            self.assertEqual(len(lines),len(wire))
+            for i,row in enumerate(wire):
+                self.assertEqual(('# ' if i in known else '')+lines[i],row.split('|',1)[1])
+            return '\n'.join(row.split('|',1)[0]+'|'+('#' if i in known else '新信件'+str(i))
+                             for i,row in enumerate(wire))
+        got=worker.translate_chapter(None,lines,'zh-CN','',self.event,None,stream,known)
+        self.assertEqual([t if i in known else '新信件'+str(i) for i,t in enumerate(lines)],got)
+
+    def test_aligned_question_pattern_and_single_anomaly_are_not_an_offset(self):
+        counts=[5,20,11,7,16,5,14,16,10,19,4,13,8,11,20,15,6,12,8]
+        source=['red '*n+('?' if i%3==0 else '.')for i,n in enumerate(counts)]
+        target=['红'*n+('？' if i%3==0 else '。')for i,n in enumerate(counts)]
+        self.assertFalse(worker.shifted_chapter(source,target))
+        self.assertTrue(worker.shifted_chapter(source,target[1:]+target[:1]))
+        self.assertTrue(worker.shifted_chapter(source,target[-1:]+target[:-1]))
+        target[7]=target[8]
+        self.assertFalse(worker.shifted_chapter(source,target))
+        self.assertFalse(worker.shifted_chapter(source,['是的。']*len(source)))
+
+    def test_full_width_generated_masks_are_not_dialogue(self):
+        self.assertEqual([0],worker.chapter_rows('001|先去［V003］。',['We will go first.'],'zh-CN')[1])
+        self.assertEqual([],worker.chapter_rows('001|型号［V003］。',['Model ［V003］.'],'zh-CN')[1])
+        self.assertEqual([0],worker.chapter_rows('001|[V001]你好V001。',['Hello [V001].'],'zh-CN')[1])
+        self.assertEqual([],worker.chapter_rows('001|[V001]用V028。',['[V001] uses V028.'],'zh-CN')[1])
+        example="C-can't he just pick another library?"
+        self.assertTrue(worker.lost_dialogue(example,example))
+
+    def test_english_echo_requires_prose_and_keeps_names_and_ui(self):
+        self.assertTrue(worker.lost_dialogue("So you think I should leave now?",'So you think I should leave now?'))
+        self.assertTrue(worker.lost_dialogue("T-the lights in the city are beautiful!",'T--'))
+        self.assertFalse(worker.lost_dialogue('North Coast Sports Club','North Coast Sports Club'))
+        self.assertFalse(worker.lost_dialogue('T-tom?', 'T...'))
+        self.assertFalse(worker.lost_dialogue('I think we should return home now.', '我觉得咱们该回家了。'))
+        self.assertFalse(worker.lost_dialogue('Do you think I should click this button?',
+                                              'Do you think I should click this button?'))
 
     def test_long_chapter_keeps_original_order_with_cached_references_and_variable_ids(self):
         rows=['Where are you going now? '+str(i) for i in range(385)]
@@ -163,6 +205,137 @@ class ChapterTransportTests(unittest.TestCase):
             for args in call.call_args_list:
                 self.assertEqual(len(rows),args.args[2])
                 for row in rows:self.assertIn(row,args.args[1])
+
+    def test_mixed_untranslated_block_is_repaired_as_one_chapter(self):
+        rows=['A while later...', 'Did we make it to the station?', '#',
+              'Where is the last bus going?', 'OK', 'The ticket office is closed.', 'Wait!']
+        result=rows[:-1]+['等等！']
+        self.assertEqual([0,1,3,4,5],worker.copied_dialogue(rows,result))
+        wire=lambda seq:'\n'.join('%03d|%s'%(i,x) for i,x in enumerate(seq,1))
+        self.assertEqual([0,1,3,4,5],worker.chapter_rows(wire(result),rows,'zh-CN')[1])
+        self.assertEqual([],worker.copied_dialogue(rows[:5],rows[:5]))
+        self.assertEqual([],worker.copied_dialogue(['RPG','A','Bob']*4,['RPG','A','Bob']*4))
+        self.assertEqual([],worker.chapter_rows(wire(result[:-1]+['Wait!']),rows,'fr')[1])
+        originals=[s for s in rows if s!='#']
+        corrected=['过了一会儿……','咱们到车站了吗？','末班车开往哪里？','好','售票处关门了。','等一下。']
+        with patch.object(worker,'chapter_stream',side_effect=[
+                wire(originals[:-1]+['等等！']),wire(corrected)]) as stream:
+            values=worker.translate_chapter(None,originals,'zh-CN','',self.event,None)
+            self.assertEqual(corrected,values)
+            self.assertEqual(2,stream.call_count)
+            for c in stream.call_args_list:
+                self.assertTrue(all(x in c.args[1] for x in originals))
+        grammar=worker.chapter_grammar(['He decided to return to the station before dark.',
+                                         'Steve arrived at the railway station just in time.'],True,None,True)
+        self.assertIn('"001|" onset c c ',grammar)
+        self.assertIn('002|" c c c ',grammar)
+
+    def test_abort_early_only_on_strong_english_copy_signal(self):
+        class Response(list):
+            status=200
+        texts=['He decided to leave the station before dark.','#',
+               'She was going to see the next train.','They would catch the next train.']
+        en='\n'.join('%03d|%s'%(i,v) for i,v in enumerate(texts,1))+'\n'
+        prompt=worker.ChapterPrompt(en,'x',None)
+        prompt.sources=texts
+        prompt.guard_echo=True
+        model=Mock(url='http://127.0.0.1:32100',key='test')
+        with patch.object(worker.http.client,'HTTPConnection') as connection:
+            packet={'choices':[{'delta':{'content':en},'finish_reason':'stop'}]}
+            connection.return_value.getresponse.return_value=Response([('data: '+json.dumps(packet)+'\n').encode()])
+            with self.assertRaisesRegex(ValueError,'CHAPTER_ALIGNMENT'):
+                worker.chapter_http(model,prompt,len(texts),self.event,lambda _:None,512)
+            prompt.guard_echo=False
+            self.assertEqual(en,worker.chapter_http(model,prompt,len(texts),self.event,lambda _:None,512))
+
+    def test_retry_prefers_intact_answer_and_rechecks_merged_values(self):
+        texts=['The traveller returned to the forest after '+str(i)+' days.' for i in range(6)]
+        same='他们都回到山里。'
+        first=[same]*4+['X','旅程结束了。']
+        full=['旅人回到了森林'+str(i)+'。' for i in range(6)]
+        full[4]=same
+        def run(second):
+            responses=['\n'.join('%03d|%s'%(i,x) for i,x in enumerate(seq,1)) for seq in (first,second)]
+            with patch.object(worker,'chapter_stream',side_effect=responses):
+                return worker.translate_chapter(None,texts,'zh-CN','',self.event,None)
+        self.assertEqual(full,run(full))
+        partial=full[:];partial[5]='X'
+        with self.assertRaisesRegex(ValueError,'CHAPTER_ALIGNMENT'):
+            run(partial)
+        partial[4]='旅人走进了森林。'
+        self.assertEqual(first[:4]+[partial[4],first[5]],run(partial))
+
+    def test_actions_and_mask_lookalikes(self):
+        texts=['Disable background wall (Better performance)','Enable All','[V001]Hello.']
+        grammar=worker.chapter_grammar(texts,True,None,True)
+        self.assertIn('"001|" onset t',grammar)
+        self.assertIn('｜［］',grammar)
+        self.assertNotIn('｜［］',worker.chapter_grammar(texts+['［OK］'],True,None,True))
+        self.assertNotIn('｜［］',worker.chapter_grammar(texts))
+        self.assertFalse(worker.copied_action('Enable SDK','开启 SDK'))
+        self.assertFalse(worker.copied_action('ACME Studio (PC)','ACME Studio（电脑）'))
+        self.assertTrue(worker.copied_action('Wait ($2)','Wait（$2）'))
+        raw='001|Disable background wall（性能更好）\n002|全部开启\n003|[V001]你好。'
+        self.assertEqual([0],worker.chapter_rows(raw,texts,'zh-CN')[1])
+        self.assertEqual([],worker.chapter_rows(raw,texts,'ja')[1])
+        with self.assertRaisesRegex(ValueError,'TARGET_LANGUAGE'):
+            worker.game_batch_rows('001|Enable All',['Enable All'],[{'kind':'menu'}],'zh-TW')
+        self.assertEqual(['Enable All'],worker.game_batch_rows('001|Enable All',['Enable All'],[{'kind':'name'}],'zh-CN'))
+
+    def test_copied_paragraph_and_distant_title_references(self):
+        paragraph="But you said the train would stop at every station. The sign says otherwise. That means we still need to change trains."
+        self.assertTrue(worker.lost_dialogue(paragraph,paragraph))
+        texts=['The River Behind the Mountains','#','#','#']*3
+        self.assertEqual([],worker.copied_dialogue(texts,texts))
+
+    def test_short_reply_must_not_repeat_a_cached_statistic(self):
+        rows=['Our audience has grown to over two million readers this month.', 'Will they like it?']
+        wrong='本月我们的读者人数已达到两百万。'
+        self.assertEqual([1],worker.carried_quantity(rows,[1],[wrong]))
+        for phrase in ('Over two million?', 'How many readers?', 'We have the same number.', 'That is [V002]!'):
+            self.assertEqual([],worker.carried_quantity([rows[0],phrase],[1],[wrong]))
+        with patch.object(worker,'chapter_stream',side_effect=['001|'+wrong,'001|他们会喜欢吗？']) as stream:
+            result=worker.translate_chapter(None,rows,'zh-CN','',self.event,None,known=[0])
+            self.assertEqual(2,stream.call_count)
+            self.assertEqual([rows[0],'他们会喜欢吗？'],result)
+            for args in stream.call_args_list:
+                for text in rows:self.assertIn(text,args.args[1])
+
+    def test_cached_majority_retains_full_context_without_repeating_cached_rows(self):
+        lines=['Read the message at station %d.'%i for i in range(80)]
+        known=list(range(20))+list(range(21,70,2))
+        pending=[i for i in range(len(lines)) if i not in known]
+        calls=[]
+        def send(model,prompt,count,event,progress):
+            calls.append(count)
+            rows=prompt.splitlines()
+            self.assertIsNone(prompt.ids)
+            self.assertEqual(lines,rows[1:len(lines)+1])
+            self.assertEqual([lines[i] for i in pending],
+                             [r.split('|',1)[1] for r in rows[-count:]])
+            return '\n'.join('%03d|阅读第%d站的消息。'%(j+1,i)
+                             for j,i in enumerate(pending))
+        result=worker.translate_chapter(None,lines,'zh-CN','',self.event,None,send,known)
+        self.assertEqual([len(pending)],calls)
+        self.assertEqual([s if i in known else '阅读第%d站的消息。'%i
+                          for i,s in enumerate(lines)],result)
+
+    def test_sparse_reply_still_sees_full_chapter(self):
+        texts=['Station departure platform %d'%i for i in range(420)]
+        def send(backend,prompt,count,event,report):
+            self.assertEqual(12,count)
+            self.assertIsNone(prompt.ids)
+            self.assertTrue(all(t in prompt for t in texts))
+            return '\n'.join('%03d|站台%d'%(i+1,i) for i in range(count))
+        actual=worker.translate_chapter(None,texts,'zh-CN','',self.event,None,send,list(range(408)))
+        self.assertEqual(texts[:408],actual[:408])
+        self.assertEqual('站台11',actual[-1])
+
+    def test_output_error_compatibility(self):
+        error=ValueError('CHAPTER_OUTPUT_REJECTED')
+        self.assertEqual('CHAPTER_MARKERS',worker.worker_error_code(error))
+        self.assertEqual('CHAPTER_OUTPUT_REJECTED',worker.worker_error_code(error,True))
+        self.assertEqual('CHAPTER_MARKERS',worker.worker_error_code(ValueError('CHAPTER_MARKERS'),True))
 
     def test_bad_known_positions_rejected_and_all_known_skips_model(self):
         with patch.object(worker,'chapter_stream') as stream:

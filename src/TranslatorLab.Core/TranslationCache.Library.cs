@@ -118,6 +118,20 @@ internal sealed partial class TranslationCache
 
     private bool Recall(string source, string target, string kind, string context, string text)
     {
+        if (RecallMemory(source, target, kind, context, text)) return true;
+        // Compiled screen literals also occur outside menu:* contexts. Keep
+        // their exact key, preserving prior imports and user edits.
+        if (kind != "ui" || !UsesRenPySyntax
+            || !CommonGameUiTranslations.NumberedUiLabels.TryGetValue(text, out var translated)
+            || !CommonGameUiTranslations.NumberedLabelLanguage(source, text) || HyLanguageCatalog.Normalize(target) != "zh-CN"
+            || (!_libraryRenPy && !_nativeStore!.OwnsKey(Key(source, target, kind, context, text)))
+            || (RenPyNativeLanguageContext.TryRead(context, out var layer, out _) && layer.Length != 0
+                && !RenPySourceLanguageLayer.LanguageAliases("en").Contains(layer))) return false;
+        return TrySetIfAbsent(source, target, kind, context, text, translated);
+    }
+
+    private bool RecallMemory(string source, string target, string kind, string context, string text)
+    {
         if (_memory == null) return false;
         var key = Key(source, target, kind, context, text);
         lock (_gate)

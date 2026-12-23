@@ -10,6 +10,15 @@ internal sealed partial class TranslationCache
         string kind, string source, string translation, string? previous = null)
     {
         if (sourceLanguage is "en" or "auto" && targetLanguage is "zh-CN" or "zh-TW"
+            && kind == "dialogue" && source is { Length: >= 11 and <= 1200 }
+            && translation is { Length: > 0 and <= 2400 }
+            && (translation.AsSpan().IndexOfAny('［','【','[') >= 0
+                    && DisguisedMask.IsMatch(translation) && !DisguisedMask.IsMatch(source)
+                || source.Contains('[') && translation.Contains('V') && BareMask.IsMatch(translation)
+                    && !BareMask.IsMatch(source)
+                || IsTruncatedStammer(source,translation)
+                || source.Length >= 20 && translation.Length >= 12 && IsEnglishEcho(source,translation))) return true;
+        if (sourceLanguage is "en" or "auto" && targetLanguage is "zh-CN" or "zh-TW"
             && kind is "dialogue" or "menu" or "ui" && source is { Length: >= 40 and <= 1200 }
             && translation is { Length: > 0 } && IsLostSentence(source, translation)) return true;
         if (sourceLanguage is "en" or "auto" && targetLanguage is "zh-CN" or "zh-TW"
@@ -53,6 +62,90 @@ internal sealed partial class TranslationCache
                 return false;
         }
     }
+
+    private static readonly Regex BareMask = DraftPattern(@"(?:^|[^a-z0-9])v[0-9]{3,7}(?:$|[^a-z0-9])");
+    private static readonly Regex DisguisedMask = DraftPattern(
+        @"(?:［|【|\[)\s*[vＶｖ][0-9０-９]{3,7}\s*(?:］|】|\])");
+
+    private static bool ProseOnly(string text) => text.All(c => char.IsAsciiLetter(c) || char.IsWhiteSpace(c)
+        || c is '.' or ',' or '!' or '?' or '…' or '。' or '，' or '！' or '？' or '、'
+            or '-' or '—' or '–' or '\'' or '"' or '‘' or '’' or '“' or '”');
+
+    // E.g. "T-the ..." collapsed to "T--". Do not infer omissions from
+    // a short utterance or a repeated vocalization. Keep controls out of it.
+    private static bool IsTruncatedStammer(string source, string translation)
+    {
+        var value = translation.AsSpan().Trim();
+        if (value.Length is < 1 or > 7 || !char.IsAsciiLetter(value[0])) return false;
+        int i = 1;
+        while (i < value.Length && i <= 3 && value[i] is '-' or '–' or '—') i++;
+        if (i < value.Length && value[i..] is not ("..." or "…" or "……")) return false;
+        var text = source.Trim();
+        if (text.Length < 11 || text[1] != '-' || !(char.IsAsciiLetter(text[3])
+                || text[2] is 'I' or 'i' && text[3]==' ')
+            || char.ToUpperInvariant(text[0]) != char.ToUpperInvariant(text[2])
+            || char.ToUpperInvariant(text[0]) != char.ToUpperInvariant(value[0])
+            || !ProseOnly(text) || !(EnglishProse.IsMatch(text) || EchoClause.IsMatch(text)) || EchoBinding.IsMatch(text)
+            || EchoNonDialogue.IsMatch(text) || EchoPrompt.IsMatch(text)) return false;
+        var words = ProseWord.Matches(text,2);
+        return words.Count >= 5 && words.Select(w => w.Value).Distinct(StringComparer.OrdinalIgnoreCase).Count() >= 4
+            && words.Count(w => w.Length > 1 && char.IsAsciiLetterUpper(w.Value[0])) <= 2;
+    }
+
+    // A full English clause copied into Chinese dialogue can pass both the
+    // control check and a length minimum. Require positive sentence evidence,
+    // not just Latin text. Ignore only markup, case and prose punctuation.
+    private static bool IsEnglishEcho(string source, string translation)
+    {
+        if (translation.AsSpan().ContainsAnyInRange('\u3400','\u9fff')
+            && !source.AsSpan().ContainsAnyInRange('\u3400','\u9fff')) return false;
+
+        static string Visible(string text)
+        {
+            if (text.AsSpan().IndexOfAny('[','{') < 0) return text;
+            var masked = RenPyTextProtector.Protect(text, renPySyntax:true);
+            var visible = masked.Text;
+            foreach (var key in masked.Tokens.Keys)
+                visible = visible.Replace(key, " ", StringComparison.Ordinal);
+            return visible;
+        }
+        static string Letters(string text) => string.Concat(text.Where(char.IsAsciiLetter));
+        if (!RenPyTextProtector.HasSameRenPyControls(source,translation)) return false;
+        var text = Visible(source).Trim().TrimEnd('"','\'','”','’');
+        if (text.Length < 20 || !ProseOnly(text) || EchoBinding.IsMatch(text)
+            || EchoNonDialogue.IsMatch(text) || EchoPrompt.IsMatch(text) || !EchoClause.IsMatch(text)) return false;
+        var output = Visible(translation);
+        if (!ProseOnly(output)) return false;
+        var letters = Letters(text);
+        if (letters.Length < 15 || !letters.Equals(Letters(output),StringComparison.OrdinalIgnoreCase)) return false;
+        var words = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        int capitals = 0;
+        foreach (Match word in ProseWord.Matches(text))
+        {
+            if (word.Length < 2) continue;
+            if (char.IsAsciiLetterUpper(word.Value[0]))
+            {
+                int j=word.Index-1;
+                while (j>=0 && char.IsWhiteSpace(text[j])) j--;
+                bool sentenceInitial=text.Length>=90 && j>=0 && j<word.Index-1 && text[j] is '.' or '!' or '?';
+                if (!sentenceInitial && ++capitals>2) return false;
+            }
+            words.Add(word.Value);
+        }
+        return words.Count >= 4 && (words.Count >= 7 && letters.Length >= 30
+            || text[^1] is '.' or '?' or '!' or '…' or '。' or '？' or '！');
+    }
+
+    private static readonly Regex EchoClause = DraftPattern(
+        @"\b(?:i|you|we|she|he|it|they)(?:['’](?:ll|ve|re|m|d|s)|\s+(?:am|are|is|was|were|have|has|had|can|could|will|would|should|did|do|say|said|mean|want|know|think|need|see|feel|remember|[a-z]{3,}ed))\b" +
+        @"|\b(?:(?:did|do|does|could|would|should|are|is|have|has|were|was)(?:n['’]t)?|can|will|(?:ca|wo)n['’]t)\s+(?:i|you|we|she|he|it|they)\b");
+    private static readonly Regex EchoBinding = DraftPattern(
+        @"\b(?:keys?|keyboard|hotkeys?|shortcuts?|buttons?|bindings?|controller|mouse|ctrl|alt|backspace|gamepad)\b" +
+        @"|\b(?:press|hold|tap|click|type|use)\s+(?:the\s+)?(?:[a-z]|enter|return|space|shift|tab|escape)\b");
+    private static readonly Regex EchoNonDialogue = DraftPattern(
+        @"[a-z]\.[a-z]|\b(?:trademark|copyright|studios|entertainment|inc|ltd|llc|gamepad|settings|main menu|new game|save game|load game|quit game)\b");
+    private static readonly Regex EchoPrompt = DraftPattern(
+        @"\b(?:are you sure|do you want|would you like)\b.*\b(?:quit|exit|overwrite|delete|save|load|restart|continue|skip|resume)\b");
 
     // A stammer can leave just its initial. Restrict rejection to a single
     // Latin letter for clearly sentence-like English. Preserve short labels,

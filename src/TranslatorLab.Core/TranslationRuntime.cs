@@ -1038,7 +1038,21 @@ internal sealed class TranslationRuntime : IAsyncDisposable
     {
         var index = new CatalogSourceBatchIndex(entries);
         var ordered = new List<(CatalogEntry Entry, GameTranslationContext Context)>();
-        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var seen = new HashSet<(string Kind, string Text)>();
+        var originals = new HashSet<string>(StringComparer.Ordinal);
+        bool Admit(CatalogEntry entry, string text)
+        {
+            if (string.IsNullOrWhiteSpace(text)) return false;
+            // Cache hits are scoped by display kind. Raw pickle fallbacks
+            // often repeat the entire source script as "script" or "ui".
+            // Keep the old first-occurrence rule for those untyped aliases.
+            // CatalogSourceBatchIndex clears Context, but keeps Node.
+            if (!originals.Add(text) && (entry.Kind is not ("dialogue" or "menu" or "ui" or "name")
+                || entry.StoryChapter <= 0 && entry.Source?.EndsWith(".rpyc", StringComparison.OrdinalIgnoreCase) == true
+                    && entry.Node?.StartsWith("pickle@0x", StringComparison.Ordinal) == true
+                    && !entry.Node.Contains("/marked:", StringComparison.Ordinal))) return false;
+            return seen.Add((entry.Kind, text));
+        }
         var scan = progress as InlineProgress;
         foreach (var source in index.Sources.OrderBy(source => preferredAnchor is not null
                      && string.Equals(source.Source, preferredAnchor.Batch.Source, StringComparison.OrdinalIgnoreCase) ? 0 : 1)
@@ -1056,7 +1070,7 @@ internal sealed class TranslationRuntime : IAsyncDisposable
                 cancellationToken.ThrowIfCancellationRequested();
                 scan?.Advance();
                 var entry = source.Entries[position] with { Text = TextIdentity.Canonicalize(source.Entries[position].Text) };
-                if (string.IsNullOrWhiteSpace(entry.Text) || !seen.Add(entry.Text)) continue;
+                if (!Admit(entry, entry.Text)) continue;
                 if (coordinator.CanGroupLocalWork && coordinator.ChapterNumber(entry) >= 0)
                 {
                     // A story prompt already includes every line. Do not also
@@ -1086,7 +1100,7 @@ internal sealed class TranslationRuntime : IAsyncDisposable
             cancellationToken.ThrowIfCancellationRequested();
             scan?.Advance();
             var text = TextIdentity.Canonicalize(entry.Text);
-            if (string.IsNullOrWhiteSpace(text) || !seen.Add(text)) continue;
+            if (!Admit(entry, text)) continue;
             ordered.Add((entry with { Text = text, Context = "" }, new GameTranslationContext(
                 Kind: entry.Kind, Utterance: GameTranslationContext.Visible(text, GameTranslationContext.UtteranceCharacters))));
         }

@@ -106,6 +106,129 @@ public sealed class OfflineProjectTerminalTests
     }
 
     [Fact]
+    public async Task IdenticalDialogueCannotMaskMissingUiTextAtCompletion()
+    {
+        const string text = "Follow me home.";
+        CatalogEntry[] rows = [Line(0, text), new("ui", text, "", "game/ui.rpy", "line:1"),
+            new("ui", text, "", "game/ui.rpy", "line:2")];
+        await using var run = new Session(rows, (inputs, _, complete, _, _, _) =>
+        {
+            Assert.Single(inputs);
+            complete(0, null, "CHAPTER_ALIGNMENT");
+            return Task.CompletedTask;
+        }, cached:1);
+        var result = await run.End();
+        Assert.True(run.Cache.TryGet("en", "zh-CN", "dialogue", "", text, out _));
+        Assert.False(run.Cache.TryGet("en", "zh-CN", "ui", "", text, out _));
+        Assert.Equal(2, result.TotalLines);
+        Assert.Equal(1, result.CompletedLines);
+        Assert.Equal(1, result.RemainingLines);
+        Assert.True(result.HasError);
+        Assert.False(run.Runtime.ActivitySnapshot.KnownCatalogCompleted);
+        Assert.Equal(1, run.Calls);
+    }
+
+    [Fact]
+    public async Task RepeatedSourceLessUiIsSubmittedOnceEvenWhenDialogueWasAlreadyCached()
+    {
+        const string text = "Follow me home.";
+        var ui = new CatalogEntry("ui", text, "", "", "");
+        await using var run = new Session([Line(0, text), ui, ui], (inputs, _, complete, _, _, _) =>
+        {
+            Assert.Single(Assert.Single(inputs).Texts);
+            complete(0, ["跟我回家。"], null);
+            return Task.CompletedTask;
+        }, cached:1);
+        var result = await run.End();
+        Assert.True(run.Cache.TryGet("en", "zh-CN", "ui", "", text, out var translated));
+        Assert.Equal("跟我回家。", translated);
+        Assert.Equal(2, result.TotalLines);
+        Assert.Equal(2, result.CompletedLines);
+        Assert.False(result.HasError);
+        Assert.Equal(1, run.Calls);
+    }
+
+    [Fact]
+    public async Task MixedChapterKeepsOldKeysIntactAndCountsOnlyNewMenuTranslation()
+    {
+        const string text = "Follow me home.";
+        CatalogEntry[] rows = [Line(0, text), Line(1, text) with { Kind = "menu" }, Line(2, text)];
+        OfflineChapterInput? sent = null;
+        await using var run = new Session(rows, (inputs, _, complete, _, _, _) =>
+        {
+            sent = Assert.Single(inputs);
+            complete(0, [text, "跟我回家。", text], null);
+            return Task.CompletedTask;
+        }, cached:1);
+        var result = await run.End();
+        Assert.NotNull(sent);
+        Assert.Equal(new[] { text, text, text }, sent.Texts);
+        Assert.Equal(new[] { 0, 2 }, sent.Known);
+        Assert.Equal(1, run.Calls);
+        Assert.Equal(2, result.TotalLines);
+        Assert.Equal(2, result.CompletedLines);
+        Assert.False(result.HasError);
+        Assert.Equal(1, run.Runtime.ActivitySnapshot.Catalog.Cached);
+        Assert.Equal(1, run.Runtime.ActivitySnapshot.Catalog.Translated);
+        Assert.Equal(1, run.Runtime.ProgressSnapshot.SessionNewlyTranslatedLines);
+        Assert.Equal(100, run.Runtime.ProgressSnapshot.CompletionPercent);
+        var saved = run.ReadSaved();
+        Assert.True(saved.TryGet("en", "zh-CN", "dialogue", "", text, out var dialogue));
+        Assert.Equal("已校订第0行。", dialogue);
+        Assert.True(saved.TryGet("en", "zh-CN", "menu", "", text, out var menu));
+        Assert.Equal("跟我回家。", menu);
+    }
+
+    [Fact]
+    public async Task AlreadyCachedMixedKindsSkipWorkerAndKeepSessionNewCountAtZero()
+    {
+        const string text = "Follow me home.";
+        CatalogEntry[] rows = [Line(0, text), Line(1, text) with { Kind = "menu" }, Line(2, text)];
+        await using var run = new Session(rows, (_,_,_,_,_,_) => throw new InvalidOperationException(), cached:2);
+        var result = await run.End();
+        Assert.False(result.HasError);
+        Assert.Equal(0, run.Calls);
+        Assert.Equal(2, result.TotalLines);
+        Assert.Equal(2, result.CompletedLines);
+        Assert.Equal(2, run.Runtime.ActivitySnapshot.Catalog.Cached);
+        Assert.Equal(0, run.Runtime.ProgressSnapshot.SessionNewlyTranslatedLines);
+    }
+
+    [Fact]
+    public async Task LooseBytecodeAliasesDoNotReopenAlreadyTranslatedSourceDialogue()
+    {
+        const string text = "Follow me home.";
+        CatalogEntry[] rows = [Line(0, text),
+            new("script", text, "compiled:story.rpyc", "game/story.rpyc", "pickle@0xA"),
+            new("ui", text, "compiled:story.rpyc", "game/story.rpyc", "pickle@0xB"),
+            new("ui", text, "compiled-literal:story.rpyc:", "game/story.rpyc", "pickle@0xC/literal:1")];
+        await using var run = new Session(rows, (_,_,_,_,_,_) => throw new InvalidOperationException(), cached:1);
+        var result = await run.End();
+        Assert.False(result.HasError);
+        Assert.Equal(1, result.TotalLines);
+        Assert.Equal(1, result.CompletedLines);
+        Assert.Equal(0, run.Calls);
+    }
+
+    [Theory]
+    [InlineData("pickle@0xA/marked:1", "compiled-marked", "Follow me home.")]
+    [InlineData("pickle@0xB/literal:1", "compiled-literal:story.rpyc:", "An unrelated label.")]
+    public async Task MarkedAndUniqueBytecodeLabelsStillReachTheWorker(string node, string context, string label)
+    {
+        CatalogEntry[] rows = [Line(0, "Follow me home."), new("ui", label, context, "game/story.rpyc", node)];
+        await using var run = new Session(rows, (inputs, _, complete, _, _, _) =>
+        {
+            Assert.Equal(label, Assert.Single(Assert.Single(inputs).Texts));
+            complete(0, ["显示界面文字。"], null);
+            return Task.CompletedTask;
+        }, cached:1);
+        var result = await run.End();
+        Assert.False(result.HasError);
+        Assert.Equal(2, result.TotalLines);
+        Assert.Equal(1, run.Calls);
+    }
+
+    [Fact]
     public async Task LaterWholeChapterCanSatisfyAnEarlierFailureWithTheSameOriginal()
     {
         CatalogEntry[] rows = [Line(0,"Please wait."), Line(1,"Please wait.","next"), Line(2,"Good morning.","next")];

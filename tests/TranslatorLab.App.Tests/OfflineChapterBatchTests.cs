@@ -22,6 +22,51 @@ public sealed class OfflineChapterBatchTests
         JsonSerializer.Serialize(new { type="chapter", id="g", index, texts });
     private static string Report(int index, int done) =>
         JsonSerializer.Serialize(new { type="progress", id="g", index, done });
+    private static string Generation(int index, int seq) =>
+        JsonSerializer.Serialize(new { type="generation", id="g", index, seq });
+
+    [Fact]
+    public async Task RollingGenerationRenewsActivityWithoutRepeatingProgressOrConsumingASlot()
+    {
+        using var request = JsonDocument.Parse(OfflineWorkerClient.EncodeChapters("g",
+            [new OfflineChapterInput(["One", "Two"], "")], new(), live:false, rolling:true));
+        Assert.True(request.RootElement.GetProperty("report_generation").GetBoolean());
+        int generation = 0, refills = 0;
+        var progress = new List<int>();
+        var completed = new List<int>();
+        var count = await OfflineWorkerClient.ReadChaptersAsync("g", [2],
+            Frames(Progress, Generation(0, 1), Generation(0, 2), Success, Generation(1, 1),
+                Chapter(1, "丙"), Complete),
+            (slot, _, _) => completed.Add(slot), default, progress:(_, n) => progress.Add(n),
+            refill:_ => ++refills == 1 ? new OfflineChapterInput(["Three"], "") : null,
+            write:_ => Task.CompletedTask, capacity:1, reportActivity:true, generated:() => generation++);
+        Assert.Equal(3, generation);
+        Assert.Equal(new[] { 1 }, progress);
+        Assert.Equal(new[] { 0, 0 }, completed);
+        Assert.Equal(2, count);
+        Assert.Equal(2, refills);
+    }
+
+    [Fact]
+    public async Task OnlyNegotiatedSequentialGenerationFromPendingJobsCanRenewActivity()
+    {
+        var first = Generation(0, 1);
+        foreach (var invalid in new[] { Frames(Generation(0, 0)), Frames(Generation(0, 2)),
+            Frames(Generation(1, 1)), Frames(first, first), Frames(first, Progress, first),
+            Frames(Success, first), Frames(first, """{"id":"g","error":"INPUT_LIMIT"}""") })
+            await Assert.ThrowsAsync<TranslationProviderException>(() => OfflineWorkerClient.ReadChaptersAsync(
+                "g", [2], invalid, (_, _, _) => { }, default, refill:_ => null,
+                write:_ => Task.CompletedTask, reportActivity:true, generated:() => { }));
+        await Assert.ThrowsAsync<TranslationProviderException>(() => OfflineWorkerClient.ReadChaptersAsync(
+            "g", [2], Frames(first), (_, _, _) => Assert.Fail(), default, live:true));
+        using var stop = new CancellationTokenSource();
+        int calls = 0;
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => OfflineWorkerClient.ReadChaptersAsync(
+            "g", [2], Frames(first, Generation(0, 2), Success, Cancelled),
+            (_, _, _) => Assert.Fail(), stop.Token, refill:_ => null, write:_ => Task.CompletedTask,
+            reportActivity:true, generated:() => { calls++; stop.Cancel(); }));
+        Assert.Equal(1, calls);
+    }
 
     [Fact]
     public async Task SingleInitialAndRefillFramesCarryKnownPositionsWithoutRemovingRows()
@@ -540,7 +585,7 @@ public sealed class OfflineChapterBatchTests
         async Task<JsonDocument> Read()
         {
             if (++reads == 1) return JsonDocument.Parse(Progress);
-            await tail.Task;
+            await tail.Task.ConfigureAwait(false);
             return JsonDocument.Parse(reads == 2 ? Success : Cancelled);
         }
         var request = OfflineWorkerClient.RunGroupAsync(_ =>
