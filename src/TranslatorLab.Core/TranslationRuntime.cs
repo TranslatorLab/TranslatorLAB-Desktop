@@ -204,6 +204,7 @@ internal sealed class TranslationRuntime : IAsyncDisposable
             if (_backgroundWorkStarted != 0) _catalogRunCancellation?.Cancel();
             _coordinator.SetProjectPretranslationEnabled(enabled);
             _coordinator.FollowChapter(enabled ? -1 : _coordinator.AnchorChapter(_projectCatalogAnchor));
+            if (enabled) _coordinator.TrackProjectChapter(_coordinator.AnchorChapter(_projectCatalogAnchor));
             if (_backgroundWorkStarted != 0)
             {
                 if (enabled) _coordinator.ResetProjectBackground();
@@ -247,6 +248,19 @@ internal sealed class TranslationRuntime : IAsyncDisposable
             if (Volatile.Read(ref _disposed) != 0) return;
             var chapter = _coordinator.AnchorChapter(anchor);
             if (!OfflineTranslationEnabled) _coordinator.FollowChapter(chapter);
+            else _coordinator.TrackProjectChapter(chapter);
+            if (OfflineTranslationEnabled && _catalogRunCancellation is { } run
+                && _coordinator.TryFocusActiveChapter(chapter, run.Token))
+            {
+                // An attached offline scan is already translating this chapter.
+                // Follow the new anchor without discarding the other in-flight work.
+                _projectCatalogAnchor = anchor;
+                _projectCatalogCompletedFrontier = anchor.Ordinal;
+                _projectCatalogGeneration = generation;
+                _projectCatalogHoldForUnresolved = false;
+                _projectUnresolvedText = "";
+                return;
+            }
             if (chapter >= 0 && chapter == _coordinator.AnchorChapter(_projectCatalogAnchor))
             {
                 _projectCatalogGeneration = generation;
@@ -905,7 +919,7 @@ internal sealed class TranslationRuntime : IAsyncDisposable
         try
         {
             await PretranslateProjectAsync(entries, _coordinator, _cache, _settings, progress, cancellationToken,
-                    preferredAnchor, restrictToPreferredSourceSuffix)
+                    preferredAnchor, restrictToPreferredSourceSuffix, SessionMode == TranslationSessionMode.LiveAttached)
                 .ConfigureAwait(false);
             await _cache.SavePendingAsync(cancellationToken).ConfigureAwait(false);
             if (restrictToPreferredSourceSuffix)
@@ -942,7 +956,7 @@ internal sealed class TranslationRuntime : IAsyncDisposable
     internal static async Task PretranslateProjectAsync(IReadOnlyList<CatalogEntry> entries,
         TranslationCoordinator coordinator, TranslationCache cache, AppSettings settings,
         IProgress<string>? progress, CancellationToken cancellationToken, CatalogSourceAnchor? preferredAnchor = null,
-        bool restrictToPreferredSourceSuffix = false)
+        bool restrictToPreferredSourceSuffix = false, bool liveSession = false)
     {
         var index = new CatalogSourceBatchIndex(entries);
         var ordered = new List<(CatalogEntry Entry, GameTranslationContext Context)>();
@@ -963,6 +977,13 @@ internal sealed class TranslationRuntime : IAsyncDisposable
                 cancellationToken.ThrowIfCancellationRequested();
                 var entry = source.Entries[position] with { Text = TextIdentity.Canonicalize(source.Entries[position].Text) };
                 if (!seen.Add(TextIdentity.Canonicalize(entry.Text))) continue;
+                if (coordinator.CanGroupLocalWork && coordinator.ChapterNumber(entry) >= 0)
+                {
+                    // A story prompt already includes every line. Do not also
+                    // construct per-line history strings for tens of thousands of rows.
+                    ordered.Add((entry, new GameTranslationContext(Kind: entry.Kind)));
+                    continue;
+                }
                 var insertion = Array.BinarySearch(dialoguePositions, position);
                 var previousEnd = insertion >= 0 ? insertion : ~insertion;
                 var followingStart = insertion >= 0 ? insertion + 1 : ~insertion;
@@ -1014,6 +1035,25 @@ internal sealed class TranslationRuntime : IAsyncDisposable
         // inventory, menus and other text without a script boundary.
         var groups = pending.GroupBy(item => coordinator.ChapterNumber(item.Entry))
             .Where(g => g.Key >= 0).OrderBy(g => g.Key < startChapter).ThenBy(g => g.Key).ToArray();
+        if (coordinator.CanGroupLocalWork)
+        {
+            var byNumber = groups.ToDictionary(g => g.Key, g => g.Select(x => x.Entry).ToArray());
+            void Finished(int number, IReadOnlyList<CatalogEntry>? ui)
+            {
+                foreach (var entry in ui ?? byNumber[number])
+                {
+                    if (CacheSatisfiesProvider(cache, coordinator.ConfiguredResultQuality, settings.SourceLanguage,
+                        settings.TargetLanguage, entry.Kind, coordinator.NativeIdentityContext(entry.Kind), entry.Text))
+                        translated++;
+                    else failed++;
+                }
+                ReportCatalogProgress(progress, ordered.Count, translated, cached, failed);
+            }
+            await coordinator.RunCatalogGroupsAsync(groups.Select(g => g.Key),
+                pending.Where(item => coordinator.ChapterNumber(item.Entry) < 0), liveSession,
+                Finished, cancellationToken).ConfigureAwait(false);
+            return;
+        }
         foreach (var group in groups)
         {
             cancellationToken.ThrowIfCancellationRequested();

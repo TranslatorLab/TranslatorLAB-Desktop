@@ -47,9 +47,8 @@ class DynamicBatchTests(unittest.TestCase):
             self.assertEqual(['QX71号门', '让ZXVA等一会儿', '米拉'], self.run_batch())
             self.assertEqual(1,call.call_count)
             prompt = call.call_args.args[1]
-            self.assertIn('Mira = 米拉',prompt)
-            self.assertIn('At the station.',prompt)
-            self.assertIn('001 界面；002 选项；003 姓名',prompt)
+            self.assertEqual('简体中文：',prompt.splitlines()[0])
+            self.assertEqual(4,len(prompt.splitlines()))
             self.assertTrue(prompt.endswith('001|Gate QX71\n002|Ask ZXVA to wait\n003|Mira'))
 
     def test_bad_response_retries_all_rows_without_mixing_generations(self):

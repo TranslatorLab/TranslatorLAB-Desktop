@@ -26,7 +26,7 @@ internal sealed partial class TranslationCoordinator
     private int _routeFrontier = -1;
 
     internal void AttachChapters(IReadOnlyList<CatalogEntry> entries, string directory, GameEngineKind engine,
-        ChapterSubmit? submit = null)
+        ChapterSubmit? submit = null, GroupSubmit? submitGroup = null)
     {
         _submitChapter = submit ?? ((_provider is ResilientTranslationProvider wrapped ? wrapped.Inner : _provider) switch
         {
@@ -35,6 +35,10 @@ internal sealed partial class TranslationCoordinator
             _ => null
         });
         if (_submitChapter is null) return;
+        _submitGroup = submitGroup;
+        if (submit == null && submitGroup == null &&
+            (_provider is ResilientTranslationProvider resilient ? resilient.Inner : _provider) is OfflineTranslationProvider hy)
+            _submitGroup = hy.TranslateChaptersAsync;
         _chapterDirectory = directory;
         _chapters = new StoryChapterIndex(entries, engine).Chapters;
         for (int n = 0; n < _chapters.Count; n++)
@@ -81,6 +85,7 @@ internal sealed partial class TranslationCoordinator
                 (chapter < 0 || _routeCancellation != null || _routeFrontier == _chapters.Count)) return;
             var previousNumber = _currentChapter;
             Volatile.Write(ref _currentChapter, chapter);
+            if (_routeCancellation is not null && TryFocusActiveChapter(chapter, _routeCancellation.Token)) return;
             if (chapter >= 0 && previousNumber >= 0 && chapter > previousNumber
                 && chapter <= Volatile.Read(ref _routeFrontier) && _routeCancellation is not null) return;
             _routeCancellation?.Cancel();
@@ -94,13 +99,20 @@ internal sealed partial class TranslationCoordinator
                 try
                 {
                     await previous.ConfigureAwait(false);
-                    for (int i = chapter; i < _chapters.Count; i++)
+                    if (CanGroupLocalWork)
+                    {
+                        await RunCatalogGroupsAsync(Enumerable.Range(chapter, _chapters.Count - chapter), [], true,
+                            (_, _) => { }, cts.Token).ConfigureAwait(false);
+                    }
+                    else for (int i = chapter; i < _chapters.Count; i++)
                     {
                         cts.Token.ThrowIfCancellationRequested();
                         Volatile.Write(ref _routeFrontier, i);
                         if (!await EnsureChapterAsync(i, cts.Token).ConfigureAwait(false)) return;
                     }
-                    if (!cts.IsCancellationRequested) Volatile.Write(ref _routeFrontier, _chapters.Count);
+                    lock (_chapterRouteGate)
+                        if (ReferenceEquals(_routeCancellation, cts) && !cts.IsCancellationRequested)
+                            Volatile.Write(ref _routeFrontier, _chapters.Count);
                 }
                 catch (OperationCanceledException) when (cts.IsCancellationRequested) { }
                 catch (Exception ex) { StatusChanged?.Invoke("章节预翻译已停止。" + ex.Message); }
@@ -185,14 +197,30 @@ internal sealed partial class TranslationCoordinator
     // second model turn. A partial hit still contributes every line as context.
     internal async Task<bool> EnsureChapterAsync(int number, CancellationToken token, bool live = false)
     {
-        if (live && Volatile.Read(ref _runningChapter) is { } other && other.Number != number)
-        {
-            try { other.Cancellation.Cancel(); }
-            catch (ObjectDisposedException) { /* The other producer just finished. */ }
-        }
         while (true)
         {
-            await _chapterGate.WaitAsync(token).ConfigureAwait(false);
+            token.ThrowIfCancellationRequested();
+            if (Volatile.Read(ref _activeGroup) is { } active)
+            {
+                if (active.Chapters.TryGetValue(number, out var waiter))
+                {
+                    try { return await waiter.Task.WaitAsync(token).ConfigureAwait(false); }
+                    catch (OperationCanceledException) when (!token.IsCancellationRequested) { }
+                }
+                else if (live) active.Interrupt();
+            }
+            if (live && Volatile.Read(ref _runningChapter) is { } other && other.Number != number)
+            {
+                try { other.Cancellation.Cancel(); }
+                catch (ObjectDisposedException) { }
+            }
+            // A group may acquire the writer before publishing its chapter map.
+            // Recheck during admission so the visible waiter can join its slot.
+            if (live && CanGroupLocalWork)
+            {
+                if (!await _chapterGate.WaitAsync(25, token).ConfigureAwait(false)) continue;
+            }
+            else await _chapterGate.WaitAsync(token).ConfigureAwait(false);
             using var slice = CancellationTokenSource.CreateLinkedTokenSource(token);
             try
             {
@@ -230,7 +258,7 @@ internal sealed partial class TranslationCoordinator
             if (!chapter.Any(Missing)) return true;
             token.ThrowIfCancellationRequested();
             // Give the completed ring a paint frame before the next resets it.
-            var delay = 250 - (Environment.TickCount64 - _lastChapterFinished);
+            var delay = CanGroupLocalWork ? 0 : 250 - (Environment.TickCount64 - _lastChapterFinished);
             if (delay > 0) await Task.Delay((int)delay, token).ConfigureAwait(false);
             var lines = MaskChapter(chapter);
             var total = lines.Length;
@@ -242,34 +270,10 @@ internal sealed partial class TranslationCoordinator
                 if (!token.IsCancellationRequested && done >= 0 && done < total)
                     ChapterProgress.Write(_chapterDirectory, done, total);
             }
-            var result = await _submitChapter!(lines.Select(l => l.Masked).ToArray(), ChapterTerms(lines),
+            var result = await _submitChapter!(lines.Select(l => l.Masked).ToArray(), CanGroupLocalWork ? "" : ChapterTerms(lines),
                 _settings, Progress, token).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
-            if (result.Count != total) throw new InvalidDataException("行数不符，整章未写入。");
-            var restored = new string[total];
-            for (int i = 0; i < total; i++)
-            {
-                var row = lines[i];
-                restored[i] = RestoreChapterLine(row, result[i], i + 1);
-                if (!NativeLine(row.Source) && !_cache.CanPublishChapterLine(_settings.SourceLanguage, _settings.TargetLanguage,
-                        row.Entry.Kind, layer, row.Source, restored[i]))
-                    throw new InvalidDataException($"第 {i + 1} 行包含无效译文，整章未写入。");
-            }
-            lock (_focusScheduleGate)
-            {
-                token.ThrowIfCancellationRequested();
-                if (layer != NativeIdentityContext("dialogue")) return false;
-                for (int i = 0; i < total; i++)
-                {
-                    var row = lines[i];
-                    if (NativeLine(row.Source)) continue;
-                    var published = _cache.Publish(_settings.SourceLanguage, _settings.TargetLanguage, row.Entry.Kind,
-                        layer, row.Source, restored[i], TranslationResultQuality.MachineDraft, replaceEqualQuality: false);
-                    if (published.TextChanged) Interlocked.Increment(ref _translated);
-                }
-            }
-            ScheduleCacheSave();
-            if (chapter.Any(Missing)) throw new InvalidDataException("部分译文未达到缓存要求。");
+            CommitChapter(lines, result, layer, token);
             _lastChapterFinished = Environment.TickCount64;
             ChapterProgress.Write(_chapterDirectory, total, total);
             began = false;
@@ -288,6 +292,36 @@ internal sealed partial class TranslationCoordinator
         {
             if (began) ChapterProgress.Clear(_chapterDirectory);
         }
+    }
+
+    private void CommitChapter(ChapterLine[] lines, IReadOnlyList<string> result, string layer, CancellationToken token)
+    {
+        var total = lines.Length;
+        if (result.Count != total) throw new InvalidDataException("行数不符，整章未写入。");
+        var restored = new string[total];
+        for (int i = 0; i < total; i++)
+        {
+            var row = lines[i];
+            restored[i] = RestoreChapterLine(row, result[i], i + 1);
+            if (!NativeLine(row.Source) && !_cache.CanPublishChapterLine(_settings.SourceLanguage, _settings.TargetLanguage,
+                    row.Entry.Kind, layer, row.Source, restored[i]))
+                throw new InvalidDataException($"第 {i + 1} 行包含无效译文，整章未写入。");
+        }
+        lock (_focusScheduleGate)
+        {
+            token.ThrowIfCancellationRequested();
+            if (layer != NativeIdentityContext("dialogue")) throw new InvalidDataException("当前游戏语言已切换。");
+            for (int i = 0; i < total; i++)
+            {
+                var row = lines[i];
+                if (NativeLine(row.Source)) continue;
+                var published = _cache.Publish(_settings.SourceLanguage, _settings.TargetLanguage, row.Entry.Kind,
+                    layer, row.Source, restored[i], TranslationResultQuality.MachineDraft, replaceEqualQuality: false);
+                if (published.TextChanged) Interlocked.Increment(ref _translated);
+            }
+        }
+        ScheduleCacheSave();
+        if (lines.Any(row => MissingLine(row.Entry, layer))) throw new InvalidDataException("部分译文未达到缓存要求。");
     }
 
     private async Task<IReadOnlyDictionary<string, string>> TranslateWithRepairAsync(
@@ -322,6 +356,22 @@ internal sealed partial class TranslationCoordinator
                     results[request.Id] = item.Context == layer ? hit.Text :
                         _cache.Publish(_settings.SourceLanguage, _settings.TargetLanguage, item.Kind, item.Context,
                             item.SourceText, hit.Text, hit.Quality, replaceEqualQuality:false).Translation;
+                }
+            }
+            // A verified foreground chapter can be delivered while unrelated
+            // UI or later chapters are still queued in this same live batch.
+            if (CanGroupLocalWork && protectedItems.Count > group.Count() &&
+                group.Any(r => r.Item.Priority == RequestPriority.Live && results.ContainsKey(r.Id)))
+            {
+                await _cache.SavePendingAsync(cancellationToken).ConfigureAwait(false);
+                lock (_focusScheduleGate)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (layer != NativeIdentityContext("dialogue")) continue;
+                    foreach (var row in group)
+                        if (row.Item.Priority == RequestPriority.Live && results.TryGetValue(row.Id, out var text)
+                            && CanDeliverAttempt(row, batchPriority, focusGeneration, batchAttempt))
+                            Complete(row.Key, row.Item, text);
                 }
             }
         }

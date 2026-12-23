@@ -6,10 +6,10 @@
     <Nullable>disable</Nullable>
     <AssemblyName>TranslatorLab.UnityPlugin</AssemblyName>
     <RootNamespace>TranslatorLab.UnityPlugin</RootNamespace>
-    <Version>1.4.143</Version>
-    <AssemblyVersion>1.4.143.0</AssemblyVersion>
-    <FileVersion>1.4.143.0</FileVersion>
-    <InformationalVersion>1.4.143-project-workspace</InformationalVersion>
+    <Version>1.4.144</Version>
+    <AssemblyVersion>1.4.144.0</AssemblyVersion>
+    <FileVersion>1.4.144.0</FileVersion>
+    <InformationalVersion>1.4.144-project-workspace</InformationalVersion>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
   </PropertyGroup>
 

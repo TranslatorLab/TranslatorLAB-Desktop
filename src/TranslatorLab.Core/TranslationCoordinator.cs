@@ -502,7 +502,11 @@ internal sealed partial class TranslationCoordinator : IAsyncDisposable
         var handle = RequestWithStateCore(kind, sourceText, context, speakerKey, speakerDisplay, nodeId,
             branchPath, priority, focusGeneration, catalogContext, admissionCancellationToken);
         if (priority == RequestPriority.Live && handle.Disposition is not (RequestDisposition.Stopped or RequestDisposition.Rejected))
+        {
+            if (handle.Disposition != RequestDisposition.CacheHit)
+                PrioritizeVisible(kind, sourceText, branchPath, nodeId);
             PreemptProjectBackground();
+        }
         return handle;
     }
 
@@ -878,6 +882,7 @@ internal sealed partial class TranslationCoordinator : IAsyncDisposable
             kind,
             context,
             sourceText);
+        string branch, node;
         lock (_focusScheduleGate)
         {
             if (!_pending.TryGetValue(key, out var pending))
@@ -891,8 +896,10 @@ internal sealed partial class TranslationCoordinator : IAsyncDisposable
             {
                 EnsureEnqueued(Snapshot(key, pending));
             }
-
+            branch = pending.BranchPath;
+            node = pending.NodeId;
         }
+        PrioritizeVisible(kind, sourceText, branch, node);
         PreemptProjectBackground();
         return true;
     }

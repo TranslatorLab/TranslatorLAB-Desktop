@@ -1,5 +1,10 @@
 # TranslatorLAB 边玩边译 · Ren'Py & RPG Maker Game Translator
 
+> [并行整章翻译测试版 · Parallel chapter translation preview · v1.4.144-rc.1](https://github.com/TranslatorLab/TranslatorLAB-Desktop/releases/tag/v1.4.144-rc.1)
+>
+> 请解压到独立目录测试。以下下载链接指向正式版。
+> Extract the preview into a separate folder. The download below is the stable release.
+
 ## [⬇ 下载 Windows 版 · Download for Windows](https://github.com/TranslatorLab/TranslatorLAB-Desktop/releases/latest/download/TranslatorLAB-Windows-x64.zip)
 
 **免费 · Windows 10 / 11 x64 · ZIP 810 MB · v1.4.143**　[备用下载页 · Releases](https://github.com/TranslatorLab/TranslatorLAB-Desktop/releases/latest)
