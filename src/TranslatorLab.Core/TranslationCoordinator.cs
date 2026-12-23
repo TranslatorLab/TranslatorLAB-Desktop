@@ -358,6 +358,8 @@ internal sealed partial class TranslationCoordinator : IAsyncDisposable
     }
     internal string NativeIdentityContext(string kind, string context = "")
     {
+        if (AdapterCatalog is { } adapter && string.IsNullOrEmpty(context) && kind is "ui" or "dialogue")
+            return adapter.Context;
         var language = Volatile.Read(ref _nativeContextLanguage);
         return TranslationCache.IdentityContext(kind, language is null || RenPyNativeLanguageContext.TryRead(context, out _, out _)
             ? context : RenPyNativeLanguageContext.Scope(language, context));
@@ -632,7 +634,8 @@ internal sealed partial class TranslationCoordinator : IAsyncDisposable
                 kind,
                 context,
                 sourceText,
-                out var cached))
+                out var cached)
+            || TryAdapterDraft(kind, context, sourceText, out cached))
         {
             Interlocked.Increment(ref _cacheHits);
             if (cached.Quality >= RequiredResultQuality)

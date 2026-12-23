@@ -22,6 +22,7 @@ internal interface IOfflineProjectSession : IAsyncDisposable
 // No dispatcher or provider dependency. Tests can advance a synthetic monotonic clock.
 internal sealed class OfflineProjectQueue
 {
+    internal Action<OfflineTranslationSnapshot>? OnProgress { get; init; }
     internal TimeSpan IdleLimit { get; init; } = TimeSpan.FromMinutes(5);
     internal TimeSpan ReleaseLimit { get; init; } = TimeSpan.FromSeconds(30);
     internal TimeSpan StopGrace { get; init; } = TimeSpan.FromSeconds(5);
@@ -124,6 +125,7 @@ internal sealed class OfflineProjectQueue
         {
             stop.ThrowIfCancellationRequested();
             var p = session.Progress;
+            OnProgress?.Invoke(p);
             if (p.WasCancelled || !p.Enabled && !p.IsFinished) return OfflineProjectOutcome.Paused;
             if (p.IsFinished && p.TotalLines <= 0) return OfflineProjectOutcome.Empty;
             if (p.HasError) return OfflineProjectOutcome.Failed;
@@ -144,6 +146,68 @@ internal sealed class OfflineProjectQueue
             else if (Timestamp() - lastChange >= IdleLimit.TotalMilliseconds)
                 return OfflineProjectOutcome.Stalled;
             await Poll(stop);
+        }
+    }
+}
+
+// A bounded, replace-only diagnostic for unattended runs. No names, paths,
+// provider responses, script text or translations. Never used to infer a hit.
+internal sealed class OfflineQueueReport(string directory, int total)
+{
+    private readonly DateTimeOffset _start = DateTimeOffset.UtcNow;
+    private readonly List<object> _attempts = [];
+    private long _updated;
+    private string? _current;
+    private bool _retry;
+    private OfflineTranslationSnapshot? _progress;
+
+    internal void Start(GameProject project, bool retry)
+    {
+        _current = project.Id;
+        _retry = retry;
+        _progress = null;
+        Save("Running");
+    }
+
+    internal void Progress(OfflineTranslationSnapshot progress)
+    {
+        _progress = progress;
+        if (Environment.TickCount64 - _updated >= 15_000) Save("Running");
+    }
+
+    internal void End(OfflineProjectResult result)
+    {
+        _attempts.Add(new { id = result.Project.Id, retry = result.Retry, outcome = result.Outcome.ToString(),
+            finished = DateTimeOffset.UtcNow, progress = _progress });
+        _progress = null;
+        _current = null;
+        Save("Running");
+    }
+
+    internal void Finish(bool stopped) => Save(stopped ? "Stopped" : "Ended");
+
+    private void Save(string state)
+    {
+        _updated = Environment.TickCount64;
+        string? temp = null;
+        try
+        {
+            Directory.CreateDirectory(directory);
+            var path = Path.Combine(directory, "offline-queue.json");
+            var bytes = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                started = _start, updated = DateTimeOffset.UtcNow, total, state,
+                current = _current, retry = _retry, progress = _progress, attempts = _attempts
+            });
+            temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            File.WriteAllBytes(temp, bytes);
+            File.Move(temp, path, true);
+            temp = null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            // A missing diagnostic must not prevent translation or durable cache saves.
+            if (temp != null) { try { File.Delete(temp); } catch { } }
         }
     }
 }

@@ -81,6 +81,15 @@ internal static class RuntimeTextTemplate
                 noMoreTagEnds = true;
             }
 
+            // Runtime misses may already contain the normalized UI key. Do
+            // not turn digits in a second pass over {{size=+40}} into slots.
+            var escapedTagLength = ReadDoubledRenPyTag(actualText, index);
+            if (escapedTagLength != 0)
+            {
+                builder.Append(actualText, index, escapedTagLength);
+                index += escapedTagLength;
+                continue;
+            }
             if (TryAppendExistingTemplateToken(builder, actualText, ref index))
             {
                 continue;
@@ -89,7 +98,7 @@ internal static class RuntimeTextTemplate
             // Ren'Py tags carry numeric colours, sizes, timing and asset names.
             // Those numbers are syntax, not changing values in the displayed text.
             if (actualText[index] == '{' && index + 1 < actualText.Length
-                && (char.IsLetter(actualText[index + 1]) || actualText[index + 1] is '/' or '='))
+                && (char.IsLetter(actualText[index + 1]) || actualText[index + 1] is '/' or '=' or '#'))
             {
                 var tagEnd = actualText.IndexOf('}', index + 1);
                 if (tagEnd >= 0)
@@ -131,6 +140,37 @@ internal static class RuntimeTextTemplate
 
         template = builder.ToString();
         return true;
+    }
+
+    // UI templates double literal braces. A plain Ren'Py "{{" also escapes
+    // prose, so require both closers and a known tag or translation identifier.
+    internal static int ReadDoubledRenPyTag(string text, int start)
+    {
+        if (start + 4 >= text.Length || text[start] != '{' || text[start + 1] != '{') return 0;
+        var body = start + 2;
+        var end = body;
+        while (end < text.Length && text[end] is not ('{' or '}' or '\r' or '\n')) end++;
+        if (end == body || end + 1 >= text.Length || text[end] != '}' || text[end + 1] != '}') return 0;
+        var length = end + 2 - start;
+        if (text[body] == '#')
+        {
+            if (body + 1 == end) return 0;
+            for (int i = body + 1; i < end; i++)
+                if (!char.IsLetterOrDigit(text[i]) && text[i] is not ('_' or '-' or '.')) return 0;
+            return length;
+        }
+        var equal = text.IndexOf('=', body, end - body);
+        if (equal == end - 1) return 0;
+        var name = text.Substring(body, (equal < 0 ? end : equal) - body);
+        var valid = equal >= 0
+            ? name is "color" or "size" or "alpha" or "font" or "outlinecolor" or "cps" or "k"
+                or "a" or "image" or "alt" or "space" or "vspace" or "w" or "p" or "nw"
+            : name is "b" or "i" or "u" or "s" or "plain" or "rb" or "rt" or "art" or "noalt"
+                or "w" or "p" or "nw" or "fast" or "done" or "clear"
+                or "/b" or "/i" or "/u" or "/s" or "/plain" or "/rb" or "/rt" or "/art" or "/noalt"
+                or "/color" or "/size" or "/alpha" or "/font" or "/outlinecolor" or "/cps"
+                or "/k" or "/a" or "/alt";
+        return valid ? length : 0;
     }
 
     public static bool TryMatch(
@@ -278,6 +318,12 @@ internal static class RuntimeTextTemplate
         return TryMatch(sourceTemplate, actualText, out var captures)
                && TryRender(translatedTemplate, captures, out result);
     }
+
+    // A stray closing brace makes a translated UI key unusable even when
+    // every visible control and numbered slot is still present.
+    internal static bool PreservesNumericTemplate(string source, string translation) =>
+        !TryParseTemplate(source, out _, out var count) || count == 0
+        || TryParseTemplate(translation, out _, out var translatedCount) && translatedCount == count;
 
     private static bool TryParseTemplate(
         string template,

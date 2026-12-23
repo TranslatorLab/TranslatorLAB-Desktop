@@ -71,16 +71,23 @@ public partial class MainWindow
     {
         await Task.Yield(); // Publish the stop owner before opening any project.
         string? failure = null;
+        var report = new OfflineQueueReport(System.IO.Path.Combine(TestUserDataProfile.LocalRoot, "diagnostics"), projects.Length);
         try
         {
             RefreshRemovalButtons();
-            await new OfflineProjectQueue().RunAsync(projects, OpenQueuedProjectAsync, BeginQueuedProject,
-                EndQueuedProject, stop.Token);
+            await new OfflineProjectQueue { OnProgress = report.Progress }.RunAsync(projects, OpenQueuedProjectAsync,
+                (project, retry, number, total) =>
+                {
+                    report.Start(project, retry);
+                    BeginQueuedProject(project, retry, number, total);
+                },
+                result => { report.End(result); EndQueuedProject(result); }, stop.Token);
         }
         catch (Exception e) { failure = e.Message; }
         finally
         {
             var stopped = stop.IsCancellationRequested;
+            report.Finish(stopped || failure != null);
             _allOfflineCancellation = null;
             _allOfflineTask = null;
             stop.Dispose();

@@ -48,7 +48,11 @@ class GpuPoolTests(unittest.TestCase):
         self.assertEqual([('MIG-abc',0,0)],w.visible_cards(data,'MIG-abc'))
         tiers = [w.card_plan(n*1024,(n-1)*1024) for n in [4,6,8,12,16,24,32,48,96]]
         self.assertEqual([8,16,32,56,64,80,96,112,128],[p[1] for p in tiers])
-        self.assertEqual(32768,tiers[2][0])
+        self.assertEqual(49152,tiers[2][0])
+        # A display-heavy desktop still falls back on the same 8 GiB card.
+        self.assertEqual(32768,w.card_plan(8192,5759)[0])
+        self.assertEqual(49152,w.card_plan(8192,5760)[0])
+        self.assertEqual(16384,w.card_plan(8192,4096)[0])
         self.assertEqual(8,w.card_plan(98304,3000)[1])
         self.assertLessEqual(tiers[-1][0],163840)
 

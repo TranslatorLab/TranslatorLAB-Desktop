@@ -243,9 +243,10 @@ internal sealed class TranslationRuntime : IAsyncDisposable
                 await previous.ConfigureAwait(false);
                 if (runCancellation.IsCancellationRequested) return;
                 if (offline) await RunProjectPretranslationAsync(_catalogEntries!, preferredAnchor,
-                    SessionMode == TranslationSessionMode.LiveAttached && (preferredAnchor is not null || _projectCatalogHoldForUnresolved),
+                    _coordinator.AdapterCatalog is null && SessionMode == TranslationSessionMode.LiveAttached
+                        && (preferredAnchor is not null || _projectCatalogHoldForUnresolved),
                     runCancellation.Token).ConfigureAwait(false);
-                else if (!previous.IsCompletedSuccessfully || previous == Task.CompletedTask)
+                else if (_coordinator.AdapterCatalog is null && (!previous.IsCompletedSuccessfully || previous == Task.CompletedTask))
                     await RunCatalogPretranslationAsync(_catalogEntries!, runCancellation.Token).ConfigureAwait(false);
             }
             finally
@@ -409,8 +410,7 @@ internal sealed class TranslationRuntime : IAsyncDisposable
         progress?.Report(offline ? "正在读取项目脚本并准备离线预翻译…" : "正在识别游戏并准备文字桥；扫描完成即启动游戏，目录翻译随后在后台继续…");
         var game = GameDetector.Detect(settings.GameExecutable);
         if (!offline) GameLaunchPreflight.Validate(game);
-        if (offline && game.Engine is GameEngineKind.Godot or GameEngineKind.UnityIl2Cpp)
-            throw new InvalidOperationException("此游戏的翻译在运行时读取当前画面，请使用开始游戏翻译。");
+        var bridgeOnlyEngine = game.Engine is GameEngineKind.Godot or GameEngineKind.UnityIl2Cpp;
         progress?.Report("正在检查游戏版本与本地资料库…");
         GameLibrary.CheckGame(game);
         using var indexLease = GameLibrary.LockIndex(game.ExecutablePath);
@@ -421,6 +421,9 @@ internal sealed class TranslationRuntime : IAsyncDisposable
             return result;
         }, cancellationToken).ConfigureAwait(false);
         var dataDirectory = library.Data;
+        var adapter = bridgeOnlyEngine ? StaticAdapterCatalog.For(game, settings, dataDirectory) : null;
+        if (offline && bridgeOnlyEngine && adapter == null)
+            throw new InvalidOperationException("当前游戏版本或源语言仅支持运行时读取文字，请使用开始游戏翻译。");
         FileStream? startupWriterLease = null;
         Process? existingGameProcess = null;
         try
@@ -479,7 +482,7 @@ internal sealed class TranslationRuntime : IAsyncDisposable
             cache,
             provider,
             settings,
-            timeline: timeline);
+            timeline: timeline) { AdapterCatalog = adapter };
         var server = new BridgeServer(
             coordinator,
             previousSession?.BridgePort ?? 0,
@@ -570,9 +573,21 @@ internal sealed class TranslationRuntime : IAsyncDisposable
                         Counts: counts));
             }, settings.SourceLanguage, sourceLayer, dataDirectory);
             progress?.Report(offline ? "正在读取游戏目录、封包与程序集；无需启动游戏…" : "正在快速扫描游戏目录、封包与程序集；扫描完成即启动游戏，不等待全量翻译…");
-            var catalogEntries = languagePlan?.RuntimeOnly == true || game.Engine is GameEngineKind.Godot or GameEngineKind.UnityIl2Cpp
-                ? Array.Empty<CatalogEntry>()
-                : await scanner.ScanAsync(game, cancellationToken).ConfigureAwait(false);
+            IReadOnlyList<CatalogEntry> catalogEntries = [];
+            if (adapter is not null)
+            {
+                try
+                {
+                    catalogEntries = await Task.Run(() => adapter.Read(game, cancellationToken), cancellationToken)
+                        .ConfigureAwait(false);
+                }
+                catch (Exception ex) when (!offline && ex is not OperationCanceledException)
+                {
+                    progress?.Report("当前版本的静态文字读取失败，保留游戏内实时翻译功能。" + ex.Message);
+                }
+            }
+            else if (!bridgeOnlyEngine && languagePlan?.RuntimeOnly != true)
+                catalogEntries = await scanner.ScanAsync(game, cancellationToken).ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
             CompleteStartupStage(new Dictionary<string, long>(StringComparer.Ordinal)
             {
@@ -595,7 +610,7 @@ internal sealed class TranslationRuntime : IAsyncDisposable
             {
                 ["entries"] = catalogEntries.Count,
             });
-            progress?.Report(game.Engine is GameEngineKind.Godot or GameEngineKind.UnityIl2Cpp
+            progress?.Report(!offline && bridgeOnlyEngine
                 ? "正在准备游戏运行副本，启动后翻译当前画面…"
                 : offline
                     ? $"扫描完成：发现 {catalogEntries.Count} 条目录记录，已保存 {catalogPath}。正在准备离线预翻译…"
@@ -892,7 +907,11 @@ internal sealed class TranslationRuntime : IAsyncDisposable
             // Ren'Py has live capture/route telemetry. Do not occupy its provider
             // slots with the beginning of an unrelated catalog before the first
             // screen arrives. Other engines retain cold scanning until anchored.
-            if (_game.Engine is GameEngineKind.Godot or GameEngineKind.UnityIl2Cpp) return true;
+            if (_game.Engine is GameEngineKind.Godot or GameEngineKind.UnityIl2Cpp)
+            {
+                if (OfflineTranslationEnabled) ScheduleCatalogPretranslation();
+                return true;
+            }
             if (_game.Engine == GameEngineKind.RenPy && !OfflineTranslationEnabled)
                 _coordinator.SuspendColdBackground();
             var catalogEntries = _catalogEntries;

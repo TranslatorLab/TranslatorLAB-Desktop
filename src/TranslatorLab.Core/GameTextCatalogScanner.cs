@@ -2090,8 +2090,11 @@ internal sealed class GameTextCatalogScanner
     internal static bool IsRenPyTranslationOutput(string relativePath)
     {
         var path = relativePath.Replace('\\', '/').TrimStart('/');
-        return path.StartsWith("tl/", StringComparison.OrdinalIgnoreCase)
-            || path.StartsWith("game/tl/", StringComparison.OrdinalIgnoreCase)
+        var dataPath = path.StartsWith("game/", StringComparison.OrdinalIgnoreCase) ? path[5..] : path;
+        return dataPath.StartsWith("tl/", StringComparison.OrdinalIgnoreCase)
+            // Only the two font notices emitted by RenPyNativePackageService.
+            || dataPath.Equals("fonts/live_translator/OFL.txt", StringComparison.OrdinalIgnoreCase)
+            || dataPath.Equals("fonts/live_translator/NotoSans-OFL.txt", StringComparison.OrdinalIgnoreCase)
             || Path.GetFileName(path).StartsWith("zz_live_translator_", StringComparison.OrdinalIgnoreCase)
             || Path.GetFileName(path).StartsWith("zz_translatorlab_", StringComparison.OrdinalIgnoreCase);
     }
@@ -2438,7 +2441,15 @@ internal sealed class GameTextCatalogScanner
                 {
                     try
                     {
-                        var rows = RenPyCompiledDialogue.ReadVisible(pickle, cancellationToken);
+                        List<(string Name,string Body,int Line)>? chats = slot == 1 && pickle.Length <= 512 * 1024
+                            && RenPyCompiledChat.IsCandidate(source) ? [] : null;
+                        var rows = RenPyCompiledDialogue.ReadVisible(pickle, cancellationToken, chatDefinitions:chats);
+                        if (rows.Count == 0 && chats is [var definition] &&
+                            RenPyCompiledChat.Read(source, definition, cancellationToken) is { Count: > 0 } messages)
+                        {
+                            foreach (var message in messages) entries.Add(message);
+                            return;
+                        }
                         if (rows.Count > 0)
                         {
                             structured = new(StringComparer.Ordinal);

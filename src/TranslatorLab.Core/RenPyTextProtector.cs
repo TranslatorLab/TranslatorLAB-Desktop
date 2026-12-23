@@ -1,4 +1,5 @@
 using System.Text;
+using TranslatorLab.Shared;
 
 namespace TranslatorLab.App;
 
@@ -52,7 +53,8 @@ internal static class RenPyTextProtector
                     tokenLength=4;
                 else if (renPySyntax && segment[index] is '[' or '{')
                 {
-                    if (index+1<segment.Length && segment[index+1]==segment[index]) tokenLength=2;
+                    if (index+1<segment.Length && segment[index+1]==segment[index])
+                        tokenLength=segment[index]=='{' ? Math.Max(2,RuntimeTextTemplate.ReadDoubledRenPyTag(segment,index)) : 2;
                     else if (segment[index]=='[') tokenLength=ReadRenPyInterpolationLength(segment,index);
                     else
                     {
@@ -153,7 +155,7 @@ internal static class RenPyTextProtector
     // Ren'Py interpolates expressions before interpreting text tags. Check
     // both without evaluating Python. Manual entries may move expressions,
     // but neither change their multiplicity nor rewrite ordered text tags.
-    internal static bool HasSameRenPyControls(string source, string translation)
+    internal static bool HasSameRenPyControls(string source, string translation, bool checkTemplateTags = true)
     {
         if (source.AsSpan().IndexOfAny('[','{')<0 && translation.AsSpan().IndexOfAny('[','{')<0)
             return true;
@@ -163,6 +165,7 @@ internal static class RenPyTextProtector
         var variables=new Dictionary<string,int>(StringComparer.Ordinal);
         var tags=new List<string>();
         int nextTag=0;
+        bool doubled=false;
         bool Scan(string text,bool original)
         {
             int tagStart=-1;
@@ -190,7 +193,26 @@ internal static class RenPyTextProtector
                 }
                 else if (text[i]=='{')
                 {
-                    if (i+1<text.Length && text[i+1]=='{') i++;
+                    if (i+1<text.Length && text[i+1]=='{')
+                    {
+                        int length=checkTemplateTags ? RuntimeTextTemplate.ReadDoubledRenPyTag(text,i) : 0;
+                        if (length==0) { i++; continue; }
+                        var tag=text.AsSpan(i,length);
+                        // Opaque tag attributes still obey the original
+                        // interpolation grammar. Never skip an unclosed '['.
+                        for (int j=i+2; j<i+length-2; j++)
+                        {
+                            if (text[j]!='[') continue;
+                            if (text[j+1]=='[') { j++; continue; }
+                            var nested=ReadRenPyInterpolationLength(text,j);
+                            if (nested<=0 || j+nested>i+length-2) return false;
+                            j+=nested-1;
+                        }
+                        doubled=true;
+                        if (original) tags.Add(tag.ToString());
+                        else if (nextTag>=tags.Count || !tag.SequenceEqual(tags[nextTag++])) return false;
+                        i+=length-1;
+                    }
                     else tagStart=i;
                 }
             }
@@ -198,7 +220,21 @@ internal static class RenPyTextProtector
         }
         if (!Scan(source,true)) return false;
         if (ReferenceEquals(source,translation)) return true;
-        return Scan(translation,false) && nextTag==tags.Count && variables.Values.All(count=>count==0);
+        return Scan(translation,false) && nextTag==tags.Count && variables.Values.All(count=>count==0)
+            && (!doubled || !source.Contains("{0}",StringComparison.Ordinal)
+                || RuntimeTextTemplate.PreservesNumericTemplate(source,translation));
+    }
+
+    // Limit historical quarantine to a confirmed UI template. Never infer
+    // broken markup just from an escaped opening brace in ordinary prose.
+    internal static bool DamagedUiTemplate(string[] parts, string translation)
+    {
+        if (parts.Length is not (4 or 5) || parts[2] != "ui") return false;
+        var source = parts[^1];
+        for (int i=0; (i=source.IndexOf("{{",i,StringComparison.Ordinal))>=0; i+=2)
+            if (RuntimeTextTemplate.ReadDoubledRenPyTag(source,i)!=0)
+                return !HasSameRenPyControls(source,translation);
+        return false;
     }
 
     private static int ReadRenPyInterpolationLength(string text, int start)

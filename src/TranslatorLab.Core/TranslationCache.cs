@@ -121,12 +121,13 @@ internal sealed partial class TranslationCache
         : this(path, nativeStore, repairRpgMakerText, null) { }
 
     private TranslationCache(string path, RenPyNativeTranslationStore? nativeStore, bool repairRpgMakerText,
-        string? activePair)
+        string? activePair, bool libraryRenPy = false)
     {
         if (repairRpgMakerText && nativeStore is not null)
             throw new ArgumentException("RPG Maker 文本修复不能用于 Ren'Py 原生存储。", nameof(repairRpgMakerText));
         _path = path;
         _nativeStore = nativeStore;
+        _libraryRenPy = libraryRenPy;
         UsesRpgMakerTextSyntax = repairRpgMakerText;
         var native = nativeStore?.Load();
         if (nativeStore is not null && native is null && File.Exists(path))
@@ -167,7 +168,7 @@ internal sealed partial class TranslationCache
         }
         RejectedLabelCount = QuarantineLeakedLines(document, path, nativeStore, originalJson, originalLegacyJson);
         (RejectedLanguageEntryCount, RejectedDraftErrorCount) = QuarantineLanguageErrors(document, path,
-            nativeStore, originalJson, originalLegacyJson, activePair);
+            nativeStore, originalJson, originalLegacyJson, activePair, libraryRenPy);
         if (repairRpgMakerText && document.RpgMakerTextSyntaxVersion < RpgMakerTextSyntax.Version)
         {
             var repair = QuarantineLegacyRpgMakerText(document, path, originalJson);
@@ -225,7 +226,8 @@ internal sealed partial class TranslationCache
     }
 
     private static (int Language, int Draft) QuarantineLanguageErrors(CacheDocument document, string path,
-        RenPyNativeTranslationStore? nativeStore, byte[]? originalJson, byte[]? originalLegacyJson, string? activePair)
+        RenPyNativeTranslationStore? nativeStore, byte[]? originalJson, byte[]? originalLegacyJson,
+        string? activePair, bool libraryRenPy)
     {
         var rejected = new List<string>();
         var drafts = 0;
@@ -236,7 +238,10 @@ internal sealed partial class TranslationCache
             if (HasWrongLanguage(parts, value, quality)) rejected.Add(key);
             else if (quality == TranslationResultQuality.MachineDraft
                 && (activePair == null || key.StartsWith(activePair, StringComparison.Ordinal))
-                && nativeStore?.OwnsKey(key) != false && HasCachedDraftError(parts, value, document))
+                && nativeStore?.OwnsKey(key) != false
+                && (HasCachedDraftError(parts, value, document)
+                    || (libraryRenPy || nativeStore != null) && !string.IsNullOrWhiteSpace(value)
+                       && RenPyTextProtector.DamagedUiTemplate(parts, value)))
             {
                 rejected.Add(key);
                 drafts++;
@@ -578,7 +583,7 @@ internal sealed partial class TranslationCache
         translation = GameGlossary.Correct(sourceLanguage, targetLanguage, kind, source, translation);
         lock (_gate)
             return !LeakedLine(key, translation, TranslationResultQuality.MachineDraft)
-                && IsSafeOwnedRenPyTranslation(key, translation)
+                && IsSafeOwnedRenPyTranslation(key, translation, TranslationResultQuality.MachineDraft)
                 && !HasDefiniteDraftError(sourceLanguage, targetLanguage, kind, source, translation);
     }
 
@@ -600,7 +605,7 @@ internal sealed partial class TranslationCache
             var key = Key(sourceLanguage, targetLanguage, kind, context, text);
             if (quality == TranslationResultQuality.MachineDraft)
                 translation = GameGlossary.Correct(sourceLanguage,targetLanguage,kind,text,translation);
-            if (LeakedLine(key, translation, quality) || !IsSafeOwnedRenPyTranslation(key, translation)
+            if (LeakedLine(key, translation, quality) || !IsSafeOwnedRenPyTranslation(key, translation, quality)
                 || quality == TranslationResultQuality.MachineDraft
                     && HasDefiniteDraftError(sourceLanguage, targetLanguage, kind, text, translation))
             {
@@ -749,12 +754,15 @@ internal sealed partial class TranslationCache
     private static bool IsDisplayable(string translation, TranslationResultQuality quality) =>
         !string.IsNullOrWhiteSpace(translation) && quality >= TranslationResultQuality.MachineDraft;
 
-    private bool IsSafeOwnedRenPyTranslation(string key, string translation)
+    private bool IsSafeOwnedRenPyTranslation(string key, string translation, TranslationResultQuality? quality = null)
     {
         if (!_libraryRenPy && (_nativeStore is null || !_nativeStore.OwnsKey(key))) return true;
         var parts = key.Split('\u001e');
+        // A legacy human or unclassified edit may have used doubled braces
+        // literally. Apply the new template rejection only to explicit drafts.
         return parts.Length is 4 or 5
-            && RenPyTextProtector.HasSameRenPyControls(parts[^1], translation);
+            && RenPyTextProtector.HasSameRenPyControls(parts[^1], translation,
+                checkTemplateTags: (quality ?? QualityForKey(key)) == TranslationResultQuality.MachineDraft);
     }
 
     private static void NotifyTranslationPublished(

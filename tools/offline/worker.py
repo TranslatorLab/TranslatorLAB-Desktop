@@ -105,6 +105,7 @@ def card_plan(total, free, standard=True):
     if available >= 12288: return 98304,64,98304
     if available >= 9216: return 81920,56,81920
     if available >= 7168 and total>8704: return 65536,48,65536
+    if 6144<total<=8704 and available>=5760:return 49152,32,65536 if available>=6400 else 49152
     if available >= 4352 and total>6144: return 32768,32,65536 if available>=6400 else 32768
     if available >= 3328: return 16384,16,16384
     if available >= 2560: return 8192,8,8192
@@ -539,6 +540,8 @@ class HyMt:
             # can occupy the entire pool without multiplying its VRAM cost.
             command.extend(['--cache-ram','32','--cache-idle-slots','--kv-unified','--kv-unified-per-slot',str(min(65536,self.chapter_window)),
                             '--cont-batching','--threads-http',str(self.slots+4)])
+        if self.usage=='game' and self.weights.name=='Hy-MT3-1.8B-Q4_K_M.gguf':
+            command.extend(['--rope-scaling','yarn','--rope-scale','2','--yarn-orig-ctx','8192'])
         env = None
         if self.card:
             env = dict(os.environ,CUDA_VISIBLE_DEVICES=self.card[0])
@@ -812,7 +815,68 @@ _CHAPTER_ID = re.compile(r'^([0-9]{3,6})[|\]｜]\s*(.+)$')
 _CHAPTER_TAG = re.compile(r'\[V[0-9]{3,7}\]')
 _CHAPTER_CONTROL = re.compile(r'[\x00-\x1f\x7f-\x9f\u2028\u2029]')
 
-def chapter_request(texts, target, terms='', repair=()):
+class ChapterPrompt(str):
+    """Model text plus local generation constraints, never part of the prompt."""
+    def __new__(cls, text, grammar, output_source):
+        value = super().__new__(cls,text)
+        value.grammar = grammar
+        value.output_source = output_source
+        value.retry = False
+        value.sources = ()
+        return value
+
+
+def chapter_prose(text):
+    # Do not impose a minimum on menu names, initials, or vocalizations.
+    return len(text)>=40 and len(set(re.findall(r'[a-zA-Z]{2,}',text.casefold())))>=7
+
+def chapter_grammar(texts, bounded=False, refs=None, chinese=False):
+    # A single deterministic path for the IDs. Do not generate alternatives
+    # over all possible rows or repeat an unbounded "ID | any contents" rule.
+    # Only numeric IDs and already validated masks enter the grammar.
+    rows = []
+    def span(part,required=False):
+        if not bounded or len(part)>300:
+            return 'body' if required else 'span'
+        # Incremental optional suffixes keep the next state unambiguous.
+        return 't'+str(min(320,max(12,len(part)+10)))+('' if required else '?')
+    for i,src in enumerate(texts,1):
+        prefix = ('\\n' if i>1 else '')+'%03d|'%i
+        if refs and (i-1) in refs:
+            rows.append('"'+prefix+'#"')
+            continue
+        pieces = ['"'+prefix+'"']
+        tags = _CHAPTER_TAG.findall(src)
+        if tags:
+            # A free span excludes brackets, so a marker cannot be consumed
+            # twice or skipped. Keep adjacent formatting markers adjacent.
+            spans = _CHAPTER_TAG.split(src)
+            for segment,tag in zip(spans,tags):
+                if segment: pieces.append(span(segment))
+                pieces.append('"'+tag+'"')
+            if spans[-1]: pieces.append(span(spans[-1]))
+        else:
+            if chinese and chapter_prose(src):
+                # Avoid ending a long sentence at a lone initial (e.g. "P-please").
+                # A stammer often becomes fluent Chinese without the Latin initial.
+                first = 'onset' if re.match(r'(?i)^([a-z])-\1[a-z]',src) else 'c'
+                pieces.extend((first,'c','c',span(src,True)))
+            else:
+                pieces.append(span(src,True))
+        rows.append(' '.join(pieces))
+    grammar = ('root ::= '+' '.join(rows)+r' "\n"?'+'\n'
+            +r'body ::= [^\x00-\x1f\x7f-\x9f\u2028\u2029\x5b\x5d\x7b\x7d|｜]+'+'\n'
+            +r'span ::= [^\x00-\x1f\x7f-\x9f\u2028\u2029\x5b\x5d\x7b\x7d|｜]*'+'\n')
+
+    if chinese:
+        grammar+=r'onset ::= [^\x00-\x1f\x7f-\x9f\u2028\u2029\x5b\x5d\x7b\x7d|｜#A-Za-z]'+'\n'
+    if chinese or bounded:
+        grammar+=r'c ::= [^\x00-\x1f\x7f-\x9f\u2028\u2029\x5b\x5d\x7b\x7d|｜#]'+'\nt1 ::= c\n'
+    if bounded:
+        grammar+=''.join('t%d ::= c t%d?\n'%(k,k-1) for k in range(2,321))
+    return grammar
+
+def chapter_request(texts, target, terms='', repair=(), known=None):
     if (not isinstance(texts, list) or not texts or len(texts) > 99999
             or not isinstance(terms, str) or len(terms)>2048):
         raise ValueError('CHAPTER_LIMIT')
@@ -827,10 +891,36 @@ def chapter_request(texts, target, terms='', repair=()):
             raise ValueError('CHAPTER_LIMIT')
         if _CHAPTER_CONTROL.search(text) or any(c in _CHAPTER_TAG.sub('',text) for c in '[]{}'):
             raise ValueError('CHAPTER_MARKERS')
-    # Only the language label and the ordered script are part of the input.
-    # Do not inject instructions, repair commentary, or guessed character names.
+    if known is not None and (not isinstance(known,list) or len(known)>len(texts)
+            or any(type(n) is not int or not 0<=n<len(texts) or i>0 and n<=known[i-1]
+                   for i,n in enumerate(known))):
+        raise ValueError('INPUT_LIMIT')
+    if known:
+        # Context must be a separate field of the SAME turn. Interleaving
+        # unnumbered lines with the answer list encourages small MT models
+        # to silently shift the next answer onto the cached source.
+        skip=set(known)
+        pending=(t for i,t in enumerate(texts) if i not in skip)
+        return ('上下文：\n'+'\n'.join(texts)+'\n'+LANGUAGES[target]+'：\n'
+                +'\n'.join('%03d|%s'%(i,t) for i,t in enumerate(pending,1)))
     direction = LANGUAGES[target] + '：'
     return direction+'\n'+'\n'.join('%03d|%s' % (i+1,t) for i,t in enumerate(texts))
+
+def collapsed_output(texts,values):
+    # Repeated choices and cries are normal. Detect a long generated clause
+    # copied over many distinct prompts, including alternating A/B loops.
+    if len(values)<5:return False
+    groups={}
+    for src,value in zip(texts,values):
+        if len(src)<12 or src=='#':continue
+        body=re.sub(r'[\W_]+','',_CHAPTER_TAG.sub('',value)).casefold()
+        source=re.sub(r'[\W_]+','',_CHAPTER_TAG.sub('',src)).casefold()
+        if len(body)<5 or len(source)<10:continue
+        keys=groups.setdefault(body,set())
+        keys.add(source)
+        if len(keys)>=5:return True
+    return False
+
 
 def chapter_rows(raw, texts, target):
     rows = raw.strip().splitlines()
@@ -844,7 +934,9 @@ def chapter_rows(raw, texts, target):
         value=m[2].strip()
         body=_CHAPTER_TAG.sub('',value)
         if (_CHAPTER_TAG.findall(value)!=_CHAPTER_TAG.findall(src) or _CHAPTER_CONTROL.search(value)
+                or re.search(r'[0-9]{3,6}[|｜]',body)
                 or any(c in body for c in '[]{}') or not body.strip() and _CHAPTER_TAG.sub('',src).strip()
+                or target in ('zh-CN','zh-TW') and len(re.sub(r'[\W_]+','',body))<3 and chapter_prose(_CHAPTER_TAG.sub('',src))
                 or '<think>' in body or target_script_mismatch(src,body,target,'dialogue')):
             damaged.append(i)
         values.append(value)
@@ -859,9 +951,34 @@ def chapter_rows(raw, texts, target):
 def chapter_budget(backend, prompt, count):
     # Count the real tokenizer output, including a margin for the chat template.
     tokens=len(backend._http('/tokenize',{'content':prompt,'add_special':False})['tokens'])
-    need=tokens+max(512,int(tokens*1.35),count*10)+128
+    if tokens+640>65536:raise ValueError('CHAPTER_LIMIT')
+    source=getattr(prompt,'output_source',None)
+    missing=tokens if source is None else len(backend._http('/tokenize',
+        {'content':source,'add_special':False})['tokens'])
+    need=tokens+max(512,int(missing*1.35),count*10)+128
     if need>65536: raise ValueError('CHAPTER_LIMIT')
+    # Long Chinese dialogue can include costly Chinese punctuation and
+    # numbered stage directions. Use headroom without forcing a KV resize.
+    if getattr(prompt,'ids',None) and missing>=4096:
+        need=max(need,min(getattr(backend,'chapter_window',need),65536,
+                          tokens+int(missing*1.60)+128))
     return tokens,need
+
+
+def retry_budget(tokens, need, count, previous, limit):
+    # Re-estimate only output after a genuine length stop. A retry may share
+    # the device with other jobs. Never offer more than one slot can use.
+    output, completed = previous
+    estimate = ((output*count*12+completed*10-1)//(completed*10)
+                if completed else output+output//2)
+    grown = max(output+512,min(2*output,estimate))
+    return min(65536,limit,max(need,tokens+grown+128))
+
+
+class ChapterTruncated(ValueError):
+    def __init__(self, completed):
+        super().__init__('OUTPUT_LIMIT')
+        self.completed = completed
 
 
 def ensure_chapter_window(backend, need):
@@ -895,7 +1012,7 @@ def chapter_stream(backend, prompt, count, event, report):
     tokens,need=chapter_budget(backend,prompt,count)
     if event.is_set():raise TranslationCancelled()
     ensure_chapter_window(backend,need)
-    return chapter_http(backend,prompt,count,event,report,backend.chapter_window-tokens-128)
+    return chapter_http(backend,prompt,count,event,report,min(65536,backend.chapter_window)-tokens-128)
 
 
 def chapter_http(backend, prompt, count, event, report, available, sent=None, scope=None, repeat_penalty=1.05):
@@ -903,6 +1020,12 @@ def chapter_http(backend, prompt, count, event, report, available, sent=None, sc
     payload={'messages':[{'role':'user','content':prompt}], 'temperature':0, 'top_p':0.6,
         'top_k':20,'repeat_penalty':repeat_penalty,'max_tokens':available,'stream':True,
         'cache_prompt':False,'chat_template_kwargs':{'enable_thinking':False}}
+    if isinstance(prompt,ChapterPrompt):
+        payload.update(grammar=prompt.grammar,repeat_penalty=1.06 if not prompt.retry else 1.085,
+            dry_multiplier=0.8,dry_base=1.75,dry_allowed_length=5,dry_penalty_last_n=512,
+            dry_sequence_breakers=['\n','|'])
+        if getattr(prompt,'ids',None):
+            payload.update(temperature=0.28 if not prompt.retry else 0.38,seed=202612,repeat_penalty=1.08,repeat_last_n=128,dry_multiplier=1.0,dry_penalty_last_n=2048,top_p=0.8)
     addr=urllib.parse.urlsplit(backend.url)
     if addr.hostname!='127.0.0.1' or addr.scheme!='http':raise ValueError('INVALID_REQUEST')
     conn=http.client.HTTPConnection('127.0.0.1',addr.port,timeout=90)
@@ -933,26 +1056,33 @@ def chapter_http(backend, prompt, count, event, report, available, sent=None, sc
             if not line.startswith(b'data: '):continue
             data=line[6:].strip()
             if data==b'[DONE]':break
-            choices=json.loads(data).get('choices')
+            packet=json.loads(data)
+            if packet.get('error') is not None:raise ValueError('INFERENCE_FAILED')
+            choices=packet.get('choices')
             if not choices:continue
             choice=choices[0]
             if choice.get('finish_reason'):finish=choice['finish_reason']
             value=choice.get('delta',{}).get('content') or ''
             if not value:continue
             out.append(value);size+=len(value);tail+=value
-            if size>512*1024 or len(tail)>65536:raise ValueError('OUTPUT_LIMIT')
+            if size>512*1024 or len(tail)>65536:raise ValueError('INVALID_OUTPUT')
+            if isinstance(prompt,ChapterPrompt) and complete<len(prompt.sources):
+                if len(tail)>max(180,5*len(prompt.sources[complete])+80):
+                    raise ValueError('CHAPTER_ALIGNMENT')
             while '\n' in tail:
                 row,tail=tail.split('\n',1)
                 if not row.strip() and not complete:continue
                 match=_CHAPTER_ID.fullmatch(row.strip())
-                if not match or int(match[1])!=complete+1 or complete>=count:
+                keys=getattr(prompt,'ids',None)
+                if not match or complete>=count or int(match[1])!=(keys[complete] if keys else complete+1):
                     raise ValueError('CHAPTER_ALIGNMENT')
                 complete+=1
                 percent=min(99,100*complete//count)
                 if percent!=last:
                     report(min(complete,count-1))
                     last=percent
-        if finish!='stop':raise ValueError('OUTPUT_LIMIT')
+        if finish=='length':raise ChapterTruncated(complete)
+        if finish!='stop':raise ValueError('INFERENCE_FAILED')
         return ''.join(out)
     finally:
         done.set()
@@ -961,27 +1091,55 @@ def chapter_http(backend, prompt, count, event, report, available, sent=None, sc
         conn.close()
         if watcher:watcher.join(timeout=.25)
 
-def translate_chapter(backend,texts,target,terms,event,report,stream=None):
+def translate_chapter(backend,texts,target,terms,event,report,stream=None,known=None):
     # At most one retry. Even the retry keeps all lines in the same request.
+    if event.is_set():raise TranslationCancelled()
+    source=chapter_request(texts,target,terms,known=known)
+    skip=set(known or ())
+    indices=[i for i in range(len(texts)) if i not in skip]
+    if not indices:return list(texts)
+    missing=[texts[i] for i in indices]
+    compact=target in ('zh-CN','zh-TW') and (len(source)>24200 or len(missing)>210)
+    kept=skip if compact else set()
+    if kept:
+        source=LANGUAGES[target]+'：\n'+'\n'.join('%03d|%s%s'%(i+1,'# ' if i in skip else '',s)for i,s in enumerate(texts))
+        missing=['#' if i in skip else t for i,t in enumerate(texts)]
+    grammar=chapter_grammar(missing,compact,kept,target in ('zh-CN','zh-TW'))
+    output_source=('\n'.join('%03d|%s'%(i,t) for i,t in enumerate(missing,1)) if skip else None)
+    high_water=0
+    def progress(done):
+        nonlocal high_water
+        if report and high_water<done<len(missing):
+            high_water=done
+            report(done if kept else len(skip)+done)
     best=None;repair=[]
     for attempt in range(2):
         if event.is_set():raise TranslationCancelled()
-        prompt=chapter_request(texts,target,terms,repair)
-        # Use compact marker IDs on the wire. Never reinterpret a literal
-        # in the script, or a token followed immediately by another digit.
-        # With many markers, prefer explicit delimiters on the first pass.
-        prefer_compact = prompt.count('[V') <= 8
-        compact = (prefer_compact != bool(attempt) and '[V' in prompt and 'ZXQ' not in prompt
-                   and not re.search(r'\[V[0-9]{3,7}\][0-9]', prompt))
+        text=source if not attempt else source.replace(LANGUAGES[target]+'：\n','→ '+target+'\n',1)
+        wire_grammar=grammar
+        ids=None
         if compact:
-            prompt=_CHAPTER_TAG.sub(lambda m: 'ZXQ'+m[0][2:-1],prompt)
-        elif attempt:
-            prompt='→ '+target+'\n'+prompt.split('\n',1)[1]
+            # Distinct row keys give attention a stable anchor when two branches
+            # start with a run of nearly identical lines.
+            step=619 if not attempt else 379
+            ids=[((i+1)*step)%997+1 if i<997 else i+1 for i in range(len(missing))]
+            lines=text.split('\n')
+            text=lines[0]+'\n'+'\n'.join('%03d|%s'%(key,row.split('|',1)[1]) for key,row in zip(ids,lines[1:]))
+            keys=iter(ids)
+            wire_grammar=re.sub(r'[0-9]{3,6}\|',lambda m:'%03d|'%next(keys),grammar)
+        prompt=ChapterPrompt(text,wire_grammar,output_source)
+        prompt.ids=ids
+        prompt.retry=bool(attempt)
+        prompt.sources=missing
         try:
-            raw=(stream or chapter_stream)(backend,prompt,len(texts),event,report)
-            if compact:
-                raw=re.sub(r'ZXQ([0-9]{3,7})(?![0-9])',r'[V\1]',raw)
-            values,bad=chapter_rows(raw,texts,target)
+            raw=(stream or chapter_stream)(backend,prompt,len(missing),event,progress)
+            if ids:
+                decoded=raw.strip().splitlines()
+                if len(decoded)!=len(ids) or any(not line.startswith('%03d|'%key) for key,line in zip(ids,decoded)):
+                    raise ValueError('CHAPTER_ALIGNMENT')
+                raw='\n'.join('%03d|%s'%(i,line.split('|',1)[1]) for i,line in enumerate(decoded,1))
+            values,bad=chapter_rows(raw,missing,target)
+            if collapsed_output(missing,values):raise ValueError("CHAPTER_ALIGNMENT")
         except ValueError as exc:
             if attempt or str(exc) not in ('CHAPTER_ALIGNMENT','OUTPUT_LIMIT'):raise
             continue
@@ -990,7 +1148,10 @@ def translate_chapter(backend,texts,target,terms,event,report,stream=None):
             for i in repair:
                 if i not in bad:best[i]=values[i]
             bad=sorted(set(bad).intersection(repair))
-        if not bad:return best
+        if not bad:
+            restored=list(texts)
+            for i,value in zip(indices,(v for j,v in enumerate(best) if j not in kept)):restored[i]=value
+            return restored
         repair=bad
     raise ValueError('CHAPTER_MARKERS')
 
@@ -1201,6 +1362,10 @@ class GameGroup:
                     self.capacity.notify_all()
         with self.capacity:
             ticket = object()
+            if need>self.backend.window_limit:
+                raise ValueError('CHAPTER_LIMIT')
+            if full:
+                need=retry_budget(tokens,need,count,full,self.backend.window_limit)
             if self.feed and not priority:
                 # Allow backfill, then drain for the oldest waiting chapter.
                 # A stream of short refills must not starve a large resize.
@@ -1220,11 +1385,6 @@ class GameGroup:
                         ensure_chapter_window(self.backend, need)
                     window = self.backend.chapter_window
                     budget = need
-                    if full:
-                        # A visible length retry gets first use of free capacity
-                        # with extra output space, without waiting for every peer.
-                        budget = (max(need, window-self.reserved, min(window,need+512))
-                                  if priority else max(window,need))
                     # Prompt evaluation for 31 siblings can triple the wait
                     # for the visible dialogue. For at most four seconds allow
                     # one concurrent sibling (including refills), then open
@@ -1273,7 +1433,7 @@ class GameGroup:
                                     self.first_sent.set if priority else None, self.scope,
                                     1.0 if self.feed or len(self.jobs)>1 else 1.05)
             except ValueError as exc:
-                full = str(exc) == 'OUTPUT_LIMIT'
+                full = (available,getattr(exc,'completed',0)) if str(exc)=='OUTPUT_LIMIT' else False
                 raise
             finally:
                 with self.capacity:
@@ -1284,7 +1444,7 @@ class GameGroup:
                     self.capacity.notify_all()
 
         if job.get('contexts') is not None:
-            if job.get('terms','') != '':
+            if job.get('terms','') != '' or job.get('known'):
                 raise ValueError('INPUT_LIMIT')
             contexts = request_contexts({'prompt_profile':'game-batch-v1', 'contexts':job['contexts']},
                                         self.model, len(texts))
@@ -1296,7 +1456,7 @@ class GameGroup:
                 raise ValueError('INVALID_OUTPUT')
             return values
         return translate_chapter(self.backend, texts, self.target, job.get('terms', ''),
-                                 self.event, report, stream)
+                                 self.event, report, stream, job.get('known'))
 
     def _dispatch(self, index, job):
         if len(self.lanes)==1:
@@ -1442,7 +1602,8 @@ def main():
     ready = {'type': 'ready', 'protocol': 1, 'model': args.model, 'device': backend.device,
         'compute': backend.compute, 'fallback': backend.fallback, 'load_ms': round((time.monotonic()-start)*1000, 1)}
     if args.usage=='game':
-        ready.update(chapter_slots=chapter_slots(backend),gpu_count=sum(b.device=='cuda' for b in servers(backend)))
+        ready.update(chapter_slots=chapter_slots(backend),gpu_count=sum(b.device=='cuda' for b in servers(backend)),
+                     supports_known=True)
     emit(ready)
     pending = queue.Queue(maxsize=2)
     cancelled = {}
@@ -1502,7 +1663,8 @@ def main():
                 source,target=request_languages(request)
                 def chapter_progress(n):
                     if not event.is_set():emit({'type':'progress','id':identifier,'done':n})
-                outputs=translate_chapter(current,texts,target,request.get('terms',''),event,chapter_progress)
+                outputs=translate_chapter(current,texts,target,request.get('terms',''),event,chapter_progress,
+                                          known=request.get('known'))
                 emit({'id':identifier,'texts':outputs,'cancelled':event.is_set(),
                       'elapsed_ms':round((time.monotonic()-started)*1000,1)})
                 continue

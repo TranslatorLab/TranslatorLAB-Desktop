@@ -15,6 +15,76 @@ public sealed class CacheDraftErrorTests : IDisposable
     private static string Location(int line, string layer = "", string script = "story") =>
         RenPyNativeLanguageContext.Scope(layer, $"renpy:game/{script}.rpy:{line}:game/{script}.rpy:700:3#say");
 
+    private const string LongSentence = "P-please stay here by the door until the little green light turns on.";
+
+    [Theory]
+    [InlineData(LongSentence, "P", true)]
+    [InlineData("Please stay here by the front door until the light turns on.", " p ", true)]
+    [InlineData("“Would you mind opening the window before we start?”", "W", true)]
+    [InlineData(LongSentence, "好", false)]
+    [InlineData(LongSentence, "OK", false)]
+    [InlineData(LongSentence, "P!", false)]
+    [InlineData(LongSentence, "...", false)]
+    [InlineData(LongSentence, "Ｐ", false)]
+    [InlineData(LongSentence, " ", false)]
+    [InlineData("P", "P", false)]
+    [InlineData("The Forgotten Path Beyond the Last Mountain Pass", "P", false)]
+    [InlineData("The Forgotten Path Beyond the Last Mountain Pass!", "P", false)]
+    [InlineData("THIS IS THE TITLE THAT WILL APPEAR IN THE NEXT CHAPTER.", "T", false)]
+    [InlineData("Leave the cottage and find your friend in the forest", "L", false)]
+    [InlineData("Press the key on the left to open the next menu.", "P", false)]
+    [InlineData("Use P to open the notebook and read the next page.", "P", false)]
+    [InlineData("The button for the next page is shown at the bottom.", "B", false)]
+    [InlineData("if (ready) return the value stored in the current buffer.", "R", false)]
+    [InlineData("Please wait here until [name] returns from the village.", "P", false)]
+    [InlineData("{i}Please wait here until the doctor comes back again.{/i}", "P", false)]
+    [InlineData("...!? ...!? ...!? ...!? ...!? ...!? ...!? ...!? ...!?", "P", false)]
+    [InlineData("The the the the the the the the the the the the.", "P", false)]
+    [InlineData("Le petit garçon est rentré chez lui après la longue promenade.", "P", false)]
+    public void SingleLatinLetterOnlyRejectsEnglishProse(string source, string result, bool reject)
+    {
+        foreach (var language in new[] { "auto", "en" })
+        foreach (var target in new[] { "zh-CN", "zh-TW" })
+        foreach (var kind in new[] { "dialogue", "menu", "ui" })
+            Assert.Equal(reject,TranslationCache.HasDefiniteDraftError(language,target,kind,source,result));
+        Assert.False(TranslationCache.HasDefiniteDraftError("en","zh-CN","name",source,result));
+        Assert.False(TranslationCache.HasDefiniteDraftError("en","ja","dialogue",source,result));
+        Assert.False(TranslationCache.HasDefiniteDraftError("de","zh-CN","dialogue",source,result));
+    }
+
+    [Theory]
+    [InlineData("dialogue")]
+    [InlineData("menu")]
+    [InlineData("ui")]
+    public async Task LostSentenceCannotBecomeOrRemainADraftButProtectedEditsSurvive(string kind)
+    {
+        string Entry(string context) => Key(LongSentence,context,"zh-CN",kind);
+        var entries = new[] { "bad", "manual", "final", "unknown" }.ToDictionary(Entry, _ => "P");
+        var qualities = new Dictionary<string,int> { [Entry("bad")]=0, [Entry("manual")]=200, [Entry("final")]=100 };
+        var original = Write(entries,qualities);
+        var cache = new TranslationCache(JsonPath);
+        Assert.Equal(1,cache.RejectedDraftErrorCount);
+        Assert.Equal(original,File.ReadAllBytes(JsonPath));
+        Assert.Equal(original,File.ReadAllBytes(Assert.Single(Directory.GetFiles(Backups))));
+        Assert.False(cache.TryGet("auto","zh-CN",kind,"bad",LongSentence,out _));
+        Assert.False(cache.CanPublishChapterLine("auto","zh-CN",kind,"bad",LongSentence,"P"));
+        Assert.False(cache.Publish("auto","zh-CN",kind,"bad",LongSentence,"P",
+            TranslationResultQuality.MachineDraft,true).CandidateAccepted);
+        const string correct = "请在门边等到小绿灯亮起来。";
+        Assert.True(cache.Publish("auto","zh-CN",kind,"bad",LongSentence,correct,
+            TranslationResultQuality.MachineDraft,true).CandidateAccepted);
+        Assert.True(cache.Publish("auto","zh-CN",kind,"newManual",LongSentence,"P",
+            TranslationResultQuality.Curated,true).CandidateAccepted);
+        await cache.SavePendingAsync(default);
+        var reopened = new TranslationCache(JsonPath);
+        Assert.Equal(0,reopened.RejectedDraftErrorCount);
+        foreach (var context in new[] { "bad", "manual", "final", "unknown", "newManual" })
+        {
+            Assert.True(reopened.TryGet("auto","zh-CN",kind,context,LongSentence,out var value));
+            Assert.Equal(context=="bad" ? correct : "P",value);
+        }
+    }
+
     [Theory]
     [InlineData("es", Future, Wrong, true)]
     [InlineData("es", Future, Correct, false)]

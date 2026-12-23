@@ -1,11 +1,124 @@
 using System.Text;
 using System.Text.Json;
 using TranslatorLab.App;
+using TranslatorLab.Shared;
 
 namespace TranslatorLab.App.Tests;
 
 public sealed class RenPyInterpolationAdmissionTests
 {
+    [Theory]
+    [InlineData("{color=#f00}{size=+40}Warning{/size}{vspace=40}{/color} 12",
+        "{{color=#f00}}{{size=+40}}Warning{{/size}}{{vspace=40}}{{/color}} {0}")]
+    [InlineData("{#file_time}{#weekday}Warning 24 {#month}12 05:48",
+        "{{#file_time}}{{#weekday}}Warning {0} {{#month}}{1} {2}:{3}")]
+    [InlineData("{b}{size=-13}{alpha=1}{color=ff2e6e}Warning 7{/color}{/alpha}{/size}{/b}",
+        "{{b}}{{size=-13}}{{alpha=1}}{{color=ff2e6e}}Warning {0}{{/color}}{{/alpha}}{{/size}}{{/b}}")]
+    [InlineData("{#slot2}{color=[palette[1]]}Warning 3{/color} [hero]",
+        "{{#slot2}}{{color=[palette[1]]}}Warning {0}{{/color}} [hero]")]
+    public void NumericUiTagsStayOpaqueFromNormalizationThroughRendering(string visible, string expected)
+    {
+        var template = RuntimeTextSource.Normalize("ui", visible);
+        Assert.Equal(expected, template);
+        Assert.Equal(template, RuntimeTextSource.Normalize("ui", template));
+        var masked = RenPyTextProtector.Protect(template, renPySyntax: true);
+        Assert.DoesNotContain("{", masked.Text);
+        Assert.DoesNotContain("}", masked.Text);
+        Assert.DoesNotContain("color", masked.Text);
+        Assert.DoesNotContain("#", masked.Text);
+        Assert.Contains("Warning", masked.Text);
+        Assert.All(masked.Tokens.Values, token => Assert.NotEqual("{{", token));
+        var restored = RenPyTextProtector.Restore(masked.Text.Replace("Warning", "警告"), masked);
+        Assert.Equal(template.Replace("Warning", "警告"), restored);
+        Assert.True(RuntimeTextTemplate.TryApply(template, restored, visible, out var rendered));
+        Assert.Equal(visible.Replace("Warning", "警告"), rendered);
+    }
+
+    [Theory]
+    [InlineData("{{color=#f00}}Warning{{/color}}", "{{颜色为红色}警告{{/color}}")]
+    [InlineData("{{#file_time}}{{#weekday}}Day {0}", "{{#file_time}}{{#周几}}星期 {0}")]
+    [InlineData("{{size=+40}}Warning{{/size}}", "{{size=+4}}警告{{/size}}")]
+    [InlineData("{{b}}{{i}}Warning{{/i}}{{/b}}", "{{i}}{{b}}警告{{/i}}{{/b}}")]
+    [InlineData("{{color=#f00}}Warning {0}{{/color}}", "{{color=#f00}}警告 {1}{{/color}}")]
+    [InlineData("{{color=#f00}}Warning {0}{{/color}}", "{{color=#f00}}警告 {0}{{/color}}}")]
+    [InlineData("{{color=[theme}}Warning", "{{color=[theme}}警告")]
+    [InlineData("Warning {0}", "{{vspace=40}}警告 {0}")]
+    public void DamagedDoubledControlsFailProviderAndDraftAdmission(string source, string translated)
+    {
+        Assert.False(RenPyTextProtector.HasSameRenPyControls(source, translated));
+        Assert.False(CreatorReview.Safe(source,translated));
+        using var temporary = new TemporaryDirectory();
+        var cache = new TranslationCache(Path.Combine(temporary.Path,"translations.json"),
+            new RenPyNativeTranslationStore(Path.Combine(temporary.Path,"game"),"en","zh-CN"));
+        Assert.False(cache.CanPublishChapterLine("en","zh-CN","ui","",source,translated));
+        Assert.False(cache.Publish("en","zh-CN","ui","",source,translated,
+            TranslationResultQuality.MachineDraft,true).CandidateAccepted);
+    }
+
+    [Theory]
+    [InlineData("{{literal}}")]
+    [InlineData("{{literal}")]
+    [InlineData("{{literal words}}")]
+    [InlineData("{{size=40}")]
+    [InlineData("{{#not an identifier}}")]
+    public void EscapedProseRemainsTranslatable(string source)
+    {
+        var masked = RenPyTextProtector.Protect(source,renPySyntax:true);
+        Assert.Equal("{{", Assert.Single(masked.Tokens.Values));
+        Assert.Equal("{{文字}}", RenPyTextProtector.Restore(masked.Tokens.Keys.Single()+"文字}}",masked));
+    }
+
+    [Fact]
+    public async Task OnlyBrokenRenPyUiDraftsAreQuarantinedAndOldMemoryRemainsReadOnly()
+    {
+        using var temporary = new TemporaryDirectory();
+        var previous = GameLibrary.IsolatedRoot.Value;
+        GameLibrary.IsolatedRoot.Value = Path.Combine(temporary.Path, "library");
+        try
+        {
+            var root = Directory.CreateDirectory(Path.Combine(temporary.Path,"fixture")).FullName;
+            var game = Directory.CreateDirectory(Path.Combine(root,"game")).FullName;
+            var exe = Path.Combine(root,"Sample.exe");
+            File.WriteAllText(exe,"fixture");
+            File.WriteAllText(Path.Combine(game,"script.rpy"),"label start:\n    return\n");
+            var library = new GameLibrary(new GameInfo(GameEngineKind.RenPy,exe,root,game,"fixture"),default);
+            Directory.CreateDirectory(library.Data);
+            const string source = "{{color=#f00}}Warning {0}{{/color}}";
+            const string damaged = "{{颜色}}警告 {0}{{/color}}";
+            const string corrected = "{{color=#f00}}警告 {0}{{/color}}";
+            string Key(string context) => TranslationCache.Key("en","zh-CN","ui",context,source);
+            var entries = new[] { "draft","curated","final","unknown" }.ToDictionary(Key, _ => damaged);
+            var qualities = new Dictionary<string,int> { [Key("draft")]=0, [Key("curated")]=200, [Key("final")]=100 };
+            var bytes = JsonSerializer.SerializeToUtf8Bytes(new {version=5,revision=1,entries,qualities});
+            var path = Path.Combine(library.Data,"translations.json");
+            var memory = Path.Combine(library.Data, "memory-" + GameLibrary.Hash("en\u001ezh-CN\u001e") + ".json");
+            File.WriteAllBytes(path,bytes);
+            File.WriteAllBytes(memory,bytes);
+            Assert.True(new TranslationCache(path).TryGet("en","zh-CN","ui","draft",source,out _));
+            Assert.Equal(0, TranslationCache.OpenLibrary(library,"en","fr",default).RejectedDraftErrorCount);
+            var cache = TranslationCache.OpenLibrary(library,"en","zh-CN",default);
+            Assert.Equal(1,cache.RejectedDraftErrorCount);
+            Assert.Equal(bytes,File.ReadAllBytes(Assert.Single(Directory.GetFiles(Path.Combine(library.Data,"language-repairs")))));
+            Assert.False(cache.TryGet("en","zh-CN","ui","draft",source,out _));
+            foreach (var context in new[] { "curated","final","unknown" })
+            {
+                Assert.True(cache.TryGet("en","zh-CN","ui",context,source,out var value));
+                Assert.Equal(damaged,value);
+                Assert.False(cache.Publish("en","zh-CN","ui",context,source,corrected,
+                    TranslationResultQuality.MachineDraft,true).CandidateAccepted);
+            }
+            Assert.True(cache.Publish("en","zh-CN","ui","draft",source,corrected,
+                TranslationResultQuality.MachineDraft,true).CandidateAccepted);
+            await cache.SavePendingAsync(default);
+            Assert.Equal(bytes,File.ReadAllBytes(memory));
+            var reopened = TranslationCache.OpenLibrary(library,"en","zh-CN",default);
+            Assert.Equal(0,reopened.RejectedDraftErrorCount);
+            Assert.True(reopened.TryGet("en","zh-CN","ui","draft",source,out var replacement));
+            Assert.Equal(corrected,replacement);
+        }
+        finally { GameLibrary.IsolatedRoot.Value=previous; }
+    }
+
     [Theory]
     [InlineData("Hello", "你好{w=5}")]
     [InlineData("Hello", "你好{a=jump:elsewhere}点这里{/a}")]

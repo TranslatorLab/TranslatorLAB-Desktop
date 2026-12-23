@@ -6,7 +6,7 @@ using System.Text.RegularExpressions;
 namespace TranslatorLab.App;
 
 internal sealed record OfflineChapterInput(IReadOnlyList<string> Texts, string Terms,
-    IReadOnlyList<GameTranslationContext>? Contexts = null);
+    IReadOnlyList<GameTranslationContext>? Contexts = null, IReadOnlyList<int>? Known = null);
 
 internal sealed record OfflineUiPlan(OfflineChapterInput Input,
     Func<IReadOnlyList<string>, IReadOnlyDictionary<string,string>> Restore);
@@ -27,11 +27,16 @@ internal sealed class OfflineTranslationProvider : IStreamingTranslationProvider
     public string DisplayName => "HY-MT3";
     public string DeviceDescription => _worker.DeviceDescription;
     internal Task<IReadOnlyList<string>> TranslateChapterAsync(IReadOnlyList<string> texts, string terms,
-        AppSettings settings, Action<int> progress, CancellationToken token)
+        AppSettings settings, Action<int> progress, CancellationToken token) =>
+        TranslateChapterAsync(texts, terms, settings, progress, token, null);
+
+    internal Task<IReadOnlyList<string>> TranslateChapterAsync(IReadOnlyList<string> texts, string terms,
+        AppSettings settings, Action<int> progress, CancellationToken token, IReadOnlyList<int>? known)
     {
         token.ThrowIfCancellationRequested();
-        ValidateChapter(texts, terms);
-        return _worker.TranslateAsync(texts, settings, () => { }, token, chapterProgress:progress, chapterTerms:terms);
+        ValidateChapter(texts, terms, known);
+        return _worker.TranslateAsync(texts, settings, () => { }, token, chapterProgress:progress,
+            chapterTerms:terms, chapterKnown:known);
     }
 
     internal Task TranslateChaptersAsync(IReadOnlyList<OfflineChapterInput> chapters, AppSettings settings,
@@ -57,13 +62,21 @@ internal sealed class OfflineTranslationProvider : IStreamingTranslationProvider
 
     internal static bool BadControl(string value) => value.Any(c=>char.IsControl(c) || c is '\u2028' or '\u2029');
 
-    internal static void ValidateChapter(IReadOnlyList<string> texts, string terms)
+    internal static void ValidateChapter(IReadOnlyList<string> texts, string terms, IReadOnlyList<int>? known = null)
     {
         if (texts.Count is 0 or >99_999 || terms.Length>2048 ||
             texts.Sum(t=>(long)(t?.Length ?? 0)+3)+terms.Length>256*1024)
             throw Failure("整章超出本地翻译容量，已保留原文。","CHAPTER_LIMIT");
         if (BadControl(terms) || texts.Any(t=>string.IsNullOrWhiteSpace(t) || BadControl(t)))
             throw Failure("章节控制符损坏，未回填。","CHAPTER_MARKERS");
+        if (known is null) return;
+        int previous = -1;
+        foreach (int row in known)
+        {
+            if (row <= previous || row >= texts.Count || known.Count >= texts.Count)
+                throw Failure("章节缓存位置无效，未回填。", "INPUT_INVALID");
+            previous = row;
+        }
     }
 
     private const int UiBatchLimit = 30;
@@ -463,7 +476,7 @@ internal sealed class OfflineWorkerClient(string? runtimeRoot = null, string? wo
         Action initialized, CancellationToken token, Action<int, string>? itemCompleted = null,
         IReadOnlyList<GameTranslationContext>? gameContexts = null,
         IReadOnlyList<BrowserTranslationContext>? browserContexts = null,
-        Action<int>? chapterProgress = null, string chapterTerms = "")
+        Action<int>? chapterProgress = null, string chapterTerms = "", IReadOnlyList<int>? chapterKnown = null)
     {
         token.ThrowIfCancellationRequested();
         var id = Guid.NewGuid().ToString("N");
@@ -474,8 +487,7 @@ internal sealed class OfflineWorkerClient(string? runtimeRoot = null, string? wo
             throw OfflineTranslationProvider.Failure("网页翻译上下文与文本不匹配。", "INPUT_INVALID");
         if (browserContexts is not null) foreach (var context in browserContexts) context.Validate();
         object request = chapterProgress != null ?
-            new { type="translate", id, texts, source_language=HyLanguageCatalog.Normalize(settings.SourceLanguage,allowAuto:true),
-                target_language=HyLanguageCatalog.Normalize(settings.TargetLanguage), prompt_profile="game-chapter-v1", terms=chapterTerms }
+            CreateChapterRequest(id, texts, settings, chapterTerms, chapterKnown)
             : usage=="game" ? CreateGameBatchRequest(id, texts, settings, gameContexts)
             : CreateRequest(id, texts, settings, gameContexts, browserContexts);
         var count = texts.Count;
@@ -660,9 +672,25 @@ internal sealed class OfflineWorkerClient(string? runtimeRoot = null, string? wo
         }).ToArray();
     }
 
-    private static object ChapterPayload(OfflineChapterInput chapter) => chapter.Contexts is null
-        ? new { texts=chapter.Texts, terms=chapter.Terms }
-        : new { texts=chapter.Texts, terms=chapter.Terms, contexts=GameReferences(chapter.Texts, chapter.Contexts) };
+    internal static object CreateChapterRequest(string id, IReadOnlyList<string> texts, AppSettings settings,
+        string terms, IReadOnlyList<int>? known)
+    {
+        var source_language = HyLanguageCatalog.Normalize(settings.SourceLanguage, allowAuto:true);
+        var target_language = HyLanguageCatalog.Normalize(settings.TargetLanguage);
+        const string prompt_profile = "game-chapter-v1";
+        return known is { Count: > 0 }
+            ? new { type="translate", id, texts, source_language, target_language, prompt_profile, terms, known }
+            : new { type="translate", id, texts, source_language, target_language, prompt_profile, terms };
+    }
+
+    private static object ChapterPayload(OfflineChapterInput chapter)
+    {
+        if (chapter.Contexts is not null)
+            return new { texts=chapter.Texts, terms=chapter.Terms, contexts=GameReferences(chapter.Texts, chapter.Contexts) };
+        return chapter.Known is { Count: > 0 }
+            ? new { texts=chapter.Texts, terms=chapter.Terms, known=chapter.Known }
+            : new { texts=chapter.Texts, terms=chapter.Terms };
+    }
 
     internal static int ChapterWireBytes(OfflineChapterInput chapter) =>
         JsonSerializer.SerializeToUtf8Bytes(ChapterPayload(chapter), WireOptions).Length;
@@ -671,8 +699,8 @@ internal sealed class OfflineWorkerClient(string? runtimeRoot = null, string? wo
     {
         if (chapter?.Texts is null || chapter.Terms is null)
             throw OfflineTranslationProvider.Failure("离线翻译请求的文本标识无效。", "INPUT_INVALID");
-        if (chapter.Contexts is null) OfflineTranslationProvider.ValidateChapter(chapter.Texts, chapter.Terms);
-        else if (chapter.Terms.Length != 0 || chapter.Texts.Any(t => string.IsNullOrWhiteSpace(t)
+        if (chapter.Contexts is null) OfflineTranslationProvider.ValidateChapter(chapter.Texts, chapter.Terms, chapter.Known);
+        else if (chapter.Known is not null || chapter.Terms.Length != 0 || chapter.Texts.Any(t => string.IsNullOrWhiteSpace(t)
             || t.Length > 1000 || t.AsSpan().IndexOfAny('\0','\r','\n') >= 0))
             throw OfflineTranslationProvider.Failure("离线翻译上下文与文本不匹配。", "INPUT_INVALID");
         return ChapterPayload(chapter);

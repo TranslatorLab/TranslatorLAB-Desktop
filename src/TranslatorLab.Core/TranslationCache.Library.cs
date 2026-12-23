@@ -19,9 +19,8 @@ internal sealed partial class TranslationCache
         var cachePath = System.IO.Path.Combine(library.Data, "translations.json");
         GameLibrary.Guard(cachePath);
         var pair = source + '\u001e' + target + '\u001e';
-        var cache = new TranslationCache(cachePath, null, rpg, pair)
+        var cache = new TranslationCache(cachePath, null, rpg, pair, libraryRenPy: engine == GameEngineKind.RenPy)
         {
-            _libraryRenPy = engine == GameEngineKind.RenPy,
             _libraryLayer = engine == GameEngineKind.RenPy ? sourceLayer ?? "" : null,
             _formerLayer = engine == GameEngineKind.RenPy
                 ? new RenPyNativeTranslationStore(library.Source.DataDirectory, source, target).LanguageName : null
@@ -38,7 +37,7 @@ internal sealed partial class TranslationCache
             void Add(string key, string value, TranslationResultQuality quality)
             {
                 if (!key.StartsWith(pair, StringComparison.Ordinal) || string.IsNullOrWhiteSpace(value)
-                    || !cache.IsSafeOwnedRenPyTranslation(key, value)) return;
+                    || !cache.IsSafeOwnedRenPyTranslation(key, value, quality)) return;
                 var parts = key.Split('\u001e');
                 if (HasWrongLanguage(parts, value, quality) || quality == TranslationResultQuality.MachineDraft
                     && HasCachedDraftError(parts, value, null)) return;

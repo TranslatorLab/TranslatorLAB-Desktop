@@ -24,6 +24,50 @@ public sealed class OfflineChapterBatchTests
         JsonSerializer.Serialize(new { type="progress", id="g", index, done });
 
     [Fact]
+    public async Task SingleInitialAndRefillFramesCarryKnownPositionsWithoutRemovingRows()
+    {
+        var item = new OfflineChapterInput(["Hello [V001]", "Bye", "Wait."], "", Known:[0, 2]);
+        void Verify(JsonElement frame)
+        {
+            Assert.Equal(item.Known, frame.GetProperty("known").EnumerateArray().Select(e => e.GetInt32()));
+            Assert.Equal(item.Texts, frame.GetProperty("texts").EnumerateArray().Select(e => e.GetString()));
+        }
+        Verify(JsonSerializer.SerializeToElement(OfflineWorkerClient.CreateChapterRequest(
+            "g", item.Texts, new(), item.Terms, item.Known)));
+        using var request = JsonDocument.Parse(OfflineWorkerClient.EncodeChapters("g",
+            [item, item with { Known = null }], new(), live:true, rolling:true));
+        var chapters = request.RootElement.GetProperty("chapters");
+        Verify(chapters[0]);
+        Assert.Equal(Encoding.UTF8.GetByteCount(chapters[0].GetRawText()), OfflineWorkerClient.ChapterWireBytes(item));
+        Assert.False(chapters[1].TryGetProperty("known", out _));
+        int extra = 0;
+        await OfflineWorkerClient.ReadChaptersAsync("g", [2],
+            Frames(Chapter(1, "Hello [V001]", "再见", "Wait."), Success, Complete), (_, _, _) => { }, default,
+            refill:slot => slot == 1 ? item : null, write:line =>
+            {
+                using var doc = JsonDocument.Parse(line);
+                if (doc.RootElement.TryGetProperty("chapter", out var frame)) { Verify(frame); extra++; }
+                return Task.CompletedTask;
+            });
+        Assert.Equal(1, extra);
+    }
+
+    [Fact]
+    public void KnownPositionsMustBeValidSparseAndCoveredByTheWireBudget()
+    {
+        var item = new OfflineChapterInput(["One", "Two", "Three"], "");
+        void Reject(OfflineChapterInput input) =>
+            Assert.Throws<TranslationProviderException>(() => OfflineWorkerClient.EncodeChapters(
+                "g", [input], new(), live:false));
+        int[][] invalid = [[0, 0], [2, 1], [0, 1, 2], [-1], [3]];
+        foreach (var indices in invalid) Reject(item with { Known = indices });
+        Reject(item with { Known = [0], Contexts = [new(), new(), new()] });
+        var large = new OfflineChapterInput(Enumerable.Repeat("x", 39_000).ToArray(), "");
+        Assert.True(OfflineWorkerClient.ChapterWireBytes(large) < 255 * 1024);
+        Reject(large with { Known = Enumerable.Range(0, 38_999).ToArray() });
+    }
+
+    [Fact]
     public async Task RollingPrimesUnusedSlotsAndSendsFinishBeforeReadingWhenWorkRunsOut()
     {
         var first = new OfflineChapterInput(["Hello [V001]", "Bye"], "Gate=门");

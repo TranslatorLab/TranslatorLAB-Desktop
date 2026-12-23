@@ -42,6 +42,115 @@ public sealed class ParallelChapterTests : IAsyncDisposable
             priority:TranslationCoordinator.RequestPriority.Live).Completion;
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CachedAndNativeRowsRemainInContextWithoutBecomingTranslationCandidates(bool liveSession)
+    {
+        var rows = Story(2).Select(row => row with { Context = "label:scene" }).ToArray();
+        rows[0] = rows[0] with { Text = "Look at [player]." };
+        rows[1] = rows[1] with { Text = "这句原本就是中文。" };
+        rows[2] = rows[2] with { Text = "Look at [player]." };
+        rows[3] = rows[3] with { Text = "Listen to [friend]." };
+        _cache.Set("en", "zh-CN", "dialogue", rows[0].Text, "看看[player]。");
+        int calls = 0;
+        _coordinator.AttachChapters(rows, _root, GameEngineKind.RenPy,
+            rolling: (initial, _, complete, _, live, _, refill) =>
+            {
+                Assert.Equal(liveSession, live);
+                Assert.Equal(1, ++calls);
+                var chapter = Assert.Single(initial);
+                Assert.Equal(new[] { 0, 1, 2 }, chapter.Known);
+                Assert.Equal(new[] { "Look at [V001].", rows[1].Text, "Look at [V002].", "Listen to [V003]." },
+                    chapter.Texts);
+                // Neither the new worker's source echo nor a legacy worker's
+                // bad translation of a cached row may replace the existing value.
+                complete(0, [chapter.Texts[0], chapter.Texts[1], "错位[V009]", "听听[V003]怎么说。"], null);
+                Assert.Null(refill(0));
+                return Task.CompletedTask;
+            });
+        await Run(rows, live:liveSession);
+        await Run(rows, live:liveSession);
+        Assert.Equal(1, calls);
+        Assert.Equal("看看[player]。", Read(rows[0]));
+        Assert.Null(Read(rows[1]));
+        Assert.Equal("听听[friend]怎么说。", Read(rows[3]));
+    }
+
+    [Fact]
+    public async Task InvalidatedContextRejectsTheWholeChapterBeforePublishingNewRows()
+    {
+        var rows = Story(1);
+        _cache.Set("en", "zh-CN", "dialogue", rows[1].Text, Translation(1));
+        _coordinator.AttachChapters(rows, _root, GameEngineKind.RenPy,
+            submitGroup: (inputs, _, complete, _, _, _) =>
+            {
+                var chapter = Assert.Single(inputs);
+                Assert.Equal(new[] { 1 }, chapter.Known);
+                Assert.True(_cache.Remove("en", "zh-CN", "dialogue", "", rows[1].Text));
+                complete(0, [Translation(0), chapter.Texts[1]], null);
+                return Task.CompletedTask;
+            });
+        await Run(rows, live:true);
+        Assert.Null(Read(rows[0]));
+        Assert.Null(Read(rows[1]));
+        Assert.Null(Percent);
+    }
+
+    [Fact]
+    public async Task RollingRefillUsesNewCacheHitsThatArrivedAfterScheduling()
+    {
+        var rows = Story(33);
+        rows[64] = rows[64] with { Text = rows[0].Text };
+        _coordinator.AttachChapters(rows, _root, GameEngineKind.RenPy,
+            rolling: (initial, _, complete, _, _, _, refill) =>
+            {
+                Assert.Equal(32, initial.Count);
+                Assert.Null(initial[0].Known);
+                complete(0, Result(0), null);
+                var extra = refill(0)!;
+                Assert.Equal(new[] { 0 }, extra.Known);
+                Assert.Equal(rows[0].Text, extra.Texts[0]);
+                complete(0, [extra.Texts[0], Translation(65)], null);
+                Assert.Null(refill(0));
+                for (int i = 1; i < initial.Count; i++) complete(i, Result(i), null);
+                return Task.CompletedTask;
+            });
+        await Run(rows);
+        Assert.Equal(Translation(0), Read(rows[64]));
+        Assert.Equal(Translation(65), Read(rows[65]));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task MixedWorkUsesUncachedTokenEstimatesAndPreservesTheLiveHead(bool liveSession)
+    {
+        int[] lengths = [0, 0, 2400, 2400, 800, 0, 2400, 0];
+        var rows = Story(lengths.Length);
+        for (int n = 0; n < lengths.Length; n++)
+            rows[n*2] = rows[n*2] with { Text = rows[n*2].Text + new string('x', lengths[n]) };
+        _cache.Set("en", "zh-CN", "dialogue", rows[4].Text, "这行已有校订。");
+        _coordinator.AttachChapters(rows, _root, GameEngineKind.RenPy,
+            rolling: (initial, _, complete, _, live, _, _) =>
+            {
+                Assert.Equal(liveSession, live);
+                var order = initial.Select(input => Array.FindIndex(rows, e => e.Text == input.Texts[0]) / 2).ToArray();
+                Assert.Equal(Enumerable.Range(0, lengths.Length), order.Order());
+                Assert.Equal(live ? new[] { 0, 1, 3, 5, 4 } : new[] { 3, 0, 4 }, order.Take(live ? 5 : 3));
+                for (int i = 0; i < order.Length; i++)
+                {
+                    int n = order[i];
+                    Assert.Equal(rows[2*n+1].Text, initial[i].Texts[1]);
+                    complete(i, Result(n), null);
+                }
+                return Task.CompletedTask;
+            });
+        await Run(rows, live:liveSession);
+        Assert.Equal("这行已有校订。", Read(rows[4]));
+        for (int i = 1; i < rows.Length; i += 2) Assert.Equal(Translation(i), Read(rows[i]));
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public async Task MoreThanOneInitialEnvelopeCanBeActiveWithIndependentProgress(bool liveSession)
@@ -385,6 +494,36 @@ public sealed class ParallelChapterTests : IAsyncDisposable
             Assert.False(token.IsCancellationRequested);
         }
         finally { release.TrySetResult(); }
+    }
+
+    [Fact]
+    public async Task LiveJumpToUnsentShorterChapterBelowTheFrontierStillPreempts()
+    {
+        var rows = Story(4);
+        // Only one of these two chapters can fit alongside the live head.
+        rows[4] = rows[4] with { Text = rows[4].Text + new string('a', 110_000) };
+        rows[6] = rows[6] with { Text = rows[6].Text + new string('b', 160_000) };
+        var first = new TaskCompletionSource<(string[] Texts, CancellationToken Token)>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        var next = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _coordinator.AttachChapters(rows, _root, GameEngineKind.RenPy,
+            submitGroup:async (inputs, _, _, token, _, _) =>
+            {
+                if (!first.TrySetResult((inputs.Select(i => i.Texts[0]).ToArray(), token)))
+                    next.TrySetResult(inputs[0].Texts[0]);
+                await Task.Delay(System.Threading.Timeout.Infinite, token);
+            });
+        try
+        {
+            _coordinator.FollowChapter(0);
+            var initial = await first.Task.WaitAsync(Timeout);
+            Assert.Equal(new[] { rows[0].Text, rows[2].Text, rows[6].Text }, initial.Texts);
+            _coordinator.FollowChapter(2);
+            Assert.Equal(rows[4].Text, await next.Task.WaitAsync(Timeout));
+            Assert.True(initial.Token.IsCancellationRequested);
+            Assert.Null(Read(rows[6]));
+        }
+        finally { _coordinator.FollowChapter(-1); }
     }
 
     [Fact]

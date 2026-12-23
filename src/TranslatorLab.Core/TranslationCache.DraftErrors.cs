@@ -9,6 +9,12 @@ internal sealed partial class TranslationCache
     internal static bool HasDefiniteDraftError(string sourceLanguage, string targetLanguage,
         string kind, string source, string translation, string? previous = null)
     {
+        if (sourceLanguage is "en" or "auto" && targetLanguage is "zh-CN" or "zh-TW"
+            && kind is "dialogue" or "menu" or "ui" && source is { Length: >= 40 and <= 1200 }
+            && translation is { Length: > 0 } && IsLostSentence(source, translation)) return true;
+        if (sourceLanguage is "en" or "auto" && targetLanguage is "zh-CN" or "zh-TW"
+            && kind is "dialogue" or "menu" && source is { Length: >= 16 and <= 1200 }
+            && translation is { Length: >= 48 } && HasRunawayPhrase(source, translation)) return true;
         if (sourceLanguage is not ("auto" or "en") || kind is not ("dialogue" or "menu")
             || string.IsNullOrWhiteSpace(source) || string.IsNullOrWhiteSpace(translation)
             || source.Length > 1200 || translation.Length > 2400) return false;
@@ -46,6 +52,63 @@ internal sealed partial class TranslationCache
             default:
                 return false;
         }
+    }
+
+    // A stammer can leave just its initial. Restrict rejection to a single
+    // Latin letter for clearly sentence-like English. Preserve short labels,
+    // bindings, markup, identifiers, and title case even in menu/UI entries.
+    private static bool IsLostSentence(string source, string translation)
+    {
+        var value = translation.AsSpan().Trim();
+        if (value.Length != 1 || !char.IsAsciiLetter(value[0])) return false;
+        var text = source.Trim().TrimEnd('"', '\'', '”', '’');
+        if (text.Length < 40 || text[^1] is not ('.' or '?' or '!' or '…')
+            || text.Any(c => !char.IsAsciiLetter(c) && c is not (' ' or '.' or ',' or '!' or '?' or '…'
+                or '-' or '—' or '–' or '\'' or '"' or '‘' or '’' or '“' or '”'))
+            || !EnglishProse.IsMatch(text) || KeyInstruction.IsMatch(text)) return false;
+        var words = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        int capitals = 0;
+        foreach (Match word in ProseWord.Matches(text))
+        {
+            if (word.Length == 1)
+            {
+                // "Use P to ..." may itself describe the intended binding.
+                // Keep P-please eligible: the leading P is not a key name.
+                if (char.ToUpperInvariant(word.Value[0]) == char.ToUpperInvariant(value[0])
+                    && (word.Index + 1 == text.Length || text[word.Index+1] != '-')) return false;
+                continue;
+            }
+            if (char.IsAsciiLetterUpper(word.Value[0]) && ++capitals > 2) return false;
+            words.Add(word.Value);
+        }
+        return words.Count >= 7;
+    }
+
+    private static readonly Regex ProseWord = DraftPattern(@"\b[a-z]+\b");
+    private static readonly Regex EnglishProse = DraftPattern(
+        @"\b(?:the|this|that|these|those|your?|she|his|her|they|their|our|my|we|he|there|what|where|why|how)\b");
+    private static readonly Regex KeyInstruction = DraftPattern(
+        @"\b(?:press|hold|tap|click|type|enter|key(?:s|board)?|hotkeys?|shortcuts?|buttons?|letter|bind(?:ing)?|controller|mouse|ctrl|shift|alt)\b");
+
+    // Reject runaway Chinese phrases in prose, not stutters, sound effects
+    // or intentionally sustained punctuation. Avoid backtracking on cache data.
+    private static bool HasRunawayPhrase(string source, string translation)
+    {
+        if (source.Count(char.IsWhiteSpace) < 3) return false;
+        var s = translation.AsSpan(0, Math.Min(translation.Length, 4096));
+        for (int width = 2; width <= 10; width++)
+        {
+            int run = 0;
+            for (int i = width; i < s.Length; i++)
+            {
+                run = s[i] is >= '\u3400' and <= '\u9fff' && s[i] == s[i - width] ? run + 1 : 0;
+                if (run < Math.Max(36, 11 * width)) continue;
+                var phrase = s.Slice(i - width + 1, width);
+                if (phrase.IndexOfAnyExcept(phrase[0]) >= 0 && !source.AsSpan().Contains(phrase, StringComparison.Ordinal))
+                    return true;
+            }
+        }
+        return false;
     }
 
     private static Regex DraftPattern(string pattern) => new(pattern,

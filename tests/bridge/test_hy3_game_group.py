@@ -118,6 +118,52 @@ def server(slow_path):
 
 
 class RollingGroupTests(unittest.TestCase):
+    def test_known_positions_roundtrip_single_group_then_rolling_refill(self):
+        job=dict(texts=['One','Kept [V001]','Two'],known=[1])
+        def stream(model,prompt,count,event,report,available,*rest):
+            self.assertEqual(['One','Kept [V001]','Two','简体中文：','001|One','002|Two'],prompt.splitlines()[1:])
+            self.assertEqual(2,count)
+            return '001|一\n002|二'
+        expected=['一','Kept [V001]','二']
+        with patch.object(worker,'chapter_http',side_effect=stream) as http,wire(backend()) as (send,out):
+            send(dict(type='translate',prompt_profile='game-chapter-v1',id='single',**job))
+            self.assertEqual(expected,out.get(timeout=2)['texts'])
+            send(dict(type='translate',prompt_profile='game-offline-v1',id='fixed',chapters=[job]))
+            self.assertEqual(expected,out.get(timeout=2)['texts'])
+            self.assertEqual('complete',out.get(timeout=2)['type'])
+            send(rolling([job]))
+            send(dict(type='refill',id='r',index=1,chapter=job))
+            send(dict(type='finish',id='r'))
+            self.assertEqual(expected,out.get(timeout=2)['texts'])
+            self.assertEqual(expected,out.get(timeout=2)['texts'])
+            self.assertEqual('complete',out.get(timeout=2)['type'])
+            self.assertEqual(4,http.call_count)
+
+    def test_offline_retry_does_not_wait_for_another_active_chapter(self):
+        peer,release=threading.Event(),threading.Event()
+        available=[]
+        def stream(model,prompt,count,event,report,limit,*rest):
+            if 'Slow' in prompt:
+                peer.set()
+                release.wait(3)
+            else:
+                available.append(limit)
+                if len(available)==1:
+                    if not peer.wait(1):raise ValueError('no peer')
+                    raise worker.ChapterTruncated(1)
+            return '001|一\n002|二'
+        with patch.object(worker,'chapter_http',side_effect=stream),wire(backend()) as (send,out):
+            send(rolling([dict(texts=['Slow','Peer']),dict(texts=['Fast','Retry'])]))
+            send(dict(type='finish',id='r'))
+            try:
+                first=out.get(timeout=1.5)
+                self.assertEqual(dict(type='chapter',id='r',index=1,texts=['一','二']),first)
+                self.assertEqual([512,1024],available)
+            finally:
+                release.set()
+            self.assertEqual(0,out.get(timeout=2)['index'])
+            self.assertEqual('complete',out.get(timeout=2)['type'])
+
     def test_live_start_protects_visible_chapter_then_opens_all_slots(self):
         release, end, one, many = (threading.Event() for _ in range(4))
         calls = []
@@ -475,7 +521,7 @@ class GameGroupTests(unittest.TestCase):
         self.assertEqual(2,model._start.call_count)
         model.child.terminate.assert_called_once()
 
-    def test_output_limit_retries_whole_job_with_full_window_and_monotone_progress(self):
+    def test_output_limit_retries_whole_job_with_bounded_growth_and_monotone_progress(self):
         records, limits = [], []
         def stream(model,prompt,count,event,report,available,sent,scope,penalty):
             self.assertEqual(1.05,penalty)
@@ -485,7 +531,7 @@ class GameGroupTests(unittest.TestCase):
             return '001|首行\n002|次行'
         with patch.object(worker,'chapter_http',side_effect=stream),patch.object(worker,'emit',records.append):
             group(backend(),[dict(texts=['One','Two'])],live=True).run()
-        self.assertEqual([(512,2),(16384-200-128,2)],limits)
+        self.assertEqual([(512,2),(1024,2)],limits)
         self.assertEqual(['progress','chapter','complete'],[m['type'] for m in records])
 
     def test_visible_result_does_not_wait_for_sibling_tokenization(self):
@@ -553,7 +599,7 @@ class GameGroupTests(unittest.TestCase):
                 future.result(timeout=2)
             finally:
                 release.set()
-        self.assertEqual([512,16384-(200+512+128)-200-128],limits)
+        self.assertEqual([512,1024],limits)
         self.assertEqual([0,1],[m['index'] for m in records if m['type']=='chapter'])
         self.assertEqual(1,sum(m['type']=='progress' for m in records))
 

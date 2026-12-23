@@ -476,7 +476,8 @@ internal sealed class RenPyNativeTranslationStore
         && (!entry.SharedUi || entry.Key.Split('\u001e')[2] == TranslationCache.NativeUiCacheKind)
         && GetSource(entry) is { Length: > 0 } source
         && !string.IsNullOrWhiteSpace(entry.Translation)
-        && RenPyTextProtector.HasSameRenPyControls(source, entry.Translation)
+        && RenPyTextProtector.HasSameRenPyControls(source, entry.Translation,
+            checkTemplateTags: entry.Quality == TranslationResultQuality.MachineDraft)
         && !source.Any(character => char.IsControl(character) && character is not '\n' and not '\t')
         && !entry.Translation.Any(character => char.IsControl(character) && character is not '\n' and not '\t');
 

@@ -184,15 +184,15 @@ internal sealed partial class TranslationCoordinator
         return !NativeLine(text) && !ChapterHit(e.Kind, layer, text, out _);
     }
 
-    private PreparedJob PrepareGroupJob(GroupJob job)
+    private PreparedJob PrepareGroupJob(GroupJob job, IReadOnlyList<int>? known)
     {
         var lines = MaskChapter(job.Ui is null ? _chapters[job.Number] : job.Ui.Select(x => x.Entry).ToArray());
         OfflineUiPlan? ui = null;
         OfflineChapterInput input;
         if (job.Ui is null)
         {
-            input = new OfflineChapterInput(lines.Select(row => row.Masked).ToArray(), "");
-            OfflineTranslationProvider.ValidateChapter(input.Texts, input.Terms);
+            input = new OfflineChapterInput(lines.Select(row => row.Masked).ToArray(), "", Known:known);
+            OfflineTranslationProvider.ValidateChapter(input.Texts, input.Terms, known);
         }
         else
         {
@@ -212,7 +212,7 @@ internal sealed partial class TranslationCoordinator
     {
         if (item.Ui == null)
         {
-            CommitChapter(item.Lines, result, layer, token);
+            CommitChapter(item.Lines, result, layer, token, item.Input.Known);
             return;
         }
         var output = item.Ui.Restore(result);
@@ -248,15 +248,62 @@ internal sealed partial class TranslationCoordinator
         Action<int, IReadOnlyList<CatalogEntry>?> finished, CancellationToken token)
     {
         // Only non-story UI has a row cap. No prompt contains two chapters.
-        // A long tail otherwise leaves the device decoding one chapter
-        // while every short one in its cohort has already completed.
-        // Keep player order for live work. In a detached run, start large
-        // scripts first within a bounded lookahead, without reordering lines.
-        var order = live ? chapters : chapters.Chunk(128).SelectMany(window =>
-            window.OrderByDescending(n => _chapters[n].Count / 8));
-        var jobs = order.Select(n => new GroupJob(n))
+        var jobs = MixChapters(chapters, live, token).Select(n => new GroupJob(n))
             .Concat(other.Chunk(24).Select(rows => new GroupJob(-1, rows)));
         return RunGroupsAsync(jobs, live, finished, token);
+    }
+
+    // Estimate prompt and decode work separately. The worker owns the exact
+    // tokenizer, context reservation and hard limits. Here a rough UTF-8
+    // estimate is enough to interleave independent jobs before the worker
+    // starts. Cached lines only consume prompt space. Decode is more costly
+    // than prefill. Quantize small differences to preserve script order.
+    private long ChapterWork(int number, string layer, CancellationToken token)
+    {
+        long prompt = 0, pending = 0, count = 0;
+        foreach (var row in _chapters[number])
+        {
+            token.ThrowIfCancellationRequested();
+            var units = 4L + (System.Text.Encoding.UTF8.GetByteCount(row.Text) + 3L) / 4;
+            prompt += units;
+            if (!MissingLine(row, layer)) continue;
+            pending += units;
+            count++;
+        }
+        return count == 0 ? 0 : 1 + (prompt / 6 + Math.Max(pending * 135 / 100, count * 10)) / 64;
+    }
+
+    private IEnumerable<int> MixChapters(IEnumerable<int> chapters, bool live, CancellationToken token)
+    {
+        // Keep the player's current and next missing chapters first. Only
+        // mix nearby prefetches. Detached scans can look further ahead.
+        foreach (var window in chapters.Chunk(live ? 12 : 128))
+        {
+            var layer = NativeIdentityContext("dialogue");
+            int priority = live ? 2 : 0;
+            var bands = new SortedList<long, Queue<int>>();
+            foreach (var number in window)
+            {
+                var work = ChapterWork(number, layer, token);
+                if (priority > 0)
+                {
+                    if (work > 0) priority--;
+                    yield return number;
+                    continue;
+                }
+                if (!bands.TryGetValue(work, out var jobs)) bands.Add(work, jobs = new());
+                jobs.Enqueue(number);
+            }
+            // Rotate large, small and intermediate jobs. A bounded window
+            // drains fully before the next one, so no band can starve.
+            for (int turn = 0; bands.Count > 0; turn = (turn + 1) % 3)
+            {
+                var index = turn == 0 ? bands.Count - 1 : turn == 1 ? 0 : bands.Count / 2;
+                var jobs = bands.Values[index];
+                yield return jobs.Dequeue();
+                if (jobs.Count == 0) bands.RemoveAt(index);
+            }
+        }
     }
 
     private async Task RunGroupsAsync(IEnumerable<GroupJob> jobs, bool live,
@@ -319,9 +366,12 @@ internal sealed partial class TranslationCoordinator
                     var job = next.Value;
                     var current = next;
                     next = current.Next;
+                    IReadOnlyList<int>? known = null;
                     if (job.Number >= 0)
                     {
-                        if (!_chapters[job.Number].Any(e => MissingLine(e, layer)))
+                        var rows = _chapters[job.Number];
+                        known = KnownLines(rows, layer);
+                        if (known?.Count == rows.Count)
                         {
                             Finish(job, true);
                             continue;
@@ -335,7 +385,7 @@ internal sealed partial class TranslationCoordinator
                     }
                     try
                     {
-                        var entry = PrepareGroupJob(job);
+                        var entry = PrepareGroupJob(job, known);
                         if (entry.Bytes == 0)
                         {
                             PublishGroupResult(entry, [], layer, slice.Token);

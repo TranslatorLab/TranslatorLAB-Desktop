@@ -20,10 +20,20 @@ internal sealed class StoryChapterIndex
         ArgumentNullException.ThrowIfNull(entries);
         var chapters = new List<IReadOnlyList<CatalogEntry>>();
         Chapters = chapters;
+        if (engine == GameEngineKind.Godot)
+        {
+            foreach (var scene in entries.Where(e => e.Kind == "dialogue" && e.StoryChapter > 0
+                         && e.Source.StartsWith("text.csv#story.", StringComparison.Ordinal))
+                     .GroupBy(e => (e.Source, e.StoryChapter)).OrderBy(g => g.Key.StoryChapter))
+                chapters.Add(scene.OrderBy(e => e.StorySequence).ToArray());
+            return;
+        }
         if (engine is not (GameEngineKind.RenPy or GameEngineKind.RpgMakerMv or GameEngineKind.RpgMakerMz))
             return;
 
-        var files = entries.Where(e => e.Kind is "dialogue" or "menu"
+        var files = entries.Where(e => (e.Kind is "dialogue" or "menu" ||
+                                     engine == GameEngineKind.RenPy && e.Kind == "ui" &&
+                                     e.Context == "compiled-chat" && e.StoryChapter > 0)
                                      && !string.IsNullOrWhiteSpace(e.Text))
             .GroupBy(e => e.Source, StringComparer.OrdinalIgnoreCase)
             .OrderBy(file => LogicalPath(file.Key), Natural)
@@ -49,7 +59,7 @@ internal sealed class StoryChapterIndex
         bool compiled = file.Key.EndsWith(".rpyc", StringComparison.OrdinalIgnoreCase);
         if (!compiled && !file.Key.EndsWith(".rpy", StringComparison.OrdinalIgnoreCase)) return;
         var rows = file.Where(e => e.StoryChapter >= 0 &&
-            (compiled ? e.Context == "compiled-ast" : !e.Context.StartsWith("screen:", StringComparison.Ordinal)))
+            (compiled ? e.Context is "compiled-ast" or "compiled-chat" : !e.Context.StartsWith("screen:", StringComparison.Ordinal)))
             .Select(e => (Entry: e, Position: ScriptPosition(e.Node, compiled)))
             .Where(x => x.Position >= 0)
             .OrderBy(x => x.Position).ThenBy(x => x.Entry.StorySequence);

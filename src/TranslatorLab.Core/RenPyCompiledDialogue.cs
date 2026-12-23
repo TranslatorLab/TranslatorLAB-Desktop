@@ -9,11 +9,14 @@ internal static class RenPyCompiledDialogue
     private sealed record Symbol(string Module,string Name);
     private sealed class Node(Symbol? type,int offset)
     {
+        public string? Expression;
         public Symbol? Type { get; }=type;
         public int Offset { get; }=offset;
     }
     private sealed class Fields
     {
+        public string? Variable;
+        public Node? Code;
         public Symbol? Display;
         public List<object?>? Positional,Keywords;
         public int Line,ScreenLine;
@@ -33,7 +36,8 @@ internal static class RenPyCompiledDialogue
 
     // A live scan already reads explicit markers from Unicode containers.
     // Return structured rows only after validating the entire graph.
-    internal static IReadOnlyList<Visible> ReadVisible(byte[] data,CancellationToken token,bool includeMarkers=false)
+    internal static IReadOnlyList<Visible> ReadVisible(byte[] data,CancellationToken token,bool includeMarkers=false,
+        List<(string Name,string Body,int Line)>? chatDefinitions=null)
     {
         var stack=new List<object?>();
         var marks=new Stack<int>();
@@ -102,6 +106,8 @@ internal static class RenPyCompiledDialogue
                     if(key=="location" && stack[j+1] is TupleValue { First:string, Second:int screenLine })
                         fields.ScreenLine=Math.Max(0,screenLine);
                     if(key=="linenumber" && stack[j+1] is int line)fields.Line=Math.Max(0,line);
+                    if(chatDefinitions!=null && key=="varname")fields.Variable=stack[j+1] as string;
+                    if(chatDefinitions!=null && key=="code")fields.Code=stack[j+1] as Node;
                     if(key=="what")fields.Say=stack[j+1] as string;
                     if(key=="items")fields.Choices=stack[j+1] as List<object?>;
                 }
@@ -169,6 +175,9 @@ internal static class RenPyCompiledDialogue
                 case (byte)'b':
                     var state=Pop();
                     if(stack.Count==0)throw Bad();
+                    if(chatDefinitions!=null && stack[^1] is Node { Type: { Module:"renpy.ast", Name:"PyCode" } } code &&
+                        state is TupleValue { First:1, Second:string body })
+                        code.Expression=body;
                     var fields=state as Fields ?? (state as TupleValue)?.Second as Fields;
                     if(stack[^1] is not Node { Type:{} type } || fields==null)break;
                     if(type is {Module:"renpy.sl2.slast",Name:"SLDisplayable"} &&
@@ -199,6 +208,12 @@ internal static class RenPyCompiledDialogue
                                 screenButton:fields.Display.Name=="_textbutton");
                     }
                     if(type.Module!="renpy.ast")break;
+                    if(chatDefinitions!=null && type.Name=="Define" &&
+                        fields is { Variable:string variable, Code.Expression:string expr })
+                    {
+                        if(chatDefinitions.Count>=2)throw Bad();
+                        chatDefinitions.Add((variable,expr,fields.Line));
+                    }
                     if(type.Name=="Label")
                     {
                         if(labels.Count>=250000)throw Bad();
