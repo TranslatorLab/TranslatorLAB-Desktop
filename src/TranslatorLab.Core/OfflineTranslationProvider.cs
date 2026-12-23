@@ -44,6 +44,17 @@ internal sealed class OfflineTranslationProvider : IStreamingTranslationProvider
         return _worker.TranslateChaptersAsync(chapters, settings, completed, token, live, progress);
     }
 
+    internal Task TranslateRollingAsync(IReadOnlyList<OfflineChapterInput> chapters, AppSettings settings,
+        Action<int,IReadOnlyList<string>?,string?> completed, CancellationToken token,
+        bool live, Action<int,int>? progress, Func<int,OfflineChapterInput?> refill)
+    {
+        token.ThrowIfCancellationRequested();
+        ArgumentNullException.ThrowIfNull(refill);
+        if (!_gameSession) throw Failure("离线翻译使用类型无效。", "INPUT_INVALID");
+        ValidateSettings(settings, checkFiles: false);
+        return _worker.TranslateChaptersAsync(chapters, settings, completed, token, live, progress, refill);
+    }
+
     internal static bool BadControl(string value) => value.Any(c=>char.IsControl(c) || c is '\u2028' or '\u2029');
 
     internal static void ValidateChapter(IReadOnlyList<string> texts, string terms)
@@ -434,6 +445,7 @@ internal sealed class OfflineWorkerClient(string? runtimeRoot = null, string? wo
     private static readonly JsonSerializerOptions WireOptions = new()
         { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
     private const int WireLimit = 256 * 1024;
+    private const int ChapterSlots = 32;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly SemaphoreSlim _writes = new(1, 1);
     private readonly CancellationTokenSource _shutdown = new();
@@ -463,26 +475,29 @@ internal sealed class OfflineWorkerClient(string? runtimeRoot = null, string? wo
             : CreateRequest(id, texts, settings, gameContexts, browserContexts);
         var count = texts.Count;
         return SendAsync(settings, initialized, token, id, Encode(request, chapterProgress != null),
-            (read, reject, caller) => ReadTranslationsAsync(id, count, read, itemCompleted, caller, chapterProgress, reject));
+            (read, _, reject, caller) => ReadTranslationsAsync(id, count, read, itemCompleted, caller, chapterProgress, reject));
     }
 
     internal Task TranslateChaptersAsync(IReadOnlyList<OfflineChapterInput> chapters, AppSettings settings,
-        Action<int,IReadOnlyList<string>?,string?> completed, CancellationToken token, bool live, Action<int,int>? progress)
+        Action<int,IReadOnlyList<string>?,string?> completed, CancellationToken token, bool live, Action<int,int>? progress,
+        Func<int,OfflineChapterInput?>? refill = null)
     {
         token.ThrowIfCancellationRequested();
         ArgumentNullException.ThrowIfNull(completed);
         var id = Guid.NewGuid().ToString("N");
-        var json = EncodeChapters(id, chapters, settings, live);
+        bool rolling = refill is not null;
+        var json = EncodeChapters(id, chapters, settings, live, rolling);
         var counts = chapters.Select(chapter => chapter.Texts.Count).ToArray();
         return SendAsync(settings, () => { }, token, id, json,
-            (read, reject, caller) => ReadChaptersAsync(id, counts, read, completed, caller, live, progress, reject),
-            grouped:true);
+            (read, write, reject, caller) => ReadChaptersAsync(id, counts, read, completed, caller, live, progress,
+                reject, refill, write), grouped:true, rolling:rolling);
     }
 
-    private delegate Task<T> Receiver<T>(Func<Task<JsonDocument>> read, Action reject, CancellationToken caller);
+    private delegate Task<T> Receiver<T>(Func<Task<JsonDocument>> read, Func<string,Task> write,
+        Action reject, CancellationToken caller);
 
     private async Task<T> SendAsync<T>(AppSettings settings, Action initialized, CancellationToken token,
-        string id, string json, Receiver<T> receive, bool grouped = false)
+        string id, string json, Receiver<T> receive, bool grouped = false, bool rolling = false)
     {
         using var admission = CancellationTokenSource.CreateLinkedTokenSource(token, _shutdown.Token);
         await _gate.WaitAsync(admission.Token).ConfigureAwait(false);
@@ -493,7 +508,7 @@ internal sealed class OfflineWorkerClient(string? runtimeRoot = null, string? wo
             try
             {
                 return await RunGroupAsync(deadline =>
-                    ExecuteAsync(settings, initialized, admission.Token, id, json, receive, deadline),
+                    ExecuteAsync(settings, initialized, admission.Token, id, json, receive, deadline, rolling),
                     admission.Token, () => InterruptProcess(Volatile.Read(ref _process)), TimeSpan.FromSeconds(2)).ConfigureAwait(false);
             }
             finally { _gate.Release(); }
@@ -538,10 +553,25 @@ internal sealed class OfflineWorkerClient(string? runtimeRoot = null, string? wo
     }
 
     private async Task<T> ExecuteAsync<T>(AppSettings settings, Action initialized, CancellationToken caller,
-        string id, string json, Receiver<T> receive, CancellationToken drainDeadline = default)
+        string id, string json, Receiver<T> receive, CancellationToken drainDeadline = default, bool rolling = false)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_shutdown.Token, drainDeadline);
-        timeout.CancelAfter(usage=="game" ? TimeSpan.FromMinutes(30) : TimeSpan.FromSeconds(120));
+        var limit = usage=="game" ? TimeSpan.FromMinutes(30) : TimeSpan.FromSeconds(120);
+        timeout.CancelAfter(limit);
+        // A rolling project can take hours. Give each new frame a fresh idle
+        // interval, while cancellation always retains its separate short deadline.
+        using var idleWatch = rolling
+            ? timeout.Token.Register(() => InterruptProcess(Volatile.Read(ref _process))) : default;
+        Task<JsonDocument> Read()
+        {
+            if (rolling) timeout.CancelAfter(limit);
+            return ReadAsync(timeout.Token);
+        }
+        Task Write(string line)
+        {
+            if (rolling) timeout.CancelAfter(limit);
+            return WriteAsync(line, timeout.Token, caller);
+        }
         bool rejectedAtEnd=false;
         try
         {
@@ -549,15 +579,14 @@ internal sealed class OfflineWorkerClient(string? runtimeRoot = null, string? wo
             await EnsureStartedAsync(settings, timeout.Token).ConfigureAwait(false);
             caller.ThrowIfCancellationRequested();
             initialized();
-            await WriteAsync(json, timeout.Token, caller).ConfigureAwait(false);
+            await Write(json).ConfigureAwait(false);
             Task? cancelWrite = null;
             // A pipe write must never hold up the cancelling thread or prevent
             // the deadline registration on the same token from running.
             var cancellation = caller.Register(() => cancelWrite = Task.Run(() => CancelRequestAsync(id, timeout.Token)));
             try
             {
-                return await receive(() => ReadAsync(timeout.Token), () => rejectedAtEnd=usage=="game", caller)
-                    .ConfigureAwait(false);
+                return await receive(Read, Write, () => rejectedAtEnd=usage=="game", caller).ConfigureAwait(false);
             }
             finally
             {
@@ -583,6 +612,8 @@ internal sealed class OfflineWorkerClient(string? runtimeRoot = null, string? wo
         catch (Exception e) when (e is IOException or JsonException or System.ComponentModel.Win32Exception or InvalidOperationException)
         {
             StopProcess();
+            if (rolling && timeout.IsCancellationRequested)
+                throw OfflineTranslationProvider.Failure("离线模型处理超时，请检查运算设备或换用较小模型。", "TIMEOUT");
             throw OfflineTranslationProvider.Failure("离线翻译进程异常退出，请重新检测模型。", "PROCESS_FAILED");
         }
         catch
@@ -628,26 +659,28 @@ internal sealed class OfflineWorkerClient(string? runtimeRoot = null, string? wo
     internal static int ChapterWireBytes(OfflineChapterInput chapter) =>
         JsonSerializer.SerializeToUtf8Bytes(ChapterPayload(chapter), WireOptions).Length;
 
-    internal static string EncodeChapters(string id, IReadOnlyList<OfflineChapterInput> chapters,
-        AppSettings settings, bool live)
+    private static object ValidatedPayload(OfflineChapterInput chapter)
     {
-        if (chapters.Count is <1 or >32)
+        if (chapter?.Texts is null || chapter.Terms is null)
+            throw OfflineTranslationProvider.Failure("离线翻译请求的文本标识无效。", "INPUT_INVALID");
+        if (chapter.Contexts is null) OfflineTranslationProvider.ValidateChapter(chapter.Texts, chapter.Terms);
+        else if (chapter.Terms.Length != 0 || chapter.Texts.Any(t => string.IsNullOrWhiteSpace(t)
+            || t.Length > 1000 || t.AsSpan().IndexOfAny('\0','\r','\n') >= 0))
+            throw OfflineTranslationProvider.Failure("离线翻译上下文与文本不匹配。", "INPUT_INVALID");
+        return ChapterPayload(chapter);
+    }
+
+    internal static string EncodeChapters(string id, IReadOnlyList<OfflineChapterInput> chapters,
+        AppSettings settings, bool live, bool rolling = false)
+    {
+        if (chapters.Count is <1 or >ChapterSlots)
             throw OfflineTranslationProvider.Failure("本次离线翻译文本超出容量，已保留原文。", "INPUT_LIMIT");
-        foreach (var chapter in chapters)
-        {
-            if (chapter?.Texts is null || chapter.Terms is null)
-                throw OfflineTranslationProvider.Failure("离线翻译请求的文本标识无效。", "INPUT_INVALID");
-            if (chapter.Contexts is null) OfflineTranslationProvider.ValidateChapter(chapter.Texts, chapter.Terms);
-            else if (chapter.Terms.Length != 0 || chapter.Texts.Any(t => string.IsNullOrWhiteSpace(t)
-                || t.Length > 1000 || t.AsSpan().IndexOfAny('\0','\r','\n') >= 0))
-                throw OfflineTranslationProvider.Failure("离线翻译上下文与文本不匹配。", "INPUT_INVALID");
-        }
         return Encode(new
         {
-            type="translate", id, prompt_profile="game-offline-v1", live,
+            type="translate", id, prompt_profile=rolling ? "game-rolling-v1" : "game-offline-v1", live,
             source_language=HyLanguageCatalog.Normalize(settings.SourceLanguage,allowAuto:true),
             target_language=HyLanguageCatalog.Normalize(settings.TargetLanguage),
-            chapters=chapters.Select(ChapterPayload).ToArray()
+            chapters=chapters.Select(ValidatedPayload).ToArray()
         }, chapter: true);
     }
 
@@ -665,7 +698,8 @@ internal sealed class OfflineWorkerClient(string? runtimeRoot = null, string? wo
     // Cancellation suppresses further callbacks without abandoning unread frames.
     internal static async Task<int> ReadChaptersAsync(string id, IReadOnlyList<int> counts,
         Func<Task<JsonDocument>> read, Action<int,IReadOnlyList<string>?,string?> completed, CancellationToken caller,
-        bool live = false, Action<int,int>? progress = null, Action? terminalRejection = null)
+        bool live = false, Action<int,int>? progress = null, Action? terminalRejection = null,
+        Func<int,OfflineChapterInput?>? refill = null, Func<string,Task>? write = null)
     {
         static TranslationProviderException Invalid() =>
             OfflineTranslationProvider.Failure("离线模型返回的译文不完整，本批结果未回填。", "INVALID_RESPONSE");
@@ -680,9 +714,41 @@ internal sealed class OfflineWorkerClient(string? runtimeRoot = null, string? wo
             return ContentRejection(code) || code is "INFERENCE_FAILED" or "LANGUAGE_INVALID" ? code! : throw Invalid();
         }
 
-        var finished = new bool[counts.Count];
-        int received = 0;
-        var reported = new int[counts.Count];
+        if (counts.Count is <1 or >ChapterSlots || counts.Any(count => count <= 0)
+            || refill is not null && write is null) throw Invalid();
+        // Only live wire IDs are addressable. Reusing a coordinator slot never
+        // makes a duplicate result from its previous occupant valid again.
+        var pending = new Dictionary<int,(int Slot, int Count, int Done)>(ChapterSlots);
+        for (int i = 0; i < counts.Count; i++) pending.Add(i, (i, counts[i], 0));
+        int received = 0, next = counts.Count;
+        bool closed = refill is null;
+        async Task FillAsync(int slot)
+        {
+            if (closed || caller.IsCancellationRequested) return;
+            try
+            {
+                var chapter = refill!(slot);
+                if (caller.IsCancellationRequested) return;
+                if (chapter is null)
+                {
+                    closed = true;
+                    await write!(Encode(new { type="finish", id })).ConfigureAwait(false);
+                    return;
+                }
+                if (next == int.MaxValue || pending.Count >= ChapterSlots) throw Invalid();
+                var line = Encode(new { type="refill", id, index=next, chapter=ValidatedPayload(chapter) }, chapter:true);
+                int count = chapter.Texts.Count;
+                if (caller.IsCancellationRequested) return;
+                await write!(line).ConfigureAwait(false);
+                pending.Add(next++, (slot, count, 0));
+            }
+            catch (OperationCanceledException) when (caller.IsCancellationRequested)
+            {
+                // The cancel command has its own writer. Join the reader below.
+            }
+        }
+        for (int slot = counts.Count; slot < ChapterSlots && !closed && !caller.IsCancellationRequested; slot++)
+            await FillAsync(slot).ConfigureAwait(false);
         while (true)
         {
             using var response = await read().ConfigureAwait(false);
@@ -694,7 +760,7 @@ internal sealed class OfflineWorkerClient(string? runtimeRoot = null, string? wo
             int fields = root.EnumerateObject().Count();
             if (!root.TryGetProperty("type", out var type))
             {
-                if (fields != 2 || received != 0 || reported.Any(n => n != 0)) throw Invalid();
+                if (fields != 2 || received != 0 || pending.Values.Any(job => job.Done != 0)) throw Invalid();
                 var code = Error(root);
                 caller.ThrowIfCancellationRequested();
                 if (ContentRejection(code)) terminalRejection?.Invoke();
@@ -706,21 +772,21 @@ internal sealed class OfflineWorkerClient(string? runtimeRoot = null, string? wo
             {
                 if (fields != 3 || !root.TryGetProperty("cancelled", out var cancelled)
                     || cancelled.ValueKind is not (JsonValueKind.True or JsonValueKind.False)
-                    || (cancelled.GetBoolean() ? !caller.IsCancellationRequested : received != counts.Count))
+                    || (cancelled.GetBoolean() ? !caller.IsCancellationRequested : !closed || pending.Count != 0))
                     throw Invalid();
                 caller.ThrowIfCancellationRequested();
                 return received;
             }
             int index = Number(root, "index");
-            if (fields != 4 || (uint)index >= (uint)counts.Count || finished[index]) throw Invalid();
+            if (fields != 4 || !pending.TryGetValue(index, out var job)) throw Invalid();
             if (kind == "progress")
             {
                 int done = Number(root, "done");
-                if (!live || done <= reported[index] || done >= counts[index]) throw Invalid();
-                reported[index] = done;
+                if (!live || done <= job.Done || done >= job.Count) throw Invalid();
+                pending[index] = (job.Slot, job.Count, done);
                 if (!caller.IsCancellationRequested)
                 {
-                    try { progress?.Invoke(index, done); }
+                    try { progress?.Invoke(job.Slot, done); }
                     catch (OperationCanceledException) when (caller.IsCancellationRequested) { }
                 }
                 continue;
@@ -730,9 +796,9 @@ internal sealed class OfflineWorkerClient(string? runtimeRoot = null, string? wo
             string? error = null;
             if (root.TryGetProperty("texts", out var values))
             {
-                if (values.ValueKind != JsonValueKind.Array || values.GetArrayLength() != counts[index])
+                if (values.ValueKind != JsonValueKind.Array || values.GetArrayLength() != job.Count)
                     throw Invalid();
-                texts = new string[counts[index]];
+                texts = new string[job.Count];
                 int line = 0;
                 foreach (var value in values.EnumerateArray())
                 {
@@ -742,12 +808,13 @@ internal sealed class OfflineWorkerClient(string? runtimeRoot = null, string? wo
                 }
             }
             else error = Error(root);
-            finished[index] = true;
+            pending.Remove(index);
             received++;
             if (!caller.IsCancellationRequested)
             {
-                try { completed(index, texts, error); }
+                try { completed(job.Slot, texts, error); }
                 catch (OperationCanceledException) when (caller.IsCancellationRequested) { }
+                if (!closed) await FillAsync(job.Slot).ConfigureAwait(false);
             }
         }
     }

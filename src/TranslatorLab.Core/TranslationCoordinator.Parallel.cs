@@ -6,8 +6,14 @@ internal sealed partial class TranslationCoordinator
         Action<int, IReadOnlyList<string>?, string?> completed, CancellationToken token,
         bool live, Action<int, int>? progress);
 
+    internal delegate Task RollingSubmit(IReadOnlyList<OfflineChapterInput> inputs, AppSettings settings,
+        Action<int, IReadOnlyList<string>?, string?> completed, CancellationToken token,
+        bool live, Action<int, int>? progress, Func<int, OfflineChapterInput?> refill);
+
+    private const int ChapterSlots = 32;
     private GroupSubmit? _submitGroup;
-    internal bool CanGroupLocalWork => _submitGroup != null;
+    private RollingSubmit? _submitRolling;
+    internal bool CanGroupLocalWork => _submitRolling != null || _submitGroup != null;
 
     private sealed record GroupJob(int Number, (CatalogEntry Entry, GameTranslationContext Context)[]? Ui = null);
     private sealed record PreparedJob(GroupJob Job, OfflineChapterInput Input, ChapterLine[] Lines,
@@ -18,46 +24,90 @@ internal sealed partial class TranslationCoordinator
         CancellationToken owner, string? directory)
     {
         internal readonly CancellationTokenSource Cancellation = cancel;
-        internal readonly Dictionary<int, TaskCompletionSource<bool>> Chapters = jobs.Select(j => j.Job.Number).Where(n => n >= 0)
-            .ToDictionary(n => n, _ => new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously));
+        internal readonly System.Collections.Concurrent.ConcurrentDictionary<int, TaskCompletionSource<bool>> Chapters = new(
+            jobs.Where(j => j.Job.Number >= 0).Select(j =>
+                new KeyValuePair<int, TaskCompletionSource<bool>>(j.Job.Number, NewWaiter())));
+        private static TaskCompletionSource<bool> NewWaiter() => new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly object _progressGate = new();
-        private readonly int[] _done = new int[jobs.Count];
+        private readonly List<PreparedJob> _slots = new(jobs);
+        private readonly int[] _done = new int[ChapterSlots];
         private int _focus = -1;
         private bool _closed;
+        private TaskCompletionSource _changed = NewSignal();
+        private static TaskCompletionSource NewSignal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal Task Changed => Volatile.Read(ref _changed).Task;
+        private long _advanceAt;
 
-        // The worker can report any chapter before the player reaches it.
-        // Anchor changes and callbacks must agree on which job owns the HUD.
-        internal bool TryFocus(int chapter, CancellationToken producer)
+        // Display a verified 100% briefly, without delaying the worker. Once
+        // the next live result arrives, follow the earliest unfinished story.
+        private void AdvanceAfterCompletion()
         {
-            if (directory is null || owner != producer || !Chapters.TryGetValue(chapter, out var waiter)) return false;
+            if (_advanceAt == 0 || Environment.TickCount64 < _advanceAt || directory is null) return;
+            int candidate = -1;
+            for (int i = 0; i < _slots.Count; i++)
+            {
+                var chapter = _slots[i].Job.Number;
+                if (chapter >= 0 && !Chapters[chapter].Task.IsCompleted &&
+                    (candidate < 0 || chapter < _slots[candidate].Job.Number))
+                    candidate = i;
+            }
+            if (candidate < 0) return;
+            _advanceAt = 0;
+            _focus = candidate;
+            ChapterProgress.Write(directory, _done[candidate], _slots[candidate].Lines.Length);
+        }
+
+        // Only the reader installs jobs. Lookups and HUD focus can be on a
+        // game thread. Retire the completed waiter before reusing its slot.
+        internal void Replace(int slot, PreparedJob next)
+        {
             lock (_progressGate)
             {
-                if (_closed || Cancellation.IsCancellationRequested) return false;
-                if (_focus >= 0 && jobs[_focus].Job.Number == chapter) return true;
+                if (slot == _slots.Count) _slots.Add(next);
+                else
+                {
+                    var previous = _slots[slot].Job.Number;
+                    if (previous >= 0) Chapters.TryRemove(previous, out _);
+                    _slots[slot] = next;
+                }
+                _done[slot] = 0;
+                if (next.Job.Number >= 0) Chapters[next.Job.Number] = NewWaiter();
+                Interlocked.Exchange(ref _changed, NewSignal()).TrySetResult();
+            }
+        }
+
+        internal bool TryFocus(int chapter, CancellationToken producer)
+        {
+            if (directory is null || owner != producer) return false;
+            lock (_progressGate)
+            {
+                if (_closed || Cancellation.IsCancellationRequested || !Chapters.TryGetValue(chapter, out var waiter)) return false;
+                _advanceAt = 0;
+                if (_focus >= 0 && _slots[_focus].Job.Number == chapter) return true;
                 if (waiter.Task.IsCompleted)
                 {
                     if (_focus >= 0) ChapterProgress.Clear(directory);
                     _focus = -1;
                     return true;
                 }
-                _focus = 0;
-                while (jobs[_focus].Job.Number != chapter) _focus++;
-                ChapterProgress.Write(directory, _done[_focus], jobs[_focus].Lines.Length);
+                _focus = _slots.FindIndex(s => s.Job.Number == chapter);
+                ChapterProgress.Write(directory, _done[_focus], _slots[_focus].Lines.Length);
                 return true;
             }
         }
 
         internal void Progress(int index, int done)
         {
-            if (directory is null || (uint)index >= (uint)jobs.Count) return;
-            var job = jobs[index];
-            if (job.Job.Number < 0 || done < 0 || done >= job.Lines.Length) return;
+            if (directory is null) return;
             lock (_progressGate)
             {
-                if (_closed || Cancellation.IsCancellationRequested || done <= _done[index]
-                    || Chapters[job.Job.Number].Task.IsCompleted) return;
+                if (_closed || Cancellation.IsCancellationRequested || (uint)index >= (uint)_slots.Count
+                    || done <= _done[index]) return;
+                var job = _slots[index];
+                if (job.Job.Number < 0 || done >= job.Lines.Length || Chapters[job.Job.Number].Task.IsCompleted) return;
                 _done[index] = done;
                 if (_focus == index) ChapterProgress.Write(directory, done, job.Lines.Length);
+                else AdvanceAfterCompletion();
             }
         }
 
@@ -65,14 +115,15 @@ internal sealed partial class TranslationCoordinator
         {
             lock (_progressGate)
             {
-                if (directory is not null && _focus >= 0 && jobs[_focus].Job.Number == chapter)
+                if (directory is not null && _focus >= 0 && _slots[_focus].Job.Number == chapter)
                 {
-                    int total = jobs[_focus].Lines.Length;
+                    int total = _slots[_focus].Lines.Length;
                     if (ok && !Cancellation.IsCancellationRequested) ChapterProgress.Write(directory, total, total);
                     else ChapterProgress.Clear(directory);
-                    _focus = -1; // Let the completed ring fade without a sibling overwriting it.
+                    _focus = -1;
+                    if (ok) _advanceAt = Environment.TickCount64 + 250;
                 }
-                Chapters[chapter].TrySetResult(ok);
+                if (Chapters.TryGetValue(chapter, out var waiter)) waiter.TrySetResult(ok);
             }
         }
 
@@ -81,6 +132,7 @@ internal sealed partial class TranslationCoordinator
             lock (_progressGate)
             {
                 _closed = true;
+                _changed.TrySetResult();
                 if (directory is not null && _focus >= 0) ChapterProgress.Clear(directory);
             }
         }
@@ -205,23 +257,19 @@ internal sealed partial class TranslationCoordinator
         Action<int, IReadOnlyList<CatalogEntry>?> finished, CancellationToken token)
     {
         using var it = jobs.GetEnumerator();
-        var queue = new Queue<GroupJob>();
+        // Keep only jobs still outstanding, in submission order. A live
+        // preemption resumes these before pulling further from the catalog.
+        var queue = new LinkedList<GroupJob>();
         bool more = true;
-        bool firstWave = true;
         while (more || queue.Count > 0)
         {
             token.ThrowIfCancellationRequested();
-            // Keep the initial screen responsive. Once the player has an
-            // intact chapter, use more slots to build the read-ahead buffer.
-            int limit = live ? (firstWave ? 4 : 16) : 32;
-            while (more && queue.Count < limit)
+            while (more && queue.Count < ChapterSlots)
             {
                 more = it.MoveNext();
-                if (more) queue.Enqueue(it.Current);
+                if (more) queue.AddLast(it.Current);
             }
             if (queue.Count == 0) break;
-            // Do not submit work while an unrelated screen is waiting for
-            // the shared worker. The foreground path has its own priority queue.
             if (live && HasUnrelatedLiveRequest(n => n >= 0 && queue.Any(job => job.Number == n)))
             {
                 await Task.Delay(20, token).ConfigureAwait(false);
@@ -230,12 +278,12 @@ internal sealed partial class TranslationCoordinator
             await _chapterGate.WaitAsync(token).ConfigureAwait(false);
             using var slice = CancellationTokenSource.CreateLinkedTokenSource(token);
             ActiveGroup? active = null;
-            var completed = new HashSet<GroupJob>();
             var layer = NativeIdentityContext("dialogue");
-            var ready = new List<PreparedJob>(queue.Count);
+            var slots = new Dictionary<int, PreparedJob>(ChapterSlots);
+            var next = queue.First;
             void Finish(GroupJob job, bool ok, string? error = null)
             {
-                if (!completed.Add(job)) return;
+                if (!queue.Remove(job)) return;
                 if (job.Number >= 0)
                 {
                     if (!ok)
@@ -247,12 +295,24 @@ internal sealed partial class TranslationCoordinator
                 }
                 finished(job.Number, job.Ui?.Select(x => x.Entry).ToArray());
             }
-            try
+
+            // On initial admission the envelope has a shared byte budget.
+            // Each replacement is its own bounded frame, even for a large chapter.
+            PreparedJob? Take(int budget, bool extend)
             {
-                var budget = 255 * 1024;
-                foreach (var job in queue)
+                while (true)
                 {
                     slice.Token.ThrowIfCancellationRequested();
+                    if (next == null)
+                    {
+                        if (!extend || !more) return null;
+                        more = it.MoveNext();
+                        if (!more) return null;
+                        next = queue.AddLast(it.Current);
+                    }
+                    var job = next.Value;
+                    var current = next;
+                    next = current.Next;
                     if (job.Number >= 0)
                     {
                         if (!_chapters[job.Number].Any(e => MissingLine(e, layer)))
@@ -276,17 +336,30 @@ internal sealed partial class TranslationCoordinator
                             Finish(job, true);
                             continue;
                         }
-                        if (entry.Bytes > budget) break;
-                        budget -= entry.Bytes;
-                        ready.Add(entry);
+                        if (entry.Bytes > budget)
+                        {
+                            next = current;
+                            return null;
+                        }
+                        return entry;
                     }
                     catch (Exception ex) when (ex is TranslationProviderException or InvalidDataException)
                     {
                         Finish(job, false, ex.Message);
                     }
                 }
+            }
+            try
+            {
+                var budget = 255 * 1024;
+                var ready = new List<PreparedJob>(ChapterSlots);
+                while (ready.Count < ChapterSlots && Take(budget, extend:false) is { } entry)
+                {
+                    budget -= entry.Bytes;
+                    slots.Add(ready.Count, entry);
+                    ready.Add(entry);
+                }
                 if (ready.Count == 0) continue;
-                firstWave = false;
                 active = new ActiveGroup(slice, ready, token, live ? _chapterDirectory : null);
                 lock (_chapterRouteGate)
                 {
@@ -311,7 +384,7 @@ internal sealed partial class TranslationCoordinator
                 void Complete(int index, IReadOnlyList<string>? result, string? error)
                 {
                     if (slice.IsCancellationRequested || layer != NativeIdentityContext("dialogue")) return;
-                    var item = ready[index];
+                    var item = slots[index];
                     bool ok = false;
                     try
                     {
@@ -325,14 +398,45 @@ internal sealed partial class TranslationCoordinator
                     {
                         error = ex.Message;
                     }
+                    slots.Remove(index);
                     Finish(item.Job, ok, error);
                 }
-                await _submitGroup!(ready.Select(e => e.Input).ToArray(), _settings, Complete, slice.Token,
-                    live, live && active.Chapters.Count > 0 ? active.Progress : null).ConfigureAwait(false);
+                var inputs = ready.Select(e => e.Input).ToArray();
+                if (_submitRolling != null)
+                {
+                    int added = 0;
+                    OfflineChapterInput? Refill(int slot)
+                    {
+                        slice.Token.ThrowIfCancellationRequested();
+                        if (layer != NativeIdentityContext("dialogue")) return null;
+                        var item = Take(255 * 1024, extend:true);
+                        if (item == null) return null;
+                        lock (_chapterRouteGate)
+                        {
+                            slice.Token.ThrowIfCancellationRequested();
+                            slots.Add(slot, item);
+                            active.Replace(slot, item);
+                            if (live && item.Job.Number >= 0 && _routeCancellation?.Token == token)
+                            {
+                                Volatile.Write(ref _routeFrontier, Math.Max(_routeFrontier, item.Job.Number));
+                                if (_currentChapter == item.Job.Number) active.TryFocus(_currentChapter, token);
+                            }
+                        }
+                        if (++added == 1 || added % ChapterSlots == 0)
+                            StatusChanged?.Invoke($"本地翻译已滚动补入 {added} 个任务，当前在途 {slots.Count} 个。");
+                        return item.Input;
+                    }
+                    await _submitRolling(inputs, _settings, Complete, slice.Token, live,
+                        live ? active.Progress : null, Refill).ConfigureAwait(false);
+                }
+                else
+                {
+                    await _submitGroup!(inputs, _settings, Complete, slice.Token, live,
+                        live && active.Chapters.Count > 0 ? active.Progress : null).ConfigureAwait(false);
+                }
                 slice.Token.ThrowIfCancellationRequested();
                 if (layer != NativeIdentityContext("dialogue")) return;
-                foreach (var item in ready)
-                    if (!completed.Contains(item.Job)) Finish(item.Job, false, "未收到完整译文。");
+                foreach (var item in slots.Values) Finish(item.Job, false, "未收到完整译文。");
             }
             catch (OperationCanceledException) when (slice.IsCancellationRequested && !token.IsCancellationRequested)
             {
@@ -347,7 +451,7 @@ internal sealed partial class TranslationCoordinator
                 {
                     // Only the submitted jobs were rejected. The remainder may
                     // have been deferred solely by the current request's size.
-                    foreach (var item in ready) Finish(item.Job, false, exception.Message);
+                    foreach (var item in slots.Values) Finish(item.Job, false, exception.Message);
                 }
                 else throw;
             }
@@ -358,7 +462,6 @@ internal sealed partial class TranslationCoordinator
                 if (active != null)
                     foreach (var waiter in active.Chapters.Values) waiter.TrySetCanceled();
                 _chapterGate.Release();
-                queue = new Queue<GroupJob>(queue.Where(job => !completed.Contains(job)));
             }
             if (slice.IsCancellationRequested) await Task.Delay(50,token).ConfigureAwait(false);
         }

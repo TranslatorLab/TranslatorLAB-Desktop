@@ -18,6 +18,206 @@ public sealed class OfflineChapterBatchTests
         return () => Task.FromResult(JsonDocument.Parse(queue.Dequeue()));
     }
 
+    private static string Chapter(int index, params string[] texts) =>
+        JsonSerializer.Serialize(new { type="chapter", id="g", index, texts });
+    private static string Report(int index, int done) =>
+        JsonSerializer.Serialize(new { type="progress", id="g", index, done });
+
+    [Fact]
+    public async Task RollingPrimesUnusedSlotsAndSendsFinishBeforeReadingWhenWorkRunsOut()
+    {
+        var first = new OfflineChapterInput(["Hello [V001]", "Bye"], "Gate=门");
+        var request = OfflineWorkerClient.EncodeChapters("g", [first], new(), live:true, rolling:true);
+        using var envelope = JsonDocument.Parse(request);
+        var root = envelope.RootElement;
+        Assert.Equal("game-rolling-v1", root.GetProperty("prompt_profile").GetString());
+        Assert.True(root.GetProperty("live").GetBoolean());
+        Assert.Equal("Gate=门", root.GetProperty("chapters")[0].GetProperty("terms").GetString());
+        var writes = new List<string>();
+        var slots = new List<int>();
+        var results = new List<int>();
+        OfflineChapterInput? Refill(int slot)
+        {
+            slots.Add(slot);
+            return slot == 1 ? new(["Back"], "", [new(Kind:"ui")]) : null;
+        }
+        var read = Frames(Chapter(1, "返回"), Success, Complete);
+        var total = await OfflineWorkerClient.ReadChaptersAsync("g", [2], () =>
+        {
+            Assert.Equal(2, writes.Count);
+            return read();
+        }, (slot, _, _) => results.Add(slot), default, live:true, refill:Refill,
+            write:line => { writes.Add(line); return Task.CompletedTask; });
+        Assert.Equal(2, total);
+        Assert.Equal(new[] { 1, 2 }, slots);
+        Assert.Equal(new[] { 1, 0 }, results);
+        using var extra = JsonDocument.Parse(writes[0]);
+        var frame = extra.RootElement;
+        Assert.Equal("refill", frame.GetProperty("type").GetString());
+        Assert.Equal("g", frame.GetProperty("id").GetString());
+        Assert.Equal(1, frame.GetProperty("index").GetInt32());
+        Assert.Equal("ui", frame.GetProperty("chapter").GetProperty("contexts")[0].GetProperty("kind").GetString());
+        Assert.Equal("""{"type":"finish","id":"g"}""", writes[1]);
+    }
+
+    [Fact]
+    public async Task RollingReusesTheCompletedSlotButNeverItsWireIdOrProgress()
+    {
+        var pending = Enumerable.Repeat(2, 32).ToArray();
+        string[] events = [Report(7, 1), Chapter(7, "甲", "乙"), Failed, Report(32, 1), Report(32, 2),
+            Chapter(32, "一", "二", "三"), Chapter(33, "补位"),
+            ..Enumerable.Range(0,32).Where(i => i is not (7 or 1)).Select(i => Chapter(i,"甲","乙")), Complete];
+        var order = new List<string>();
+        int refillCount = 0;
+        var count = await OfflineWorkerClient.ReadChaptersAsync("g", pending, Frames(events),
+            (slot, texts, error) => order.Add($"c{slot}:{error ?? texts![0]}"), default, live:true,
+            progress:(slot, done) => order.Add($"p{slot}:{done}"),
+            refill:slot =>
+            {
+                order.Add($"r{slot}");
+                return ++refillCount switch
+                {
+                    1 => new OfflineChapterInput(["One", "Two", "Three"], ""),
+                    2 => new OfflineChapterInput(["Next"], ""),
+                    _ => null
+                };
+            },
+            write:line =>
+            {
+                using var doc = JsonDocument.Parse(line);
+                order.Add(doc.RootElement.TryGetProperty("index", out var index) ? "w" + index.GetInt32() : "finish");
+                return Task.CompletedTask;
+            });
+        Assert.Equal(34, count);
+        Assert.Equal(new[] { "p7:1", "c7:甲", "r7", "w32", "c1:CHAPTER_ALIGNMENT", "r1", "w33",
+            "p7:1", "p7:2", "c7:一", "r7", "finish", "c1:补位" }, order.Take(13));
+        Assert.Equal(3, refillCount);
+        Assert.Single(order, e => e == "finish");
+    }
+
+    [Fact]
+    public async Task RollingCanProcessManyWindowsOutOfOrderWithAtMostThirtyTwoLiveIds()
+    {
+        const int total = 2049;
+        int issued = 1, finish = 0, completed = 0;
+        var live = new Dictionary<int,int> { [0] = 0 };
+        var available = new Queue<int>();
+        var order = new Random(144);
+        Task<JsonDocument> Read()
+        {
+            if (live.Count == 0)
+            {
+                Assert.Equal(1, finish);
+                return Task.FromResult(JsonDocument.Parse(Complete));
+            }
+            var job = live.ElementAt(order.Next(live.Count));
+            return Task.FromResult(JsonDocument.Parse(Chapter(job.Key, job.Key.ToString())));
+        }
+        Task Write(string line)
+        {
+            using var doc = JsonDocument.Parse(line);
+            var root = doc.RootElement;
+            if (root.GetProperty("type").GetString() == "finish") finish++;
+            else
+            {
+                var id = root.GetProperty("index").GetInt32();
+                Assert.Equal(issued++, id);
+                int slot = available.Dequeue();
+                Assert.InRange(slot, 0, 31);
+                Assert.DoesNotContain(slot, live.Values);
+                live.Add(id, slot);
+                Assert.InRange(live.Count, 1, 32);
+            }
+            return Task.CompletedTask;
+        }
+        int received = await OfflineWorkerClient.ReadChaptersAsync("g", [1], Read, (slot, texts, error) =>
+        {
+            int id = int.Parse(Assert.Single(texts!)!);
+            Assert.True(live.Remove(id, out int expected));
+            Assert.Equal(expected, slot);
+            completed++;
+        }, default, refill:slot =>
+        {
+            Assert.Equal(0, finish);
+            if (issued >= total) return null;
+            available.Enqueue(slot);
+            return new(["Next"], "");
+        }, write:Write);
+        Assert.Equal(total, received);
+        Assert.Equal(total, completed);
+        Assert.Equal(1, finish);
+    }
+
+    [Theory]
+    [InlineData("duplicate")]
+    [InlineData("stale-progress")]
+    [InlineData("future")]
+    [InlineData("incomplete")]
+    [InlineData("mismatch")]
+    [InlineData("worker-cancelled")]
+    public async Task RollingRejectsStaleOrUnsolicitedFramesAfterARefill(string problem)
+    {
+        var bad = problem switch
+        {
+            "duplicate" => Success,
+            "stale-progress" => Progress,
+            "future" => Chapter(33, "甲"),
+            "incomplete" => Complete,
+            "mismatch" => Chapter(32, "甲", "乙"),
+            _ => Cancelled
+        };
+        int published = 0;
+        var error = await Assert.ThrowsAsync<TranslationProviderException>(() =>
+            OfflineWorkerClient.ReadChaptersAsync("g", Enumerable.Repeat(2, 32).ToArray(), Frames(Success, bad),
+                (_,_,_) => published++, default, live:true, refill:_ => new(["Only one"], ""),
+                write:_ => Task.CompletedTask));
+        Assert.Equal("OFFLINE_INVALID_RESPONSE", error.ErrorCode);
+        Assert.Equal(1, published);
+    }
+
+    [Theory]
+    [InlineData("too-large")]
+    [InlineData("controls")]
+    [InlineData("contexts")]
+    public async Task RollingRejectsAnInvalidRefillBeforeSendingIt(string problem)
+    {
+        var value = problem switch
+        {
+            "too-large" => new OfflineChapterInput([new string('文', 90_000)], ""),
+            "controls" => new OfflineChapterInput(["one\ntwo"], ""),
+            _ => new OfflineChapterInput(["one", "two"], "", [new()])
+        };
+        await Assert.ThrowsAsync<TranslationProviderException>(() =>
+            OfflineWorkerClient.ReadChaptersAsync("g", [2], Frames(), (_,_,_) => Assert.Fail(), default,
+                refill:_ => value, write:_ => throw new InvalidOperationException("Unexpected write.")));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RollingCancellationStopsRefillsAndDrainsWithoutLateCallbacks(bool cancelInRefill)
+    {
+        using var stop = new CancellationTokenSource();
+        int callbacks = 0, refills = 0, writes = 0;
+        var read = Frames(Success, Failed, Cancelled, """{"id":"next"}""");
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            OfflineWorkerClient.ReadChaptersAsync("g", Enumerable.Repeat(2, 32).ToArray(), read, (_,_,_) =>
+            {
+                callbacks++;
+                if (!cancelInRefill) stop.Cancel();
+            }, stop.Token, refill:_ =>
+            {
+                refills++;
+                stop.Cancel();
+                return new(["Late"], "");
+            }, write:_ => { writes++; return Task.CompletedTask; }));
+        Assert.Equal(1, callbacks);
+        Assert.Equal(cancelInRefill ? 1 : 0, refills);
+        Assert.Equal(0, writes);
+        using var following = await read();
+        Assert.Equal("next", following.RootElement.GetProperty("id").GetString());
+    }
+
     [Fact]
     public void WirePreservesBoundariesTermsAndUiMetadataAndMatchesByteEstimate()
     {
@@ -73,6 +273,10 @@ public sealed class OfflineChapterBatchTests
         Assert.True(OfflineWorkerClient.ChapterWireBytes(big) < 256 * 1024);
         Assert.Equal("OFFLINE_CHAPTER_LIMIT",
             (await Assert.ThrowsAsync<TranslationProviderException>(() => Send(big, big))).ErrorCode);
+        var rolling = await Assert.ThrowsAsync<TranslationProviderException>(() =>
+            provider.TranslateRollingAsync([big, big], new(), (_,_,_) => Assert.Fail(), default, false, null,
+                _ => throw new InvalidOperationException("Invalid initial request cannot admit more work.")));
+        Assert.Equal("OFFLINE_CHAPTER_LIMIT", rolling.ErrorCode);
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
             provider.TranslateChaptersAsync([one], new(), (_, _, _) => Assert.Fail(), new CancellationToken(true)));
     }

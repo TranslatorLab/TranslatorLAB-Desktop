@@ -1,6 +1,6 @@
 # TranslatorLAB 边玩边译 · Ren'Py & RPG Maker Game Translator
 
-> [并行整章翻译测试版 · Parallel chapter translation preview · v1.4.144-rc.1](https://github.com/TranslatorLab/TranslatorLAB-Desktop/releases/tag/v1.4.144-rc.1)
+> [整章滚动补位测试版 · Rolling chapter translation preview · v1.4.145-rc.1](https://github.com/TranslatorLab/TranslatorLAB-Desktop/releases/tag/v1.4.145-rc.1)
 >
 > 请解压到独立目录测试。以下下载链接指向正式版。
 > Extract the preview into a separate folder. The download below is the stable release.

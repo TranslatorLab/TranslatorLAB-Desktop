@@ -25,6 +25,7 @@ HTTP_REQUEST_CONTEXT = threading.local()
 GAME_SLOTS = 32
 MAX_GAME_JOBS = 32
 WIRE_LIMIT = 256*1024
+ROLLING_IDLE_SECONDS = 120
 
 
 def game_threads():
@@ -866,9 +867,63 @@ def emit(value):
     print(json.dumps(value, ensure_ascii=False, separators=(',', ':')), flush=True)
 
 
+class RollingFeed:
+    """Bound pending + executing jobs, not the total number in a session."""
+    def __init__(self, count, event):
+        self.condition = threading.Condition()
+        self.event = event
+        self.pending = []
+        self.next_index = self.outstanding = count
+        self.finished = False
+
+    def control(self, message):
+        # Called only by the stdin thread. Never wait on stdout or inference.
+        with self.condition:
+            if self.event.is_set() or self.finished:
+                return
+            index = message.get('index')
+            if message['type'] == 'finish':
+                self.finished = True
+            elif (type(index) is not int or index != self.next_index or index > 2147483647
+                    or self.outstanding >= MAX_GAME_JOBS or 'chapter' not in message):
+                # Missing/duplicate indices cannot be mapped to a safe result.
+                self.event.set()
+            else:
+                self.pending.append((index,message['chapter']))
+                self.outstanding += 1
+                self.next_index += 1
+            self.condition.notify()
+
+    def delivered(self):
+        with self.condition:
+            self.outstanding -= 1
+            if not self.outstanding:
+                self.condition.notify()
+
+    def wake(self):
+        with self.condition:
+            self.condition.notify()
+
+    def take(self):
+        with self.condition:
+            while not self.event.is_set():
+                if self.pending:
+                    return self.pending.pop(0)
+                if self.finished:
+                    return None
+                # The last chapter can finish before the caller sees it and
+                # sends finish. A long-running generation is never idle time.
+                if self.outstanding:
+                    self.condition.wait()
+                elif not self.condition.wait(ROLLING_IDLE_SECONDS):
+                    self.event.set()
+            self.pending.clear()
+        return None
+
+
 class GameGroup:
-    """One JSONL request, one child server, one KV budget. No cross-group tasks."""
-    def __init__(self, backend, model, request, event):
+    """One child server and one KV budget per fixed or rolling session."""
+    def __init__(self, backend, model, request, event, feed=None):
         self.jobs = request.get('chapters')
         self.live = request.get('live', False)
         if (backend.usage != 'game' or not isinstance(self.jobs, list)
@@ -879,6 +934,11 @@ class GameGroup:
         self.backend, self.model = backend, model
         self.slots = game_slots(backend.device)
         self.identifier, self.event = request['id'], event
+        self.feed = None
+        if request.get('prompt_profile') == 'game-rolling-v1':
+            self.feed = feed or RollingFeed(len(self.jobs), event)
+        self.waiters = {}
+        self.grants = 0
         self.scope = HttpCancellationScope(event)
         self.first_sent = threading.Event()
         # Tokenization finishes earlier for small requests. Admit the first
@@ -891,6 +951,7 @@ class GameGroup:
                     break
                 self.heads.append(threading.Event())
         self.first_progress = threading.Event()
+        self.focus_until = 0.0
         self.writes = threading.Lock()
         self.capacity = threading.Condition()
         # Stagger the short tokenizer connections without serialising decoding.
@@ -901,6 +962,10 @@ class GameGroup:
     def _send(self, kind, index, **fields):
         with self.writes:
             if not self.event.is_set():
+                if kind == 'chapter' and self.feed:
+                    # Make the credit available before flushing the terminal
+                    # frame: the sender can immediately reuse it on receipt.
+                    self.feed.delivered()
                 emit(dict(type=kind, id=self.identifier, index=index, **fields))
 
     def _reserve(self, prompt, count, full, priority):
@@ -932,29 +997,49 @@ class GameGroup:
                 if not self.tokenizers:
                     self.capacity.notify_all()
         with self.capacity:
-            while not self.event.is_set():
-                if need > self.backend.window_limit:
-                    raise ValueError('CHAPTER_LIMIT')
-                if self.priority_waiting and not priority:
+            ticket = object()
+            if self.feed and not priority:
+                # Allow backfill, then drain for the oldest waiting chapter.
+                # A stream of short refills must not starve a large resize.
+                self.waiters[ticket] = self.grants + max(4,self.slots//2)
+            try:
+                while not self.event.is_set():
+                    if need > self.backend.window_limit:
+                        raise ValueError('CHAPTER_LIMIT')
+                    head = next(iter(self.waiters),None)
+                    if not priority and (self.priority_waiting or
+                            head is not None and head is not ticket and self.grants >= self.waiters[head]):
+                        self.capacity.wait(.05)
+                        continue
+                    if not (self.active or self.tokenizers) and need > self.backend.chapter_window:
+                        ensure_chapter_window(self.backend, need)
+                    window = self.backend.chapter_window
+                    budget = need
+                    if full:
+                        # A visible length retry gets first use of free capacity
+                        # with extra output space, without waiting for every peer.
+                        budget = (max(need, window-self.reserved, min(window,need+512))
+                                  if priority else max(window,need))
+                    # Prompt evaluation for 31 siblings can triple the wait
+                    # for the visible dialogue. For at most four seconds allow
+                    # one concurrent sibling (including refills), then open
+                    # all slots. Offline work never enters this start-up phase.
+                    warming = not priority and self.focus_until > time.monotonic()
+                    limit = min(self.slots,2) if warming else self.slots
+                    if self.active < limit and self.reserved+budget <= window:
+                        self.active += 1
+                        self.grants += 1
+                        self.reserved += budget
+                        if priority:
+                            if self.feed and not self.focus_until:
+                                self.focus_until = time.monotonic() + 4.0
+                            self.priority_waiting = False
+                            self.capacity.notify_all()
+                        return budget, budget-tokens-128
                     self.capacity.wait(.05)
-                    continue
-                if not (self.active or self.tokenizers) and need > self.backend.chapter_window:
-                    ensure_chapter_window(self.backend, need)
-                window = self.backend.chapter_window
-                budget = need
-                if full:
-                    # A visible length retry gets first use of free capacity
-                    # with extra output space, without waiting for every peer.
-                    budget = (max(need, window-self.reserved, min(window,need+512))
-                              if priority else max(window,need))
-                if self.active < self.slots and self.reserved+budget <= window:
-                    self.active += 1
-                    self.reserved += budget
-                    if priority:
-                        self.priority_waiting = False
-                        self.capacity.notify_all()
-                    return budget, budget-tokens-128
-                self.capacity.wait(.05)
+            finally:
+                if self.waiters.pop(ticket,None) is not None:
+                    self.capacity.notify_all()
         raise TranslationCancelled()
 
     def _translate(self, index, job):
@@ -981,7 +1066,7 @@ class GameGroup:
             try:
                 return chapter_http(backend, prompt, count, event, callback, available,
                                     self.first_sent.set if priority else None, self.scope,
-                                    1.0 if len(self.jobs)>1 else 1.05)
+                                    1.0 if self.feed or len(self.jobs)>1 else 1.05)
             except ValueError as exc:
                 full = str(exc) == 'OUTPUT_LIMIT'
                 raise
@@ -1032,10 +1117,21 @@ class GameGroup:
                 self.heads[index].set()
             if index == 0:
                 with self.capacity:
+                    self.focus_until = min(self.focus_until, time.monotonic() + .05)
                     self.priority_waiting = False
                     self.capacity.notify_all()
                 self.first_progress.set()
                 self.first_sent.set()  # Also release siblings on invalid first input.
+
+    def _rolling_job(self, index, job):
+        try:
+            self._run_job(index,job)
+        except Exception:
+            # Inference failures already emit a chapter error. A broken
+            # transport must also wake a dispatcher waiting for new work.
+            self.event.set()
+            self.feed.wake()
+            raise
 
     def run(self):
         done = threading.Event()
@@ -1045,16 +1141,27 @@ class GameGroup:
                     self.scope.interrupt()
                     self.first_progress.set()
                     self.first_sent.set()
+                    for ready in self.heads: ready.set()
+                    if self.feed: self.feed.wake()
                     return
         watcher = threading.Thread(target=watch, daemon=True)
         watcher.start()
         try:
             # Some jobs can wait for an exclusive resize while short jobs
             # backfill idle capacity. At most GAME_SLOTS actually generate.
-            with concurrent.futures.ThreadPoolExecutor(max_workers=min(len(self.jobs),self.slots*2)) as pool:
-                futures = [pool.submit(self._run_job, i, job) for i, job in enumerate(self.jobs)]
-                for future in concurrent.futures.as_completed(futures):
-                    future.result()
+            limit = MAX_GAME_JOBS if self.feed else len(self.jobs)
+            with concurrent.futures.ThreadPoolExecutor(max_workers=min(limit,self.slots*2)) as pool:
+                if self.feed:
+                    # Executor exit drains accepted jobs before complete. Do
+                    # not retain finished futures or historical chapter bodies.
+                    for i, job in enumerate(self.jobs):
+                        pool.submit(self._rolling_job,i,job)
+                    while (item := self.feed.take()) is not None:
+                        pool.submit(self._rolling_job,*item)
+                else:
+                    futures = [pool.submit(self._run_job, i, job) for i, job in enumerate(self.jobs)]
+                    for future in concurrent.futures.as_completed(futures):
+                        future.result()
         finally:
             done.set()
             watcher.join()
@@ -1084,6 +1191,7 @@ def main():
         'compute': backend.compute, 'fallback': backend.fallback, 'load_ms': round((time.monotonic()-start)*1000, 1)})
     pending = queue.Queue(maxsize=2)
     cancelled = {}
+    feeds = {}
     def read_requests():
         try:
             while True:
@@ -1093,11 +1201,23 @@ def main():
                 if len(line)>WIRE_LIMIT or len(line.encode('utf-8'))>WIRE_LIMIT:
                     raise ValueError('INPUT_LIMIT')
                 request = json.loads(line)
-                if request.get('type') == 'cancel':
+                if request.get('type') in ('refill','finish'):
+                    feed = feeds.get(request.get('id'))
+                    if feed: feed.control(request)
+                elif request.get('type') == 'cancel':
                     event = cancelled.get(request.get('id'))
                     if event: event.set()
                 elif request.get('type') == 'translate':
-                    cancelled[request['id']] = threading.Event()
+                    identifier = request['id']
+                    if identifier in cancelled:
+                        raise ValueError('INVALID_REQUEST')
+                    event = cancelled[identifier] = threading.Event()
+                    # Register before queueing so even immediate refills and
+                    # finish are visible when the dispatcher starts.
+                    if request.get('prompt_profile') == 'game-rolling-v1':
+                        chapters = request.get('chapters')
+                        if isinstance(chapters,list) and 1 <= len(chapters) <= MAX_GAME_JOBS:
+                            feeds[identifier] = RollingFeed(len(chapters),event)
                     pending.put(request, timeout=1)
                 else:
                     raise ValueError('INVALID_REQUEST')
@@ -1113,8 +1233,8 @@ def main():
         started = time.monotonic()
         event = cancelled[identifier]
         try:
-            if request.get('prompt_profile')=='game-offline-v1':
-                GameGroup(backend, args.model, request, event).run()
+            if request.get('prompt_profile') in ('game-offline-v1','game-rolling-v1'):
+                GameGroup(backend, args.model, request, event, feeds.get(identifier)).run()
                 continue
             texts = request['texts']
             if request.get('prompt_profile')=='game-chapter-v1':
@@ -1150,7 +1270,7 @@ def main():
                 'elapsed_ms': round((time.monotonic()-started)*1000, 1)})
         except Exception as error:
             if event.is_set() and args.usage=='game':
-                if request.get('prompt_profile')=='game-offline-v1':
+                if request.get('prompt_profile') in ('game-offline-v1','game-rolling-v1'):
                     emit({'type':'complete','id':identifier,'cancelled':True})
                 else:
                     emit({'id':identifier,'texts':[],'cancelled':True})
@@ -1158,6 +1278,7 @@ def main():
                 code = worker_error_code(error)
                 emit({'id': identifier, 'error': code})
         finally:
+            feeds.pop(identifier, None)
             cancelled.pop(identifier, None)
 
 

@@ -26,7 +26,7 @@ internal sealed partial class TranslationCoordinator
     private int _routeFrontier = -1;
 
     internal void AttachChapters(IReadOnlyList<CatalogEntry> entries, string directory, GameEngineKind engine,
-        ChapterSubmit? submit = null, GroupSubmit? submitGroup = null)
+        ChapterSubmit? submit = null, GroupSubmit? submitGroup = null, RollingSubmit? rolling = null)
     {
         _submitChapter = submit ?? ((_provider is ResilientTranslationProvider wrapped ? wrapped.Inner : _provider) switch
         {
@@ -36,9 +36,10 @@ internal sealed partial class TranslationCoordinator
         });
         if (_submitChapter is null) return;
         _submitGroup = submitGroup;
-        if (submit == null && submitGroup == null &&
+        _submitRolling = rolling;
+        if (submit == null && submitGroup == null && rolling == null &&
             (_provider is ResilientTranslationProvider resilient ? resilient.Inner : _provider) is OfflineTranslationProvider hy)
-            _submitGroup = hy.TranslateChaptersAsync;
+            _submitRolling = hy.TranslateRollingAsync;
         _chapterDirectory = directory;
         _chapters = new StoryChapterIndex(entries, engine).Chapters;
         for (int n = 0; n < _chapters.Count; n++)
@@ -202,12 +203,27 @@ internal sealed partial class TranslationCoordinator
             token.ThrowIfCancellationRequested();
             if (Volatile.Read(ref _activeGroup) is { } active)
             {
+                // A rolling session can own the writer for the entire game.
+                // Subscribe before lookup so even a fast refill is observed.
+                var changed = active.Changed;
                 if (active.Chapters.TryGetValue(number, out var waiter))
                 {
                     try { return await waiter.Task.WaitAsync(token).ConfigureAwait(false); }
                     catch (OperationCanceledException) when (!token.IsCancellationRequested) { }
                 }
-                else if (live) active.Interrupt();
+                else if (live || _submitRolling != null)
+                {
+                    // A slot may already have been recycled between the cache
+                    // miss and this waiter being scheduled.
+                    var layer = NativeIdentityContext("dialogue");
+                    if (!_chapters[number].Any(e => MissingLine(e, layer))) return true;
+                    if (!live)
+                    {
+                        await changed.WaitAsync(token).ConfigureAwait(false);
+                        continue;
+                    }
+                    active.Interrupt();
+                }
             }
             if (live && Volatile.Read(ref _runningChapter) is { } other && other.Number != number)
             {
@@ -216,7 +232,7 @@ internal sealed partial class TranslationCoordinator
             }
             // A group may acquire the writer before publishing its chapter map.
             // Recheck during admission so the visible waiter can join its slot.
-            if (live && CanGroupLocalWork)
+            if (_submitRolling != null || live && CanGroupLocalWork)
             {
                 if (!await _chapterGate.WaitAsync(25, token).ConfigureAwait(false)) continue;
             }

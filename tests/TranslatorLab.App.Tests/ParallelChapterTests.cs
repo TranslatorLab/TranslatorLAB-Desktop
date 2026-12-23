@@ -42,6 +42,139 @@ public sealed class ParallelChapterTests : IAsyncDisposable
             priority:TranslationCoordinator.RequestPriority.Live).Completion;
 
     [Fact]
+    public async Task RollingRefillsBeforeTheLongestChapterCompletesAndPreservesReusedSlots()
+    {
+        var rows = Story(75);
+        int calls = 0;
+        _coordinator.AttachChapters(rows, _root, GameEngineKind.RenPy,
+            rolling: async (inputs, _, completed, token, live, _, refill) =>
+            {
+                Assert.False(live);
+                Assert.Equal(32, inputs.Count);
+                Assert.Equal(1, ++calls);
+                int previous = 1;
+                for (int n = 32; n < 75; n++)
+                {
+                    completed(1, Result(previous), null);
+                    Assert.Null(Read(rows[0]));
+                    var next = refill(1);
+                    Assert.NotNull(next);
+                    Assert.Equal(rows[n * 2].Text, next.Texts[0]);
+                    var waiter = _coordinator.EnsureChapterAsync(n, token, true);
+                    Assert.False(waiter.IsCompleted);
+                    previous = n;
+                    if (n != 74) continue;
+                    completed(1, Result(previous), null);
+                    Assert.True(await waiter.WaitAsync(Timeout));
+                }
+                Assert.Null(refill(1));
+                Assert.Null(Read(rows[0]));
+                for (int i = 31; i >= 0; i--)
+                    if (i != 1) completed(i, Result(i), null);
+            });
+        await Run(rows);
+        await Run(rows);
+        Assert.Equal(1, calls);
+        for (int i = 0; i < rows.Length; i++) Assert.Equal(Translation(i), Read(rows[i]));
+    }
+
+    [Fact]
+    public async Task PrefetchAlreadyWaitingForALaterChapterJoinsItsNewSlot()
+    {
+        var rows = Story(33);
+        using var stop = new CancellationTokenSource(Timeout);
+        _coordinator.AttachChapters(rows, _root, GameEngineKind.RenPy,
+            rolling: async (_, _, completed, token, _, _, refill) =>
+            {
+                var waiting = _coordinator.EnsureChapterAsync(32, stop.Token);
+                Assert.False(waiting.IsCompleted);
+                completed(2, Result(2), null);
+                Assert.NotNull(refill(2));
+                completed(2, Result(32), null);
+                Assert.True(await waiting.WaitAsync(stop.Token));
+                Assert.False(token.IsCancellationRequested);
+                Assert.Null(Read(rows[0]));
+                for (int i = 0; i < 32; i++)
+                    if (i != 2) completed(i, Result(i), null);
+            });
+        await Run(rows, stop.Token);
+    }
+
+    [Fact]
+    public async Task RollingLiveSlotHasItsOwnProgressAndVisibleWaiterAfterRefill()
+    {
+        var rows = Story(33);
+        using var until = new CancellationTokenSource(Timeout);
+        _coordinator.AttachChapters(rows, _root, GameEngineKind.RenPy,
+            rolling: async (inputs, _, completed, token, live, progress, refill) =>
+            {
+                Assert.True(live);
+                Assert.Equal(32, inputs.Count);
+                Assert.NotNull(progress);
+                progress(2, 1);
+                completed(2, Result(2), null);
+                Assert.Equal(rows[64].Text, refill(2)!.Texts[0]);
+                Assert.True(_coordinator.TryFocusActiveChapter(32, until.Token));
+                Assert.Equal(0, Percent);
+                progress(0, 1);
+                Assert.Equal(0, Percent);
+                progress(2, 1);
+                Assert.Equal(50, Percent);
+                var visible = Visible(rows[64]);
+                completed(2, Result(32), null);
+                Assert.Equal(Translation(64), await visible.WaitAsync(until.Token));
+                Assert.Equal(100, Percent);
+                Assert.False(token.IsCancellationRequested);
+                Assert.Null(refill(2));
+                for (int i = 0; i < 32; i++)
+                    if (i != 2) completed(i, Result(i), null);
+            });
+        await Run(rows, until.Token, live:true);
+        Assert.Equal(Translation(65), Read(rows[65]));
+    }
+
+    [Fact]
+    public async Task RollingCancellationResumesOnlyUnfinishedJobsAndSkipsRejectedSlot()
+    {
+        var rows = Story(35);
+        using var stop = new CancellationTokenSource();
+        int calls = 0;
+        _coordinator.AttachChapters(rows, _root, GameEngineKind.RenPy,
+            rolling: (inputs, _, completed, _, _, _, refill) =>
+            {
+                if (++calls == 1)
+                {
+                    completed(1, Result(1), null);
+                    Assert.Equal(rows[64].Text, refill(1)!.Texts[0]);
+                    completed(3, null, "CHAPTER_ALIGNMENT");
+                    Assert.Equal(rows[66].Text, refill(3)!.Texts[0]);
+                    stop.Cancel();
+                    completed(1, Result(32), null);
+                    return Task.CompletedTask;
+                }
+                var expected = Enumerable.Range(0, 35).Where(n => n != 1 && n != 3).ToArray();
+                Assert.Equal(expected.Take(inputs.Count).Select(n => rows[n*2].Text), inputs.Select(x => x.Texts[0]));
+                var next = inputs.Count;
+                for (int i = 0; i < inputs.Count; i++)
+                {
+                    completed(i, Result(expected[i]), null);
+                    while (next < expected.Length)
+                    {
+                        Assert.Equal(rows[expected[next]*2].Text, refill(i)!.Texts[0]);
+                        completed(i, Result(expected[next++]), null);
+                    }
+                }
+                return Task.CompletedTask;
+            });
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Run(rows, stop.Token));
+        Assert.Null(Read(rows[64]));
+        Assert.Equal(Translation(2), Read(rows[2]));
+        await Run(rows);
+        Assert.Equal(2, calls);
+        for (int i = 0; i < rows.Length; i++) Assert.Equal(i/2 == 3 ? null : Translation(i), Read(rows[i]));
+    }
+
+    [Fact]
     public async Task ProjectGroupsThirtyTwoIntactChaptersAndRechecksTheCacheOnResume()
     {
         var rows = Story(33);

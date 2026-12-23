@@ -6,6 +6,7 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import queue
 import select
 import threading
 import time
@@ -33,6 +34,35 @@ def backend():
     model.key = 'test'
     model._http = Mock(return_value={'tokens':range(200)})
     return model
+
+
+def rolling(jobs, identifier='r', live=False):
+    return dict(type='translate',prompt_profile='game-rolling-v1',id=identifier,live=live,
+                source_language='en',target_language='zh-CN',chapters=jobs)
+
+
+@contextmanager
+def wire(model):
+    """Keep stdin open between messages and exercise the real reader loop."""
+    incoming, outgoing = queue.Queue(), queue.Queue()
+    def send(message):
+        incoming.put('' if message is None else json.dumps(message)+'\n')
+    reader_input = Mock()
+    reader_input.readline.side_effect = lambda _limit: incoming.get()
+    model.compute,model.fallback='test',''
+    with patch.object(worker.sys,'argv',['worker.py','--root','.','--model','hy-mt3']), \
+            patch.object(worker.sys,'stdin',reader_input),patch.object(worker.sys,'stdout',Mock()), \
+            patch.object(worker,'HyMt',return_value=model), \
+            patch.object(worker,'emit',outgoing.put):
+        reader = threading.Thread(target=worker.main,daemon=True)
+        reader.start()
+        try:
+            assert outgoing.get(timeout=3)['type']=='ready'
+            yield send,outgoing
+        finally:
+            send(None)
+            reader.join(timeout=3)
+            assert not reader.is_alive()
 
 
 @contextmanager
@@ -85,6 +115,161 @@ def server(slow_path):
         http.shutdown()
         http.server_close()
         serving.join(timeout=2)
+
+
+class RollingGroupTests(unittest.TestCase):
+    def test_live_start_protects_visible_chapter_then_opens_all_slots(self):
+        release, end, one, many = (threading.Event() for _ in range(4))
+        calls = []
+        lock = threading.Lock()
+
+        def stream(model,prompt,count,event,report,available,sent,scope,penalty):
+            if sent:
+                sent()
+                report(1)
+                release.wait(4)
+            else:
+                with lock:
+                    calls.append(prompt)
+                    if len(calls) == 1:
+                        one.set()
+                    if len(calls) == 4:
+                        many.set()
+                end.wait(4)
+            return '001|结果'
+
+        with patch.object(worker,'chapter_http',side_effect=stream),wire(backend()) as (send,out):
+            send(rolling([dict(texts=['One']) for _ in range(5)],live=True))
+            send(dict(type='finish',id='r'))
+            try:
+                self.assertTrue(one.wait(2))
+                self.assertFalse(many.wait(.06))
+                self.assertEqual(1,len(calls))
+                release.set()
+                self.assertTrue(many.wait(2))
+            finally:
+                release.set()
+                end.set()
+            results = [out.get(timeout=2) for _ in range(7)]
+            self.assertEqual(list(range(5)),sorted(r['index'] for r in results if r['type']=='chapter'))
+            self.assertEqual('complete',results[-1]['type'])
+
+    def test_refill_before_slow_sibling_and_finish_drains_outstanding_work(self):
+        release = threading.Event()
+        def stream(model,prompt,count,event,report,available,sent,scope,penalty):
+            if sent:
+                sent()
+                report(1)
+                release.wait(3)
+                return '001|第一行\n002|第二行'
+            return '001|补位'
+        context = dict(previous='',following='',utterance='',speaker='',terms='',kind='ui',related='')
+        with patch.object(worker,'chapter_http',side_effect=stream),wire(backend()) as (send,out):
+            send(rolling([dict(texts=['One','Two']),dict(texts=['Other'])],live=True))
+            try:
+                self.assertEqual(dict(type='progress',id='r',index=0,done=1),out.get(timeout=2))
+                self.assertEqual(1,out.get(timeout=2)['index'])
+                send(dict(type='refill',id='r',index=2,chapter=dict(texts=['Enter'],contexts=[context])))
+                self.assertEqual(dict(type='chapter',id='r',index=2,texts=['补位']),out.get(timeout=2))
+                send(dict(type='refill',id='r',index=3,chapter=dict(texts=['Bad [V1]'])))
+                send(dict(type='finish',id='r'))
+                send(dict(type='refill',id='r',index=4,chapter=dict(texts=['Late'])))
+                self.assertEqual(dict(type='chapter',id='r',index=3,error='CHAPTER_MARKERS'),out.get(timeout=2))
+                with self.assertRaises(queue.Empty):out.get(timeout=.03)
+            finally:
+                release.set()
+            self.assertEqual(0,out.get(timeout=2)['index'])
+            self.assertEqual(dict(type='complete',id='r',cancelled=False),out.get(timeout=2))
+
+    def test_multi_window_indices_and_explicit_finish_after_all_results(self):
+        # An initial request may be followed immediately by 31 more admissions.
+        with patch.object(worker,'chapter_http',return_value='001|成功'),wire(backend()) as (send,out):
+            send(rolling([dict(texts=['First'])]))
+            def refill(i):
+                send(dict(type='refill',id='r',index=i,chapter=dict(texts=['Row '+str(i)])))
+            for i in range(1,32):refill(i)
+            received=[]
+            for i in range(100):
+                row=out.get(timeout=2)
+                self.assertEqual(['成功'],row['texts'])
+                received.append(row['index'])
+                if i+32<100:refill(i+32)
+            self.assertCountEqual(range(100),received)
+            with self.assertRaises(queue.Empty):out.get(timeout=.05)
+            send(dict(type='finish',id='r'))
+            self.assertEqual(dict(type='complete',id='r',cancelled=False),out.get(timeout=2))
+
+    def test_cancel_idle_late_frames_next_session_and_eof(self):
+        with server(None) as (model,_,_),wire(model) as (send,out):
+            send(rolling([dict(texts=['One'])]))
+            self.assertEqual(['测试。'],out.get(timeout=2)['texts'])
+            send(dict(type='cancel',id='r'))
+            send(dict(type='refill',id='r',index=1,chapter=dict(texts=['Stale'])))
+            self.assertEqual(dict(type='complete',id='r',cancelled=True),out.get(timeout=1))
+            send(rolling([dict(texts=['Two'])],'new'))
+            send(dict(type='refill',id='r',index=1,chapter=dict(texts=['Stale'])))
+            send(dict(type='finish',id='r'))
+            self.assertEqual(dict(type='chapter',id='new',index=0,texts=['测试。']),out.get(timeout=2))
+            send(None)
+            self.assertEqual(dict(type='complete',id='new',cancelled=True),out.get(timeout=1))
+
+    def test_cancel_active_connections_without_finish(self):
+        with server('/tokenize') as (model,entered,disconnected),wire(model) as (send,out):
+            send(rolling([dict(texts=['Wait'])]))
+            self.assertTrue(entered.wait(2))
+            send(dict(type='cancel',id='r'))
+            self.assertEqual(dict(type='complete',id='r',cancelled=True),out.get(timeout=1))
+            self.assertTrue(disconnected.wait(1))
+
+    def test_protocol_rejects_overflow_duplicate_gap_bool_and_missing_task(self):
+        for count,index in [(32,32),(2,1),(2,3),(1,True),(1,'1'),(1,1)]:
+            with self.subTest(count=count,index=index):
+                feed=worker.RollingFeed(count,threading.Event())
+                frame=dict(type='refill',id='r',index=index)
+                if type(index) is not int or index!=count or count==32:frame['chapter']={}
+                feed.control(frame)
+                self.assertTrue(feed.event.is_set())
+                self.assertIsNone(feed.take())
+                self.assertEqual([],feed.pending)
+        with patch.object(worker,'ROLLING_IDLE_SECONDS',.025):
+            feed=worker.RollingFeed(1,threading.Event())
+            feed.delivered()
+            self.assertIsNone(feed.take())
+            self.assertTrue(feed.event.is_set())
+
+    def test_backfill_stops_for_an_older_resize_then_resumes(self):
+        model=backend()
+        model.child=Mock()
+        model._start=Mock()
+        model._http.side_effect = lambda path,body: {'tokens':range(12000 if 'Large' in body['content'] else 200)}
+        event=threading.Event()
+        run=worker.GameGroup(model,'hy-mt3',rolling([dict(texts=['One'])]),event)
+        run.slots=4
+        def release(budget):
+            with run.capacity:
+                run.active-=1
+                run.reserved-=budget
+                run.capacity.notify_all()
+        def small_job():
+            budget,_=run._reserve('Short',1,False,False)
+            release(budget)
+        occupied,_=run._reserve('Short',1,False,False)
+        with patch.object(worker,'CHILDREN',[model.child]),concurrent.futures.ThreadPoolExecutor(2) as pool:
+            try:
+                large=pool.submit(run._reserve,'Large',1,False,False)
+                with run.capacity:
+                    self.assertTrue(run.capacity.wait_for(lambda:bool(run.waiters),timeout=.5))
+                for _ in range(4):small_job()
+                fifth=pool.submit(small_job)
+                with self.assertRaises(concurrent.futures.TimeoutError):fifth.result(timeout=.04)
+                release(occupied)
+                reserved,_=large.result(timeout=1)
+                release(reserved)
+                fifth.result(timeout=1)
+                self.assertEqual((0,0,{}),(run.active,run.reserved,run.waiters))
+                self.assertEqual(32768,model.chapter_window)
+            finally:
+                event.set()
 
 
 class GameGroupTests(unittest.TestCase):
