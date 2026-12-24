@@ -70,6 +70,11 @@ public partial class MainWindow
         _queueIds.Clear();
         foreach (var p in projects) _queueIds.Add(p.Id);
         _allOfflineCancellation = new();
+        if (_runtime is null && !manual && WorkspaceViews.SelectedItem == GroupsTab)
+        {
+            QueueGroupsTab.Visibility = Visibility.Visible;
+            WorkspaceViews.SelectedItem = QueueGroupsTab;
+        }
         _allOfflineTask = RunAllOfflineAsync(projects, _allOfflineCancellation);
         await _allOfflineTask;
     }
@@ -229,7 +234,7 @@ public partial class MainWindow
             owner._manuallyPaused = false;
             if (OwnerStopping) return;
             var key = project.Id+"|"+project.SourceLanguage+"|"+project.TargetLanguage;
-            owner._progressHistory[key] = new(runtime.ProgressSnapshot, Progress.Failure, owner._queuedRetry);
+            owner._progressHistory[key] = new(runtime.ProgressSnapshot, Progress.Failure, owner._queuedRetry, runtime.TranslationGroups);
             while (owner._progressHistory.Count > 16)
                 owner._progressHistory.Remove(owner._progressHistory.Keys.First(k=>k!=key && k!=owner._progressOwnerKey));
         }

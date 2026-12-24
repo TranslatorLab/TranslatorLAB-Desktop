@@ -30,6 +30,61 @@ public partial class MainWindow
             IsCatalogInitialized: true);
         try
         {
+            AssertPreview("groups-default", WorkspaceViews.SelectedItem == GroupsTab
+                && GroupProgressList.Visibility == Visibility.Visible, "The main workspace opens on translation groups.");
+            WorkspaceViews.SelectedItem = ActivityTab;
+            AssertPreview("logs-available", ActivityLogView.Visibility == Visibility.Visible
+                && GroupProgressList.Visibility == Visibility.Collapsed && ActivityReaderStatusTextBlock.Visibility == Visibility.Visible,
+                "The searchable timeline is still available separately.");
+            WorkspaceViews.SelectedItem = GroupsTab;
+            var sampleGroups = new TranslationGroupsSnapshot(new(12, 12, 12, 0), new(28, 24, 20, 0),
+                new(0, 0, 0, 0), new(360, 96, 68, 0), new(10, 2, 1, 0),
+                [new(3, 44, 12, 32, false), new(4, 28, 10, 15, false), new(5, 56, 0, 9, false)],
+                [new(2, 31, 31, 31, false), new(1, 43, 43, 43, false)], true);
+            // Project and language history must be isolated even when the global
+            // progress bar belongs to a different session.
+            var key = SelectedProgressKey()!;
+            _progressHistory[key] = new(sample, Groups: sampleGroups);
+            UpdateGroupWorkspace();
+            AssertPreview("groups-history", _groupRows[0].Row.Ratio == 100 && _chapterRows.Count == 2,
+                "Stopped projects show validated counts and recent results, without live slots.");
+            var oldLanguage = SelectedTag(TargetLanguageComboBox, "zh-CN");
+            SelectByTag(TargetLanguageComboBox, oldLanguage == "ru" ? "zh-CN" : "ru", oldLanguage);
+            UpdateGroupWorkspace();
+            AssertPreview("groups-history-language", _groupRows[0].Row.Count == "—" && _chapterRows.Count == 0,
+                "Changing target language invalidates the visible rows immediately.");
+            SelectByTag(TargetLanguageComboBox, oldLanguage, oldLanguage);
+            using (var offlineQueue = new CancellationTokenSource())
+            {
+                try
+                {
+                    _allOfflineCancellation = offlineQueue;
+                    _queuedProject = _projects.Single(p => p.Id == PreviewNorthboundId);
+                    _allOfflineLabel = "1/3 · Northbound";
+                    UpdateGroupWorkspace();
+                    WorkspaceViews.SelectedItem = QueueGroupsTab;
+                    AssertPreview("groups-follow-queue", QueueGroupsTab.Visibility == Visibility.Visible
+                        && CurrentWorkTextBlock.Text == _allOfflineLabel && _groupRows[0].Row.Count == "—",
+                        "The queue tab follows the opening game without showing another project's totals.");
+                    await SelectPreviewProjectAsync(PreviewMoonlitId);
+                    AssertPreview("groups-selected-project", WorkspaceViews.SelectedItem == GroupsTab
+                        && _groupRows[0].Row.Count == "—" && _chapterRows.Count == 0,
+                        "Selecting another project leaves queue tracking and clears previous counts.");
+                }
+                finally
+                {
+                    _allOfflineCancellation = null;
+                    _queuedProject = null;
+                    _allOfflineLabel = "";
+                }
+            }
+            await SelectPreviewProjectAsync(PreviewAuroraId);
+            AssertPreview("groups-return", _groupRows[0].Row.Ratio == 100 && QueueGroupsTab.Visibility == Visibility.Collapsed,
+                "Switching back restores the exact project and language history.");
+            _progressHistory.Remove(key);
+            UpdateGroupWorkspace();
+            AssertPreview("groups-cleared", _groupRows[0].Row.Count == "—" && _chapterRows.Count == 0,
+                "Clearing a project removes both its counters and its chapter list.");
             QuickLanguageFlyout.Hide();
             QuickSettingsFlyout.Hide();
             foreach (var language in new[] { "zh-Hans", "en", "zh-Hant" })
@@ -55,10 +110,23 @@ public partial class MainWindow
                     var offline = step.State == RuntimeUiState.Idle ? null
                         : new OfflineProgressPresentation(step.Enabled, step.Scanning, step.Priority, 268, step.OfflineOnly);
                     RenderTranslationProgress(step.Scanning ? null : sample, null, step.State, offline);
-                    CurrentWorkTextBlock.Text = UiText(offline?.Hint ?? "开始后显示翻译进度与平均速度。", 268);
+                    var running = step.State == RuntimeUiState.Running;
+                    var previewGroups = !running ? null : !step.Priority ? sampleGroups : sampleGroups with
+                    {
+                        ActiveChapters = sampleGroups.ActiveChapters.Select(c => c with { IsFocused = c.Chapter == 4 }).ToArray()
+                    };
+                    RenderTranslationGroups(previewGroups, step.State == RuntimeUiState.Idle, running && !step.Enabled);
+                    CurrentWorkTextBlock.Text = UiText(offline?.Phase ?? "待开始");
                     SessionStateTextBlock.Text = UiText(offline?.Phase ?? "准备就绪") + " · Aurora Tale";
                     await SettlePreviewLayoutAsync();
                     var prefix = $"offline-{language}-{width}-{step.Name}";
+                    AssertPreview(prefix + "-groups", GroupProgressList.Visibility == Visibility.Visible
+                        && ActivityLogView.Visibility == Visibility.Collapsed && ActivityReaderStatusTextBlock.Visibility == Visibility.Collapsed
+                        && GroupSummaryRows.ActualWidth > 200 && GroupSummaryRows.ActualHeight > 100 && _groupRows.Count == 4
+                        && _groupRows[0].Row.Label == UiText("角色名") && _groupRows[3].Row.Label == UiText("章内段落")
+                        && _groupRows[3].Row.Ratio == (running ? 26.6 : 0) && _chapterRows.Count == (running ? 5 : 0)
+                        && (!step.Priority || _chapterRows[0].Row.Label == UiText("第 {0:N0} 章", 4)),
+                        "Project groups precede individual chapters. Priority affects the ordering, not verified totals.");
                     var offlineBounds = OfflinePreviewBounds(OfflineTranslationButton);
                     var serviceBounds = OfflinePreviewBounds(QuickServiceButton);
                     var languageBounds = OfflinePreviewBounds(QuickLanguageButton);

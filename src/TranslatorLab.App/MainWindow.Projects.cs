@@ -226,6 +226,8 @@ public partial class MainWindow
         {
             var changedProject = _selectedProject?.Id != project?.Id;
             _selectedProject = project;
+            if (changedProject && WorkspaceViews.SelectedItem == QueueGroupsTab)
+                WorkspaceViews.SelectedItem = GroupsTab;
             if (!_previewMode) _dlss5Preference = project?.EnableDlss5 == true;
             RefreshDlss5Ui();
             GamePathTextBox.Text = project?.ExecutablePath ?? string.Empty;

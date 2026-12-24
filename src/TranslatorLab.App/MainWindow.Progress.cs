@@ -9,7 +9,7 @@ namespace TranslatorLab.App;
 public partial class MainWindow
 {
     private sealed record ProgressPanelMemory(TranslationProgressSnapshot Progress,
-        OfflineFailureSummary? Failure = null, bool Retried = false);
+        OfflineFailureSummary? Failure = null, bool Retried = false, TranslationGroupsSnapshot? Groups = null);
     private readonly Dictionary<string, ProgressPanelMemory> _progressHistory = new(StringComparer.Ordinal);
     private readonly UISettings _progressUiSettings = new();
     private string? _progressOwnerKey;
@@ -29,7 +29,8 @@ public partial class MainWindow
     {
         if (_progressOwnerKey is null) return;
         _progressHistory[_progressOwnerKey] = new(runtime.ProgressSnapshot,
-            runtime.SessionMode == TranslationSessionMode.OfflineOnly ? runtime.OfflineProgressSnapshot.Failure : null);
+            runtime.SessionMode == TranslationSessionMode.OfflineOnly ? runtime.OfflineProgressSnapshot.Failure : null,
+            Groups: runtime.TranslationGroups);
         while (_progressHistory.Count > 16)
             _progressHistory.Remove(_progressHistory.Keys.First(key => key != _progressOwnerKey));
     }

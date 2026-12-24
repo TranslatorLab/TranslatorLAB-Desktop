@@ -362,6 +362,7 @@ internal sealed class TranslationRuntime : IAsyncDisposable
     private bool RequiresBridgeHandshake => _game.Engine is GameEngineKind.RenPy or GameEngineKind.RpgMakerMv
         or GameEngineKind.RpgMakerMz or GameEngineKind.Godot or GameEngineKind.UnityIl2Cpp;
     internal bool WaitingForBridge => RequiresBridgeHandshake && !_server.HasReadyBridge;
+    internal TranslationGroupsSnapshot TranslationGroups => _coordinator.TranslationGroups;
     internal TranslationProgressSnapshot ProgressSnapshot
     {
         get
@@ -606,8 +607,9 @@ internal sealed class TranslationRuntime : IAsyncDisposable
                 .ConfigureAwait(false);
             library.Commit();
             runtime._catalogEntries = catalogEntries.ToArray();
-            coordinator.AttachChapters(runtime._catalogEntries, dataDirectory, game.Engine);
             runtime._catalogSourceBatchIndex = new CatalogSourceBatchIndex(runtime._catalogEntries);
+            coordinator.AttachChapters(runtime._catalogEntries, dataDirectory, game.Engine,
+                catalogIndex: runtime._catalogSourceBatchIndex, catalogToken: cancellationToken);
             CompleteStartupStage(new Dictionary<string, long>(StringComparer.Ordinal)
             {
                 ["entries"] = catalogEntries.Count,
@@ -1047,22 +1049,9 @@ internal sealed class TranslationRuntime : IAsyncDisposable
         Action<OfflineFailureSummary>? reportFailure = null)
     {
         var index = new CatalogSourceBatchIndex(entries);
+        coordinator.IndexTranslationGroups(entries, index, cancellationToken);
         var ordered = new List<(CatalogEntry Entry, GameTranslationContext Context)>();
-        var seen = new HashSet<(string Kind, string Text)>();
-        var originals = new HashSet<string>(StringComparer.Ordinal);
-        bool Admit(CatalogEntry entry, string text)
-        {
-            if (string.IsNullOrWhiteSpace(text)) return false;
-            // Cache hits are scoped by display kind. Raw pickle fallbacks
-            // often repeat the entire source script as "script" or "ui".
-            // Keep the old first-occurrence rule for those untyped aliases.
-            // CatalogSourceBatchIndex clears Context, but keeps Node.
-            if (!originals.Add(text) && (entry.Kind is not ("dialogue" or "menu" or "ui" or "name")
-                || entry.StoryChapter <= 0 && entry.Source?.EndsWith(".rpyc", StringComparison.OrdinalIgnoreCase) == true
-                    && entry.Node?.StartsWith("pickle@0x", StringComparison.Ordinal) == true
-                    && !entry.Node.Contains("/marked:", StringComparison.Ordinal))) return false;
-            return seen.Add((entry.Kind, text));
-        }
+        var admission = new CatalogAdmission();
         var scan = progress as InlineProgress;
         foreach (var source in index.Sources.OrderBy(source => preferredAnchor is not null
                      && string.Equals(source.Source, preferredAnchor.Batch.Source, StringComparison.OrdinalIgnoreCase) ? 0 : 1)
@@ -1080,7 +1069,7 @@ internal sealed class TranslationRuntime : IAsyncDisposable
                 cancellationToken.ThrowIfCancellationRequested();
                 scan?.Advance();
                 var entry = source.Entries[position] with { Text = TextIdentity.Canonicalize(source.Entries[position].Text) };
-                if (!Admit(entry, entry.Text)) continue;
+                if (!admission.Admit(entry, entry.Text)) continue;
                 if (coordinator.CanGroupLocalWork && coordinator.ChapterNumber(entry) >= 0)
                 {
                     // A story prompt already includes every line. Do not also
@@ -1110,7 +1099,7 @@ internal sealed class TranslationRuntime : IAsyncDisposable
             cancellationToken.ThrowIfCancellationRequested();
             scan?.Advance();
             var text = TextIdentity.Canonicalize(entry.Text);
-            if (!Admit(entry, text)) continue;
+            if (!admission.Admit(entry, text)) continue;
             ordered.Add((entry with { Text = text, Context = "" }, new GameTranslationContext(
                 Kind: entry.Kind, Utterance: GameTranslationContext.Visible(text, GameTranslationContext.UtteranceCharacters))));
         }
@@ -1160,8 +1149,12 @@ internal sealed class TranslationRuntime : IAsyncDisposable
                     || CacheSatisfiesProvider(cache, coordinator.ConfiguredResultQuality, settings.SourceLanguage,
                         settings.TargetLanguage, entry.Kind, coordinator.NativeIdentityContext(entry.Kind), entry.Text))
                     satisfied++;
-                else if (failures.Count > 0 && failures.TryGetValue(coordinator.ChapterNumber(entry), out var issue))
-                    unresolved[issue.Chapter] = issue;
+                else
+                {
+                    coordinator.MarkUnresolvedGroupRow(entry, coordinator.NativeIdentityContext(entry.Kind));
+                    if (failures.Count > 0 && failures.TryGetValue(coordinator.ChapterNumber(entry), out var issue))
+                        unresolved[issue.Chapter] = issue;
+                }
             }
             // Bound the queue report even if many chapters fail. Never blame
             // a chapter whose remaining keys were supplied by a later sibling.

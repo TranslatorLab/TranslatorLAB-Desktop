@@ -382,9 +382,10 @@ internal sealed partial class TranslationCoordinator : IAsyncDisposable
     {
         _cache = cache;
         _cache.InstallSharedUi(settings.SourceLanguage, settings.TargetLanguage);
-        _progress = new TranslationProgressTracker(cache, settings.SourceLanguage, settings.TargetLanguage);
         _provider = provider;
         ConfiguredResultQuality = RequiredResultQuality;
+        _progress = new TranslationProgressTracker(cache, settings.SourceLanguage, settings.TargetLanguage,
+            requiredQuality: ConfiguredResultQuality);
         _settings = settings;
         _timeline = timeline;
         _minimumRequestInterval = minimumRequestInterval ?? provider.MinimumRequestInterval(settings);
@@ -1759,6 +1760,7 @@ internal sealed partial class TranslationCoordinator : IAsyncDisposable
 
             foreach (var value in stillPending)
             {
+                _progress.MarkUnresolved(value.Key);
                 Complete(value.Key, value.Item, null);
             }
 
@@ -2020,6 +2022,7 @@ internal sealed partial class TranslationCoordinator : IAsyncDisposable
                         // Streaming callbacks already completed their waiter.
                         // For non-streaming providers this preserves the former
                         // durability contract: RequestAsync completes after save.
+                        _progress.MarkUnresolved(value.Key);
                         Complete(
                             value.Key,
                             value.Item,

@@ -24,7 +24,7 @@ internal sealed partial class TranslationCoordinator
 
     // A visible waiter joins its own chapter, never the slowest chapter in the group.
     private sealed class ActiveGroup(CancellationTokenSource cancel, IReadOnlyList<PreparedJob> jobs,
-        CancellationToken owner, string? directory)
+        CancellationToken owner, string? directory, TranslationProgressTracker tracker, string layer)
     {
         internal readonly CancellationTokenSource Cancellation = cancel;
         internal readonly System.Collections.Concurrent.ConcurrentDictionary<int, TaskCompletionSource<bool>> Chapters = new(
@@ -57,6 +57,7 @@ internal sealed partial class TranslationCoordinator
             if (candidate < 0) return;
             _advanceAt = 0;
             _focus = candidate;
+            tracker.FocusChapter(layer, _slots[candidate].Job.Number);
             ChapterProgress.Write(directory, _done[candidate], _slots[candidate].Lines.Length);
         }
 
@@ -78,7 +79,11 @@ internal sealed partial class TranslationCoordinator
                     _slots[slot] = next;
                 }
                 _done[slot] = 0;
-                if (next.Job.Number >= 0) Chapters[next.Job.Number] = NewWaiter();
+                if (next.Job.Number >= 0)
+                {
+                    tracker.BeginChapter(layer, next.Job.Number);
+                    Chapters[next.Job.Number] = NewWaiter();
+                }
                 Interlocked.Exchange(ref _changed, NewSignal()).TrySetResult();
             }
         }
@@ -95,9 +100,11 @@ internal sealed partial class TranslationCoordinator
                 {
                     if (_focus >= 0) ChapterProgress.Clear(directory);
                     _focus = -1;
+                    tracker.FocusChapter(layer, -1);
                     return true;
                 }
                 _focus = _slots.FindIndex(s => s.Job.Number == chapter);
+                tracker.FocusChapter(layer, chapter);
                 ChapterProgress.Write(directory, _done[_focus], _slots[_focus].Lines.Length);
                 return true;
             }
@@ -105,14 +112,16 @@ internal sealed partial class TranslationCoordinator
 
         internal void Progress(int index, int done)
         {
-            if (directory is null) return;
             lock (_progressGate)
             {
                 if (_closed || Cancellation.IsCancellationRequested || (uint)index >= (uint)_slots.Count
                     || done <= _done[index]) return;
                 var job = _slots[index];
-                if (job.Job.Number < 0 || done >= job.Lines.Length || Chapters[job.Job.Number].Task.IsCompleted) return;
+                if (job.Job.Number < 0 || done > job.Lines.Length || Chapters[job.Job.Number].Task.IsCompleted) return;
+                tracker.ChapterWatermark(layer, job.Job.Number, done);
+                if (done == job.Lines.Length) return; // Validation is still pending. The game HUD waits for commit.
                 _done[index] = done;
+                if (directory is null) return;
                 if (_focus == index) ChapterProgress.Write(directory, done, job.Lines.Length);
                 else AdvanceAfterCompletion();
             }
@@ -214,6 +223,8 @@ internal sealed partial class TranslationCoordinator
     {
         if (item.Ui == null)
         {
+            if (item.Bytes != 0 && result.Count == item.Lines.Length)
+                _progress.ChapterWatermark(layer, item.Job.Number, result.Count);
             CommitChapter(item.Lines, item.Bytes == 0 ? item.Input.Texts : result, layer, token,
                 item.Reuse is { } plan ? plan.Original : item.Input.Known, item.Reuse);
             return;
@@ -360,6 +371,7 @@ internal sealed partial class TranslationCoordinator
                 if (!queue.Remove(job)) return;
                 if (job.Number >= 0)
                 {
+                    _progress.EndChapter(layer, job.Number);
                     window?.Finish(job.Number);
                     if (!ok)
                     {
@@ -369,6 +381,8 @@ internal sealed partial class TranslationCoordinator
                     }
                     active?.Finish(job.Number, ok);
                 }
+                else if (job.Ui != null)
+                    foreach (var row in job.Ui) MarkUnresolvedGroupRow(row.Entry, layer);
                 finished(job.Number, job.Ui?.Select(x => x.Entry).ToArray());
             }
 
@@ -418,6 +432,7 @@ internal sealed partial class TranslationCoordinator
                         if (entry.Bytes == 0)
                         {
                             PublishGroupResult(entry, [], layer, slice.Token);
+                            if (job.Number >= 0) _progress.BeginChapter(layer, job.Number);
                             Finish(job, true);
                             continue;
                         }
@@ -436,6 +451,7 @@ internal sealed partial class TranslationCoordinator
             }
             try
             {
+                if (queue.Any(job => job.Number >= 0)) EnsureGroupChapters(layer, slice.Token);
                 if (live && _speakerLabels.Count!=0 && queue.FirstOrDefault(job=>job.Number>=0) is { } first)
                 {
                     // A visible miss for another chapter can preempt the name
@@ -454,7 +470,9 @@ internal sealed partial class TranslationCoordinator
                     ready.Add(entry);
                 }
                 if (ready.Count == 0) continue;
-                active = new ActiveGroup(slice, ready, token, live ? _chapterDirectory : null);
+                active = new ActiveGroup(slice, ready, token, live ? _chapterDirectory : null, _progress, layer);
+                foreach (var item in ready)
+                    if (item.Job.Number >= 0) _progress.BeginChapter(layer, item.Job.Number);
                 lock (_chapterRouteGate)
                 {
                     slice.Token.ThrowIfCancellationRequested();
@@ -526,7 +544,7 @@ internal sealed partial class TranslationCoordinator
                     void Activity(int slot, int done)
                     {
                         Interlocked.Increment(ref _offlineGenerationVersion);
-                        if (live) active.Progress(slot, done);
+                        active.Progress(slot, done);
                     }
                     await _submitRolling(inputs, _settings, Complete, slice.Token, live,
                         Activity, Refill).ConfigureAwait(false);
@@ -561,6 +579,13 @@ internal sealed partial class TranslationCoordinator
             {
                 active?.Close();
                 Volatile.Write(ref _activeGroup, null);
+                var withdrawn = slice.IsCancellationRequested || layer != NativeIdentityContext("dialogue");
+                foreach (var item in slots.Values)
+                {
+                    if (item.Job.Number >= 0) _progress.EndChapter(layer, item.Job.Number, cancelled:withdrawn);
+                    else if (!withdrawn && item.Job.Ui != null)
+                        foreach (var row in item.Job.Ui) MarkUnresolvedGroupRow(row.Entry, layer);
+                }
                 if (active != null)
                     foreach (var waiter in active.Chapters.Values) waiter.TrySetCanceled();
                 _chapterGate.Release();

@@ -170,6 +170,7 @@ public partial class MainWindow
                 : StatusSummary(StatusTextBlock.Text)
             : _selectedProject is null ? UiText("添加一个游戏项目，开始同步翻译。")
             : UiText("当前查看此游戏的运行记录。");
+        UpdateGroupWorkspace();
         var live = selectedIsRunning ? snapshot : null;
         var visibleHealth = selectedIsRunning ? health : [];
         ServiceLiveStateTextBlock.Text = _previewMode ? UiText("示例活动 · 未连接真实服务")

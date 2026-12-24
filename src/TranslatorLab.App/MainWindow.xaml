@@ -20,6 +20,30 @@
                     </Button>
                 </Grid>
             </DataTemplate>
+            <DataTemplate x:Key="GroupProgressTemplate" x:DataType="local:TranslationGroupItem">
+                <Grid Padding="16,8" ColumnSpacing="12" AutomationProperties.Name="{x:Bind Row.Description, Mode=OneWay}"
+                      ToolTipService.ToolTip="{x:Bind Row.Description, Mode=OneWay}">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="16" /><ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="1.4*" /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="58" />
+                    </Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
+                    <FontIcon FontSize="15" Foreground="{ThemeResource WorkspaceMuted}" Glyph="{x:Bind Row.Glyph, Mode=OneWay}" />
+                    <TextBlock Grid.Column="1" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center"
+                        Text="{x:Bind Row.Label, Mode=OneWay}" TextTrimming="CharacterEllipsis" />
+                    <ProgressBar Grid.Column="2" Minimum="0" Maximum="100" Height="5" CornerRadius="3" VerticalAlignment="Center"
+                        Value="{x:Bind Row.Ratio, Mode=OneWay}" ShowError="{x:Bind Row.Failed, Mode=OneWay}"
+                        Background="{ThemeResource WorkspaceStroke}" Foreground="{ThemeResource ProgressAccent}"
+                        AutomationProperties.Name="{x:Bind Row.Description, Mode=OneWay}" />
+                    <TextBlock Grid.Column="3" MinWidth="138" FontSize="13" TextAlignment="Right" VerticalAlignment="Center"
+                        Text="{x:Bind Row.Count, Mode=OneWay}" Typography.NumeralAlignment="Tabular" />
+                    <TextBlock Grid.Column="4" FontSize="14" TextAlignment="Right" FontWeight="SemiBold" VerticalAlignment="Center"
+                        Text="{x:Bind Row.Percent, Mode=OneWay}" Typography.NumeralAlignment="Tabular" Foreground="{ThemeResource ProgressAccent}" />
+                    <TextBlock Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="4" Margin="0,3,0,0" FontSize="12"
+                        Visibility="{x:Bind DetailVisibility, Mode=OneWay}" Text="{x:Bind Row.Detail, Mode=OneWay}"
+                        Foreground="{ThemeResource WorkspaceMuted}" TextWrapping="Wrap" />
+                </Grid>
+            </DataTemplate>
             <DataTemplate x:Key="ActivityTemplate" x:DataType="local:ActivityRow">
                 <Grid Padding="0,13" ColumnSpacing="12" UseLayoutRounding="True">
                     <Grid.ColumnDefinitions><ColumnDefinition Width="18" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
@@ -120,24 +144,64 @@
                     <Button Grid.Column="2" Style="{StaticResource QuietButton}" Click="ServiceActivityClicked" ToolTipService.ToolTip="服务活动" AutomationProperties.Name="展开服务活动"><FontIcon Glyph="&#xE8A1;" FontSize="16" /></Button>
                 </Grid>
                 <Grid Grid.Row="1" x:Name="ActivityPage">
-                    <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="*" /></Grid.RowDefinitions>
-                    <TextBlock x:Name="CurrentWorkTextBlock" Margin="28,14,28,0" FontSize="13" Foreground="{ThemeResource WorkspaceMuted}" TextWrapping="Wrap" MaxLines="2" TextTrimming="CharacterEllipsis" />
-                    <Grid Grid.Row="1" Margin="28,14,28,4" MaxWidth="980" ColumnSpacing="12">
-                        <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
-                        <TextBox x:Name="ActivitySearchTextBox" PlaceholderText="搜索原文、译文或状态" TextChanged="ActivityFilterChanged" AutomationProperties.Name="搜索运行记录" />
-                        <ComboBox x:Name="ActivityFilterComboBox" Grid.Column="1" MinWidth="110" SelectedIndex="0" SelectionChanged="ActivityFilterChanged" AutomationProperties.Name="运行记录分类"><ComboBoxItem Tag="all" Content="全部记录" /><ComboBoxItem Tag="translation" Content="翻译文本" /><ComboBoxItem Tag="error" Content="异常记录" /></ComboBox>
-                        <ToggleButton x:Name="FollowLogToggle" Grid.Column="2" IsChecked="True" Checked="FollowLogChanged" Unchecked="FollowLogChanged" ToolTipService.ToolTip="跟随新增记录；向上翻阅时可关闭" AutomationProperties.Name="跟随最新日志"><FontIcon Glyph="&#xE74B;" FontSize="13" /></ToggleButton>
+                    <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /></Grid.RowDefinitions>
+                    <Grid Margin="20,6,28,6" ColumnSpacing="16">
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                        <SelectorBar x:Name="WorkspaceViews" SelectionChanged="WorkspaceViewChanged">
+                            <SelectorBarItem x:Name="GroupsTab" IsSelected="True" />
+                            <SelectorBarItem x:Name="QueueGroupsTab" Visibility="Collapsed" />
+                            <SelectorBarItem x:Name="ActivityTab" />
+                        </SelectorBar>
+                        <TextBlock x:Name="CurrentWorkTextBlock" Grid.Column="1" VerticalAlignment="Center" TextAlignment="Right"
+                            FontSize="12" Foreground="{ThemeResource WorkspaceMuted}" TextTrimming="CharacterEllipsis" />
                     </Grid>
-                    <ListView x:Name="ActivityList" Grid.Row="2" Margin="28,10,28,8" MaxWidth="980" HorizontalAlignment="Stretch" ItemTemplate="{StaticResource ActivityTemplate}" SelectionMode="None" IsItemClickEnabled="False" ScrollViewer.HorizontalScrollBarVisibility="Disabled" AutomationProperties.Name="逐行翻译活动" Loaded="ActivityListLoaded">
+                    <ListView Grid.Row="1" x:Name="GroupProgressList" Margin="24,3,16,0" MaxWidth="980"
+                        SelectionMode="None" IsItemClickEnabled="False" HorizontalAlignment="Stretch"
+                        ScrollViewer.HorizontalScrollBarVisibility="Disabled" ItemTemplate="{StaticResource GroupProgressTemplate}">
                         <ListView.ItemContainerTransitions><TransitionCollection /></ListView.ItemContainerTransitions>
-                        <ListView.ItemContainerStyle><Style TargetType="ListViewItem"><Setter Property="HorizontalContentAlignment" Value="Stretch" /><Setter Property="Padding" Value="0,0,18,0" /><Setter Property="Margin" Value="0" /><Setter Property="IsTabStop" Value="False" /></Style></ListView.ItemContainerStyle>
+                        <ListView.ItemContainerStyle>
+                            <Style TargetType="ListViewItem">
+                                <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                                <Setter Property="Padding" Value="0" /><Setter Property="Margin" Value="0,0,8,0" />
+                                <Setter Property="IsTabStop" Value="False" />
+                            </Style>
+                        </ListView.ItemContainerStyle>
+                        <ListView.Header>
+                            <StackPanel Margin="0,0,8,0">
+                                <Border CornerRadius="12" Padding="0,4" BorderThickness="1" BorderBrush="{ThemeResource WorkspaceStroke}"
+                                    Background="{ThemeResource ComposerBackground}">
+                                    <ItemsControl x:Name="GroupSummaryRows" ItemTemplate="{StaticResource GroupProgressTemplate}" />
+                                </Border>
+                                <Grid x:Name="ChapterDetailHeader" Margin="4,18,4,5">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                    <TextBlock x:Name="ChapterDetailTitle" FontSize="14" FontWeight="SemiBold" />
+                                    <TextBlock x:Name="ChapterDetailCount" Grid.Column="1" FontSize="12" VerticalAlignment="Center"
+                                        Foreground="{ThemeResource WorkspaceMuted}" Typography.NumeralAlignment="Tabular" />
+                                </Grid>
+                                <TextBlock x:Name="GroupProgressNote" Margin="4,12,4,6" TextWrapping="Wrap" FontSize="12"
+                                    Foreground="{ThemeResource WorkspaceMuted}" />
+                            </StackPanel>
+                        </ListView.Header>
                     </ListView>
-                    <StackPanel x:Name="EmptyActivityPanel" Grid.Row="2" VerticalAlignment="Center" HorizontalAlignment="Center" Spacing="16" Margin="36" MaxWidth="440">
-                        <FontIcon Glyph="&#xE8F2;" FontSize="30" Foreground="{ThemeResource WorkspaceMuted}" />
-                        <TextBlock x:Name="EmptyActivityTitle" Text="从一个游戏开始" FontSize="25" FontWeight="SemiBold" TextAlignment="Center" TextWrapping="Wrap" />
-                        <TextBlock x:Name="EmptyActivityDescription" Text="添加游戏项目后，原文、HY 译文与缓冲记录会按时间出现在这里。" Style="{StaticResource Description}" TextAlignment="Center" />
-                        <Button Content="添加游戏项目" Click="BrowseClicked" HorizontalAlignment="Center" />
-                    </StackPanel>
+                    <Grid x:Name="ActivityLogView" Grid.Row="1" Visibility="Collapsed">
+                        <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /></Grid.RowDefinitions>
+                        <Grid Margin="28,8,28,4" MaxWidth="980" ColumnSpacing="12">
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                            <TextBox x:Name="ActivitySearchTextBox" PlaceholderText="搜索原文、译文或状态" TextChanged="ActivityFilterChanged" AutomationProperties.Name="搜索运行记录" />
+                            <ComboBox x:Name="ActivityFilterComboBox" Grid.Column="1" MinWidth="110" SelectedIndex="0" SelectionChanged="ActivityFilterChanged" AutomationProperties.Name="运行记录分类"><ComboBoxItem Tag="all" Content="全部记录" /><ComboBoxItem Tag="translation" Content="翻译文本" /><ComboBoxItem Tag="error" Content="异常记录" /></ComboBox>
+                            <ToggleButton x:Name="FollowLogToggle" Grid.Column="2" IsChecked="True" Checked="FollowLogChanged" Unchecked="FollowLogChanged" ToolTipService.ToolTip="跟随新增记录；向上翻阅时可关闭" AutomationProperties.Name="跟随最新日志"><FontIcon Glyph="&#xE74B;" FontSize="13" /></ToggleButton>
+                        </Grid>
+                        <ListView x:Name="ActivityList" Grid.Row="1" Margin="28,10,28,8" MaxWidth="980" HorizontalAlignment="Stretch" ItemTemplate="{StaticResource ActivityTemplate}" SelectionMode="None" IsItemClickEnabled="False" ScrollViewer.HorizontalScrollBarVisibility="Disabled" AutomationProperties.Name="逐行翻译活动" Loaded="ActivityListLoaded">
+                            <ListView.ItemContainerTransitions><TransitionCollection /></ListView.ItemContainerTransitions>
+                            <ListView.ItemContainerStyle><Style TargetType="ListViewItem"><Setter Property="HorizontalContentAlignment" Value="Stretch" /><Setter Property="Padding" Value="0,0,18,0" /><Setter Property="Margin" Value="0" /><Setter Property="IsTabStop" Value="False" /></Style></ListView.ItemContainerStyle>
+                        </ListView>
+                        <StackPanel x:Name="EmptyActivityPanel" Grid.Row="1" VerticalAlignment="Center" HorizontalAlignment="Center" Spacing="16" Margin="36" MaxWidth="440">
+                            <FontIcon Glyph="&#xE8F2;" FontSize="30" Foreground="{ThemeResource WorkspaceMuted}" />
+                            <TextBlock x:Name="EmptyActivityTitle" Text="从一个游戏开始" FontSize="25" FontWeight="SemiBold" TextAlignment="Center" TextWrapping="Wrap" />
+                            <TextBlock x:Name="EmptyActivityDescription" Text="添加游戏项目后，原文、HY 译文与缓冲记录会按时间出现在这里。" Style="{StaticResource Description}" TextAlignment="Center" />
+                            <Button Content="添加游戏项目" Click="BrowseClicked" HorizontalAlignment="Center" />
+                        </StackPanel>
+                    </Grid>
                 </Grid>
                 <StackPanel Grid.Row="2" Margin="24,10,24,22" Spacing="10"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"

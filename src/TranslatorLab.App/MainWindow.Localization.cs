@@ -176,6 +176,10 @@ public sealed partial class MainWindow
             .Select(combo => (Combo: combo, Item: (ComboBoxItem)combo.SelectedItem,
                 Label: (string)((ComboBoxItem)combo.SelectedItem).Content)).ToArray();
         foreach (var binding in _uiBindings) binding.Apply(_effectiveUiLanguage);
+        GroupsTab.Text = UiText("翻译分组");
+        QueueGroupsTab.Text = UiText("离线队列");
+        ActivityTab.Text = UiText("运行记录");
+        ChapterDetailTitle.Text = UiText("章节明细");
         SettingsPanelTitle.Text = UiText(_settingsPanelTitleSource);
         WorkspaceVersionTextBlock.Text = UiText("本地工作区 · {0}", typeof(MainWindow).Assembly.GetName().Version?.ToString(3) ?? "");
         foreach (var selected in selectedLabels)

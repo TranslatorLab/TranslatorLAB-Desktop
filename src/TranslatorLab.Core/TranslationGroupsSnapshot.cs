@@ -1,0 +1,90 @@
+namespace TranslatorLab.App;
+
+// The only data exposed to the dashboard are counts and one-based indices.
+// Cached is the subset of Completed already satisfied at discovery. Generated
+// is a provisional worker watermark, never a publication or a success signal.
+internal sealed record TranslationGroupCount(int Total, int Completed, int Cached, int Failed)
+{
+    public int Pending => Math.Max(0, Total - Completed - Failed);
+}
+
+internal sealed record TranslationChapterActivity(int Chapter, int TotalLines, int CompletedLines,
+    int GeneratedLines, bool IsFocused);
+
+internal sealed record TranslationGroupsSnapshot(TranslationGroupCount Names, TranslationGroupCount Interface,
+    TranslationGroupCount Other, TranslationGroupCount StoryLines, TranslationGroupCount Chapters,
+    IReadOnlyList<TranslationChapterActivity> ActiveChapters, IReadOnlyList<TranslationChapterActivity> RecentChapters,
+    bool IsCatalogInitialized)
+{
+    private static readonly TranslationGroupCount Zero = new(0,0,0,0);
+    internal static TranslationGroupsSnapshot Empty { get; } = new(Zero,Zero,Zero,Zero,Zero,[],[],false);
+}
+
+// Both the project pass and the dashboard must use the same admission rule.
+// Typed rows have independent cache identities. Unstructured pickle fallbacks
+// and aliases retain the original first-occurrence policy.
+internal sealed class CatalogAdmission
+{
+    private readonly HashSet<(string Kind,string Text)> _seen = [];
+    private readonly HashSet<string> _originals = new(StringComparer.Ordinal);
+
+    internal bool Admit(CatalogEntry entry, string text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return false;
+        if (!_originals.Add(text) && (entry.Kind is not ("dialogue" or "menu" or "ui" or "name")
+            || entry.StoryChapter <= 0 && entry.Source?.EndsWith(".rpyc", StringComparison.OrdinalIgnoreCase) == true
+                && entry.Node?.StartsWith("pickle@0x", StringComparison.Ordinal) == true
+                && !entry.Node.Contains("/marked:", StringComparison.Ordinal))) return false;
+        return _seen.Add((entry.Kind, text));
+    }
+}
+
+internal sealed partial class TranslationCoordinator
+{
+    internal TranslationGroupsSnapshot TranslationGroups => _progress.Groups(NativeIdentityContext("dialogue"));
+
+    internal void IndexTranslationGroups(IReadOnlyList<CatalogEntry> entries, CatalogSourceBatchIndex index,
+        CancellationToken token)
+    {
+        var layer = NativeIdentityContext("dialogue");
+        if (_progress.HasGroupCatalog(layer)) return;
+        var admitted = new CatalogAdmission();
+        var contexts = new Dictionary<string,string>(StringComparer.Ordinal);
+        var hint = NativeSourceLanguageHint;
+        // Reuse the already ordered static index. Register once before a live
+        // launch, even if no whole-project pass will ever be requested.
+        foreach (var entry in index.Sources.OrderBy(s => s.Source, StringComparer.OrdinalIgnoreCase)
+                     .SelectMany(s => s.Entries).Concat(entries))
+        {
+            token.ThrowIfCancellationRequested();
+            var text = TextIdentity.Canonicalize(entry.Text);
+            if (!admitted.Admit(entry,text)) continue;
+            if (!contexts.TryGetValue(entry.Kind, out var context))
+                contexts[entry.Kind] = context = AdapterCatalog != null ? NativeIdentityContext(entry.Kind) : layer;
+            _progress.RegisterGroupRow(entry.Kind, context, text,
+                NativeTextPolicy.IsAlreadyChinese(text, _settings.TargetLanguage, _settings.SourceLanguage, hint));
+        }
+        _progress.RegisterChapterRows(layer, _chapters, token);
+    }
+
+    // A native-language change may leave us on a runtime-only layer. Keep
+    // showing the identities actually observed there. Do not assume the static
+    // chapters are valid unless the scheduler really submits work from them.
+    private void EnsureGroupChapters(string layer, CancellationToken token)
+    {
+        if (_progress.HasChapterIndex(layer)) return;
+        var hint = NativeSourceLanguageHint;
+        foreach (var entry in _chapters.SelectMany(chapter => chapter).Concat(_speakerLabels.Values))
+        {
+            token.ThrowIfCancellationRequested();
+            var text = TextIdentity.Canonicalize(entry.Text);
+            _progress.RegisterGroupRow(entry.Kind, layer, text,
+                NativeTextPolicy.IsAlreadyChinese(text, _settings.TargetLanguage, _settings.SourceLanguage, hint));
+        }
+        _progress.RegisterChapterRows(layer, _chapters, token, wholeCatalog:false);
+    }
+
+    internal void MarkUnresolvedGroupRow(CatalogEntry entry, string layer) =>
+        _progress.MarkUnresolved(TranslationCache.Key(_settings.SourceLanguage, _settings.TargetLanguage,
+            entry.Kind, layer, entry.Text));
+}

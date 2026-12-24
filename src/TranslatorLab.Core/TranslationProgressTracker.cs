@@ -21,9 +21,9 @@ internal sealed record TranslationProgressSnapshot(
 /// One atomic cache baseline at construction, then incremental discovery/publication updates.
 /// Snapshot is constant time and contains no source text, translations, paths or credentials.
 /// </summary>
-internal sealed class TranslationProgressTracker : IDisposable
+internal sealed partial class TranslationProgressTracker : IDisposable
 {
-    private sealed class Entry
+    private sealed partial class Entry
     {
         public bool Known;
         public bool Displayable;
@@ -52,12 +52,13 @@ internal sealed class TranslationProgressTracker : IDisposable
     private bool _disposed;
 
     internal TranslationProgressTracker(TranslationCache cache, string sourceLanguage, string targetLanguage,
-        TimeProvider? timeProvider = null)
+        TimeProvider? timeProvider = null, TranslationResultQuality requiredQuality = TranslationResultQuality.MachineDraft)
     {
         _cache = cache;
         _sourceLanguage = sourceLanguage;
         _targetLanguage = targetLanguage;
         _timeProvider = timeProvider ?? TimeProvider.System;
+        _requiresRefined = requiredQuality >= TranslationResultQuality.CodexFinal;
         _startedAt = _timeProvider.GetTimestamp();
         // Publication may start immediately after cache registration. Hold this gate until
         // its atomic baseline has been assigned; callbacks never acquire a cache lock.
@@ -105,6 +106,7 @@ internal sealed class TranslationProgressTracker : IDisposable
                 entry.Displayable = entry.Refined = true;
                 entry.NewlyTranslated = entry.NewlyRefined = false;
             }
+            RegisterRow(entry, kind, context, curated);
             _total++;
             if (entry.Displayable) _translated++;
             if (entry.Refined) _refined++;
@@ -148,6 +150,7 @@ internal sealed class TranslationProgressTracker : IDisposable
             }
             entry.Displayable = publication.IsDisplayable;
             entry.Refined = publication.IsDisplayable && publication.Quality >= TranslationResultQuality.CodexFinal;
+            UpdateGroupRow(entry);
             if (entry.Displayable && !entry.NewlyTranslated && !_observation.InitiallyDisplayableKeys.Contains(publication.Key))
             {
                 entry.NewlyTranslated = true;

@@ -165,6 +165,8 @@ public partial class MainWindow
 
     private void InitializeActivityWorkspace()
     {
+        GroupSummaryRows.ItemsSource = _groupRows;
+        GroupProgressList.ItemsSource = _chapterRows;
         ActivityList.ItemsSource = _visibleActivity;
         _activityViewportFollower = new LogViewportFollower(ActivityList,
             () => _activityReady && !_windowClosed && !_closingRequested
@@ -317,7 +319,10 @@ public partial class MainWindow
             added++;
         }
         if (!selected || added == 0) return;
-        ScheduleActivityPresentation(added);
+        // Keep the bounded log and service panel current without scheduling
+        // list animations for the hidden activity tab.
+        if (ActivityLogView.Visibility == Visibility.Visible) ScheduleActivityPresentation(added);
+        else RefreshServiceActivities();
     }
 
     private void AppendSessionActivity(string message)

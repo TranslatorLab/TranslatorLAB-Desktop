@@ -27,7 +27,8 @@ internal sealed partial class TranslationCoordinator
     private int _routeFrontier = -1;
 
     internal void AttachChapters(IReadOnlyList<CatalogEntry> entries, string directory, GameEngineKind engine,
-        ChapterSubmit? submit = null, GroupSubmit? submitGroup = null, RollingSubmit? rolling = null)
+        ChapterSubmit? submit = null, GroupSubmit? submitGroup = null, RollingSubmit? rolling = null,
+        CatalogSourceBatchIndex? catalogIndex = null, CancellationToken catalogToken = default)
     {
         var provider = _provider is ResilientTranslationProvider wrapped ? wrapped.Inner : _provider;
         _localChapter = submit == null ? provider as OfflineTranslationProvider : null;
@@ -37,7 +38,11 @@ internal sealed partial class TranslationCoordinator
             ApiTranslationProvider api => api.TranslateChapterAsync,
             _ => null
         });
-        if (_submitChapter is null) return;
+        if (_submitChapter is null)
+        {
+            IndexTranslationGroups(entries, catalogIndex ?? new CatalogSourceBatchIndex(entries), catalogToken);
+            return;
+        }
         _submitGroup = submitGroup;
         _submitRolling = rolling;
         if (_localChapter != null && submitGroup == null && rolling == null)
@@ -58,6 +63,7 @@ internal sealed partial class TranslationCoordinator
                 if (hits.Count == 0 || hits[^1] != n) hits.Add(n);
             }
         }
+        IndexTranslationGroups(entries, catalogIndex ?? new CatalogSourceBatchIndex(entries), catalogToken);
     }
 
     internal int ChapterNumber(CatalogEntry entry) =>
@@ -327,9 +333,11 @@ internal sealed partial class TranslationCoordinator
     {
         var layer = NativeIdentityContext("dialogue");
         var began = false;
+        var terminal = false;
         try
         {
             var chapter = _chapters[number];
+            EnsureGroupChapters(layer, token);
             if (_failedChapters.TryGetValue((number, layer), out var retryAt) && Environment.TickCount64 < retryAt)
             {
                 chapterFailed?.Invoke(new(number, chapter.Count, "COOLDOWN"));
@@ -350,12 +358,16 @@ internal sealed partial class TranslationCoordinator
             var lines = MaskChapter(chapter);
             var total = lines.Length;
             began = true;
+            _progress.BeginChapter(layer, number, focused:Volatile.Read(ref _runningChapter) is null);
             ChapterProgress.Write(_chapterDirectory, 0, total);
             StatusChanged?.Invoke($"正在整章翻译第 {number + 1}/{_chapters.Count} 章，共 {total} 行。");
             void Progress(int done)
             {
-                if (!token.IsCancellationRequested && done >= 0 && done < total)
-                    ChapterProgress.Write(_chapterDirectory, done, total);
+                if (!token.IsCancellationRequested && done >= 0 && done <= total)
+                {
+                    _progress.ChapterWatermark(layer, number, done);
+                    if (done < total) ChapterProgress.Write(_chapterDirectory, done, total);
+                }
             }
             var texts = lines.Select(l => l.Masked).ToArray();
             var reuse = ReuseChapterRows(lines,known,layer);
@@ -364,7 +376,9 @@ internal sealed partial class TranslationCoordinator
                 : await _submitChapter!(texts, CanGroupLocalWork ? "" : ChapterTerms(lines),
                     _settings, Progress, token).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
+            if (result.Count == total) _progress.ChapterWatermark(layer, number, total);
             CommitChapter(lines, result, layer, token, known, reuse);
+            terminal = true;
             _lastChapterFinished = Environment.TickCount64;
             ChapterProgress.Write(_chapterDirectory, total, total);
             began = false;
@@ -374,6 +388,7 @@ internal sealed partial class TranslationCoordinator
         catch (Exception ex) when (ex is InvalidDataException or TranslationProviderException)
         {
             token.ThrowIfCancellationRequested();
+            terminal = true;
             _failedChapters[(number, layer)] = ex is TranslationProviderException { IsTransient: true }
                 ? Environment.TickCount64 + 10000 : long.MaxValue;
             chapterFailed?.Invoke(new(number, _chapters[number].Count,
@@ -383,6 +398,7 @@ internal sealed partial class TranslationCoordinator
         }
         finally
         {
+            if (began || terminal) _progress.EndChapter(layer, number, cancelled:!terminal);
             if (began) ChapterProgress.Clear(_chapterDirectory);
         }
     }

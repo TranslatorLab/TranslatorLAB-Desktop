@@ -32,6 +32,7 @@
     <ProjectReference Include="..\..\src\TranslatorLab.BrowserHost\TranslatorLab.BrowserHost.csproj" />
     <Compile Include="..\..\src\TranslatorLab.App\ProviderHealthPresentation.cs" Link="Ui\ProviderHealthPresentation.cs" />
     <Compile Include="..\..\src\TranslatorLab.App\UiStrings.cs" Link="Ui\UiStrings.cs" />
+    <Compile Include="..\..\src\TranslatorLab.App\TranslationGroupPresentation.cs" Link="Ui\TranslationGroupPresentation.cs" />
     <Compile Include="..\..\src\TranslatorLab.App\Dlss5ToastLayout.cs" Link="Ui\Dlss5ToastLayout.cs" />
     <Compile Include="..\..\src\TranslatorLab.App\SessionCommandPresentation.cs" Link="Ui\SessionCommandPresentation.cs" />
     <Compile Include="..\..\src\TranslatorLab.App\OfflineProgressPresentation.cs" Link="Ui\OfflineProgressPresentation.cs" />

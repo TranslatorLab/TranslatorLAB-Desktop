@@ -76,6 +76,7 @@ internal static class ActivityStressHarness
             await (Task)Call(window, "WaitForPreviewLoadedAsync")!;
             Call(window, "AssertPreviewIsolation", "activity-stress-before");
             await (Task)Call(window, "SelectPreviewProjectAsync", "11111111111111111111111111111111")!;
+            Field<SelectorBar>(window, "WorkspaceViews").SelectedItem = Field<SelectorBarItem>(window, "ActivityTab");
             var project = Field<object>(window, "_selectedProject");
             var projectId = (string)project.GetType().GetProperty("Id")!.GetValue(project)!;
             var visible = Field<IList>(window, "_visibleActivity");

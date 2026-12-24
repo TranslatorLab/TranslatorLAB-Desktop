@@ -56,8 +56,11 @@ internal sealed partial class TranslationCoordinator
             foreach (var (entry,_) in aliases[TextIdentity.Canonicalize(e.Text)])
             {
                 // Normal cache lookup materializes unambiguous spelling aliases.
-                if (!ChapterHit("name",layer,entry.Text,out _) && live)
-                    SpeakerAttempts(layer).Add(TextIdentity.Canonicalize(entry.Text));
+                if (!ChapterHit("name",layer,entry.Text,out _))
+                {
+                    MarkUnresolvedGroupRow(entry, layer);
+                    if (live) SpeakerAttempts(layer).Add(TextIdentity.Canonicalize(entry.Text));
+                }
                 expanded.Add(entry);
             }
             finished(-1,expanded);
@@ -145,7 +148,11 @@ internal sealed partial class TranslationCoordinator
         token.ThrowIfCancellationRequested();
         if (layer==NativeIdentityContext("name"))
             foreach (var entry in names)
-                if (!ChapterHit("name",layer,entry.Text,out _)) SpeakerAttempts(layer).Add(entry.Text);
+                if (!ChapterHit("name",layer,entry.Text,out _))
+                {
+                    MarkUnresolvedGroupRow(entry, layer);
+                    SpeakerAttempts(layer).Add(entry.Text);
+                }
     }
 
     private Dictionary<string,string>? ResolveChapterSpeakers(IReadOnlyList<CatalogEntry> chapter)
