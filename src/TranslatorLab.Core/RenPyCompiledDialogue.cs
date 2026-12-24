@@ -27,7 +27,7 @@ internal static class RenPyCompiledDialogue
         public string? Say, Speaker;
         public List<object?>? Choices;
     }
-    private sealed record TupleValue(object? First, object? Second);
+    private sealed record TupleValue(object? First, object? Second, bool IsCaption);
     private static readonly UTF8Encoding Utf8=new(false,true);
     private static readonly Regex CharacterVariable=CreatorRenPy.Pattern(CreatorRenPy.Id);
     private static readonly object PythonNone=new();
@@ -108,7 +108,8 @@ internal static class RenPyCompiledDialogue
         {
             int i=stack.Count-count;
             if(i<0 || (marks.TryPeek(out var mark) && mark>i))throw Bad();
-            var t=new TupleValue(count>0?stack[i]:null,count>1?stack[i+1]:null);
+            var t=new TupleValue(count>0?stack[i]:null,count>1?stack[i+1]:null,
+                count==3 && (stack[i+2]==null || ReferenceEquals(stack[i+2],PythonNone)));
             stack.RemoveRange(i,count);
             stack.Add(t);
         }
@@ -347,7 +348,9 @@ internal static class RenPyCompiledDialogue
                     if(type.Name=="Menu" && fields.Choices!=null)
                     {
                         if((operations+=fields.Choices.Count)>4000000)throw Bad();
-                        foreach(var choice in fields.Choices)Add((choice as TupleValue)?.First as string,"menu",fields.Line);
+                        foreach(var choice in fields.Choices)
+                            if (choice is TupleValue { First:string text } item)
+                                Add(text,item.IsCaption ? "dialogue" : "menu",fields.Line);
                     }
                     break;
                 case (byte)'.':

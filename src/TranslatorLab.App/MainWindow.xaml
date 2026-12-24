@@ -453,7 +453,7 @@
     </Grid>
     <StackPanel Spacing="2">
       <CheckBox x:Name="SequentialTranslationCheckBox" IsChecked="True" Content="顺序翻译" Click="SequentialTranslationClicked" />
-      <TextBlock Margin="32,0,0,0" Text="先翻译角色名，再翻译菜单与界面、其他文本和剧情。同组可并行，切换时已提交的章节会继续翻译。" TextWrapping="Wrap" Foreground="{ThemeResource WorkspaceMuted}" />
+      <TextBlock Margin="32,0,0,0" Text="先翻译角色名，再翻译菜单与界面、对话选项、其他文本和剧情。同组可并行，切换时已提交的章节会继续翻译。" TextWrapping="Wrap" Foreground="{ThemeResource WorkspaceMuted}" />
     </StackPanel>
     <ComboBox x:Name="OfflineDeviceComboBox" Header="运算设备" SelectionChanged="SettingsChanged">
       <ComboBoxItem Tag="auto" Content="自动（优先 NVIDIA GPU）" />

@@ -40,10 +40,37 @@ internal sealed class GameGlossary
     private static readonly Regex Toggle=new(@"\A(?:(?:do you want to|would you like to) )?(?:enable|disable) (.+?) content[?]?\z",
         RegexOptions.IgnoreCase|RegexOptions.CultureInvariant);
     private static readonly Regex Prefix=new(@"\A(?:\{(?:size|color|font)=[^{}\r\n]{1,80}\}|\{[ibu]\})*");
+    // These are UI stat annotations on an action, not dialogue. Require an
+    // unambiguous owner and direction. Never replace a number, tag or variable.
+    private static readonly Regex StatSuffix = new(
+        @"\s*\((?:(?<verb>lower|decrease|raise|increase) )?(?<owner>table|client|customer)(?:'s)? happiness(?: (?<change>lose|loss|down|decreases?|up|raise|increases?))?\)(?<tail>(?:\{/[\w]+\})*)\z",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
+    private static readonly Regex TranslatedStat = new(
+        @"\s*[(（][\p{L} '’]{1,60}[)）](?<tail>(?:\{/[\w]+\})*)\z", RegexOptions.NonBacktracking);
+
+    private static string CorrectChoiceStat(string target,string text,string value)
+    {
+        var stat = StatSuffix.Match(text);
+        if (!stat.Success || stat.Index == 0 || stat.Groups["verb"].Success == stat.Groups["change"].Success)
+            return value;
+        var output = TranslatedStat.Match(value);
+        if (!output.Success || output.Index == 0 || output.Groups["tail"].Value != stat.Groups["tail"].Value)
+            return value;
+        var table = stat.Groups["owner"].Value.Equals("table",StringComparison.OrdinalIgnoreCase);
+        var direction = (stat.Groups["verb"].Value + stat.Groups["change"].Value).ToLowerInvariant();
+        var label = target == "zh-TW" ? (table ? "該桌客人滿意度" : "顧客滿意度")
+                                       : (table ? "该桌客人满意度" : "顾客满意度");
+        var change = direction is "up" or "raise" or "increase" or "increases" ? "上升" : "下降";
+        return value[..output.Index] + "（" + label + change + "）" + output.Groups["tail"].Value;
+    }
+
     internal static string Correct(string source,string target,string kind,string text,string value)
     {
         if(kind is not ("dialogue" or "menu" or "ui" or "choice") || text.Length>256 || value.Length>256 ||
             !English(source,target,text))return value;
+        if (kind is "menu" or "choice" && target is "zh-CN" or "zh-TW"
+            && text.Contains("happiness",StringComparison.OrdinalIgnoreCase) && text.Contains('('))
+            value = CorrectChoiceStat(target,text,value);
         var forms=For(target)._forms;
         if(forms.Count==0)return value;
         var prefix=Prefix.Match(text).Value;

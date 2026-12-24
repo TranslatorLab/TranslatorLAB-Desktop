@@ -36,6 +36,15 @@ public sealed class TranslationGroupsCoreTests : IAsyncDisposable
     private TranslationGroupsSnapshot Snapshot => _coordinator.TranslationGroups;
 
     [Fact]
+    public void StandaloneChoiceRetainsRoleWhenTheStaticIndexStripsContext()
+    {
+        var action = new CatalogEntry("menu","Go back","screen-choice:routes","game/actions.rpy","line:4");
+        _coordinator.AttachChapters([action],_root,GameEngineKind.RenPy);
+        Assert.Equal(1,Snapshot.Choices.Total);
+        Assert.Equal(0,Snapshot.Interface.Total);
+    }
+
+    [Fact]
     public void StaticIndexCountsUniqueIdentitiesAndEveryOccurrenceWithoutAProjectPass()
     {
         var shared = Row("The door closed.",1);
@@ -55,7 +64,8 @@ public sealed class TranslationGroupsCoreTests : IAsyncDisposable
         Assert.Equal(new TranslationGroupCount(1,1,1,0), start.Names);
         Assert.Equal(new TranslationGroupCount(1,0,0,0), start.Interface);
         Assert.Equal(new TranslationGroupCount(1,0,0,0), start.Other);
-        Assert.Equal(new TranslationGroupCount(3,2,2,0), start.StoryLines);
+        Assert.Equal(new TranslationGroupCount(2,2,2,0), start.StoryLines);
+        Assert.Equal(new TranslationGroupCount(1,0,0,0), start.Choices);
         Assert.Equal(new TranslationGroupCount(2,1,1,0), start.Chapters);
         Assert.Empty(start.ActiveChapters);
         Assert.Empty(start.RecentChapters);
@@ -67,11 +77,12 @@ public sealed class TranslationGroupsCoreTests : IAsyncDisposable
         Assert.Equal(new TranslationGroupCount(2,2,1,0), Snapshot.Chapters);
         Assert.True(_cache.Remove("en","zh-CN","dialogue","",shared.Text));
         Assert.Equal(new TranslationGroupCount(2,0,0,0), Snapshot.Chapters);
-        Assert.Equal(new TranslationGroupCount(3,2,1,0), Snapshot.StoryLines);
+        Assert.Equal(new TranslationGroupCount(2,1,1,0), Snapshot.StoryLines);
+        Assert.Equal(new TranslationGroupCount(1,1,0,0), Snapshot.Choices);
         Assert.Equal(1,start.Chapters.Completed);
         Save(shared,"门又关了。");
         Assert.Equal(new TranslationGroupCount(2,2,0,0),Snapshot.Chapters);
-        Assert.Equal(new TranslationGroupCount(3,3,1,0),Snapshot.StoryLines);
+        Assert.Equal(new TranslationGroupCount(2,2,1,0),Snapshot.StoryLines);
     }
 
     [Theory]

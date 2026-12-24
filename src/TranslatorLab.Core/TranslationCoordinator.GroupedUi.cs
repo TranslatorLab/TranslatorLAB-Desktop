@@ -7,7 +7,7 @@ internal sealed partial class TranslationCoordinator
 {
     // The grouped worker consumes the display role, never raw expressions
     // or neighbouring source code. Each request row keeps one original ID.
-    private OfflineUiPlan PrepareGroupedUi(ChapterLine[] lines)
+    private OfflineUiPlan PrepareGroupedUi(ChapterLine[] lines, bool choice=false)
     {
         var texts = new List<string>();
         var contexts = new List<GameTranslationContext>();
@@ -32,7 +32,7 @@ internal sealed partial class TranslationCoordinator
             var location = LocationCodes.Create(masked, _settings.SourceLanguage);
             var input = location?.Masked ?? masked;
             if (input.Length > 1000) continue;
-            var kind = CatalogSchedule.Role(row.Entry);
+            var kind = choice ? "choice" : CatalogSchedule.Role(row.Entry);
             texts.Add(input);
             contexts.Add(new(Kind:kind));
             slots.Add((i, location, visible, row.Masked[..start], row.Masked[end..]));

@@ -2,7 +2,7 @@ using System.Text.Json.Serialization;
 
 namespace TranslatorLab.App;
 
-internal enum TranslationLineGroup { Names, Interface, Other, StoryLines }
+internal enum TranslationLineGroup { Names, Interface, Choices, Other, StoryLines }
 internal enum TranslationDetailStatus { Pending, Active, Completed, Cached, Failed, Native }
 
 internal sealed record TranslationLineDetail(int Position, string Kind,
@@ -60,12 +60,14 @@ internal abstract class TranslationGroupDetails
 
     internal static TranslationGroupDetails Preview(IReadOnlyList<TranslationLineDetail> names,
         IReadOnlyList<TranslationLineDetail> ui, IReadOnlyList<TranslationLineDetail> other,
-        IReadOnlyList<TranslationLineDetail> story, IReadOnlyList<TranslationChapterDetail> chapters)
-        => new Sample(names,ui,other,story,chapters);
+        IReadOnlyList<TranslationLineDetail> story, IReadOnlyList<TranslationChapterDetail> chapters,
+        IReadOnlyList<TranslationLineDetail>? choices = null)
+        => new Sample(names,ui,other,story,chapters,choices ?? []);
 
     private sealed class Sample(IReadOnlyList<TranslationLineDetail> names,
         IReadOnlyList<TranslationLineDetail> ui, IReadOnlyList<TranslationLineDetail> other,
-        IReadOnlyList<TranslationLineDetail> story, IReadOnlyList<TranslationChapterDetail> chapters)
+        IReadOnlyList<TranslationLineDetail> story, IReadOnlyList<TranslationChapterDetail> chapters,
+        IReadOnlyList<TranslationLineDetail> choices)
         : TranslationGroupDetails
     {
         internal override TranslationDetailPage<TranslationLineDetail> ReadLines(TranslationLineGroup group,
@@ -88,6 +90,7 @@ internal abstract class TranslationGroupDetails
             {
                 TranslationLineGroup.Names => names,
                 TranslationLineGroup.Interface => ui,
+                TranslationLineGroup.Choices => choices,
                 TranslationLineGroup.Other => other,
                 TranslationLineGroup.StoryLines => story,
                 _ => []

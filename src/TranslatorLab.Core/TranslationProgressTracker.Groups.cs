@@ -20,7 +20,7 @@ internal sealed partial class TranslationProgressTracker
 
     private sealed class GroupState
     {
-        internal readonly Counts Names = new(), Interface = new(), Other = new(), Story = new(), Chapters = new();
+        internal readonly Counts Names = new(), Interface = new(), Choices = new(), Other = new(), Story = new(), Chapters = new();
         internal readonly HashSet<Chapter> Active = [];
         internal readonly List<Chapter> Recent = new(5);
         internal readonly List<Entry> Rows = [];
@@ -32,7 +32,7 @@ internal sealed partial class TranslationProgressTracker
         internal TranslationGroupsSnapshot Snapshot(bool scanned) => new(Names.Snapshot, Interface.Snapshot, Other.Snapshot,
             Story.Snapshot, Chapters.Snapshot,
             Active.Select(chapter => chapter.Snapshot(Focus)).ToArray(),
-            Recent.Select(chapter => chapter.Snapshot(-1)).ToArray(), scanned);
+            Recent.Select(chapter => chapter.Snapshot(-1)).ToArray(), scanned) { Choices = this.Choices.Snapshot };
     }
 
     // One entry can occur several times inside one or more chapters. The
@@ -139,7 +139,7 @@ internal sealed partial class TranslationProgressTracker
         lock (_gate) return State(layer).Indexed;
     }
 
-    internal void RegisterGroupRow(string kind, string context, string text, bool native, bool speaker = true)
+    internal void RegisterGroupRow(string kind, string context, string text, bool native, bool speaker = true, bool choice = false)
     {
         var key = TranslationCache.Key(_sourceLanguage, _targetLanguage, kind, context, text);
         var initial = InitialText(key);
@@ -149,12 +149,12 @@ internal sealed partial class TranslationProgressTracker
             var entry = GetOrAdd(key);
             if (entry.MutationVersion == _observation.MutationVersion && !entry.Curated)
                 entry.SetTranslation(initial);
-            RegisterRow(entry, kind, context, text, native, catalog:true, speaker:speaker);
+            RegisterRow(entry, kind, context, text, native, catalog:true, speaker:speaker, choice:choice);
         }
     }
 
     private void RegisterRow(Entry entry, string kind, string context, string text, bool permanent,
-        bool catalog = false, bool speaker = true)
+        bool catalog = false, bool speaker = true, bool choice = false)
     {
         entry.Permanent |= permanent;
         entry.Native |= catalog && permanent;
@@ -168,6 +168,7 @@ internal sealed partial class TranslationProgressTracker
             entry.Group = kind switch
             {
                 "name" when speaker => state.Names,
+                "menu" when choice => state.Choices,
                 "ui" or "menu" => state.Interface,
                 "dialogue" => state.Story,
                 _ => state.Other,
@@ -226,20 +227,22 @@ internal sealed partial class TranslationProgressTracker
                     var row = rows[line];
                     var key = TranslationCache.Key(_sourceLanguage, _targetLanguage, row.Kind, layer, row.Text);
                     var entry = chapter.Rows[line] = GetOrAdd(key);
-                    if (entry.Group == null) RegisterRow(entry, row.Kind, layer, row.Text, false, catalog:true);
-                    // A menu choice or compiled chat row inside a chapter
-                    // belongs to Story, never also to the interface bucket.
-                    if (entry.Group is { } prior && prior != state.Story)
+                    if (entry.Group == null) RegisterRow(entry, row.Kind, layer, row.Text,
+                        CatalogChoice.Verbatim(row), catalog:true);
+                    // A choice counts once in its own group and still advances
+                    // every chapter occurrence. Never count it as a UI button.
+                    var destination = row.Kind == "menu" ? state.Choices : state.Story;
+                    if (entry.Group is { } prior && prior != destination)
                     {
                         prior.Total--;
-                        state.Story.Total++;
-                        prior.Members = state.Story.Members = null;
+                        destination.Total++;
+                        prior.Members = destination.Members = null;
                         prior.RetainedBytes -= entry.Bytes;
-                        state.Story.RetainedBytes += entry.Bytes;
-                        if (entry.GroupDone) { prior.Completed--; state.Story.Completed++; }
-                        if (entry.GroupDone && entry.GroupCached) { prior.Cached--; state.Story.Cached++; }
-                        if (entry.GroupFailed) { prior.Failed--; state.Story.Failed++; }
-                        entry.Group = state.Story;
+                        destination.RetainedBytes += entry.Bytes;
+                        if (entry.GroupDone) { prior.Completed--; destination.Completed++; }
+                        if (entry.GroupDone && entry.GroupCached) { prior.Cached--; destination.Cached++; }
+                        if (entry.GroupFailed) { prior.Failed--; destination.Failed++; }
+                        entry.Group = destination;
                     }
                     if (entry.FirstChapter == null) entry.FirstChapter = chapter;
                     else (entry.OtherOccurrences ??= []).Add(chapter);

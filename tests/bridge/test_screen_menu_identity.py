@@ -272,6 +272,169 @@ class ScreenMenuIdentityTests(unittest.TestCase):
         self.assertEqual("Continue", widget.render())
         self.assertNotIn(id(widget), bridge.ui_bindings)
 
+    @staticmethod
+    def script_menu(bridge, *labels):
+        node = type("Menu", (), {})()
+        node.filename, node.linenumber, node.name = "game/test.rpy", 10, "station"
+        node.items = [(label, True, []) for label in labels]
+        bridge._current_ast_node = lambda: node
+        bridge._report_route_prediction = lambda *args: False
+        return [bridge._entry_context(bridge._node_id(node, {}, "#menu:" + str(index)))
+                for index in range(len(labels))]
+
+    def test_reordered_and_filtered_choices_keep_action_style_shortcuts_and_context(self):
+        for screen in (False, True):
+            for filtered in (False, True):
+                with self.subTest(screen=screen, filtered=filtered):
+                    bridge, _, Widget, _ = self.setup_bridge(True)
+                    east, west = self.script_menu(bridge, "Choose east", "Choose west (R)")
+                    bridge._store_cached("menu", "Choose east", "向东（F）", east)
+                    bridge._store_cached("menu", "Choose west (R)", "向西 (R)", west)
+                    labels = ["{color=#04d936}{i}Choose west (R){/i}{/color} (disabled)",
+                              "{b}Choose east (F){/b}"]
+                    expected = ["{color=#04d936}{i}向西 (R){/i}{/color} (disabled)", "{b}向东 (F){/b}"]
+                    if filtered:
+                        labels, expected = labels[:1], expected[:1]
+                    entries = [self.entry(label) for label in labels]
+                    actions = [e.action for e in entries]
+                    if screen:
+                        self.show(bridge, entries)
+                        self.assertEqual(expected, [Widget(e.caption).render() for e in entries])
+                        self.assertEqual(labels, [e.caption for e in entries])
+                    else:
+                        bridge._prepare_menu(entries)
+                        self.assertEqual(expected, [e.caption for e in entries])
+                    self.assertEqual([west, east][:len(labels)],
+                                     [bridge.menu_sources[id(e)]["context"] for e in entries])
+                    for entry, action in zip(entries, actions):
+                        self.assertIs(action, entry.action)
+                        self.assertIs(action, entry[1])
+
+    def test_same_count_does_not_prove_position_and_exact_shortcut_entry_wins(self):
+        bridge, _, Widget, _ = self.setup_bridge(True)
+        self.script_menu(bridge, "Open", "Open (F)")
+        bridge._store_cached("menu", "Open", "打开")
+        bridge._store_cached("menu", "Open (F)", "开门")
+        entries = self.show(bridge, [self.entry("Open (F)"), self.entry("Close")])
+        self.assertEqual("开门 (F)", Widget("Open (F)").render())
+        self.assertEqual("Close", Widget("Close").render())
+        self.assertIsNone(bridge.menu_sources[id(entries[1])]["node_id"])
+
+    def test_option_cannot_borrow_ui_dialogue_or_a_single_other_branch(self):
+        bridge, _, Widget, _ = self.setup_bridge(True)
+        contexts = self.script_menu(bridge, "Save", "Leave", "Wait")
+        bridge._store_cached("ui", "Save", "保存界面")
+        bridge._store_cached("menu", "Leave", "退出队伍", "party")
+        bridge._store_cached("dialogue", "Wait", "等一下")
+        labels = ["Save", "Leave", "Wait"]
+        self.show(bridge, [self.entry(label) for label in labels])
+        widgets = [Widget(label) for label in labels]
+        self.assertEqual(labels, [w.render() for w in widgets])
+        bridge._store_cached("menu", "Leave", "离开", contexts[1])
+        bridge._store_cached("menu", "Wait", "等待")
+        self.assertEqual(["Save", "离开", "等待"], [w.render() for w in widgets])
+
+    def test_conflicting_duplicate_script_labels_do_not_use_generic_choice(self):
+        for screen in (False, True):
+            bridge, _, Widget, _ = self.setup_bridge(True)
+            contexts = self.script_menu(bridge, "Take it", "Take it")
+            for context, translated in zip(contexts, ["拿走", "接受"]):
+                bridge._store_cached("menu", "Take it", translated, context)
+            bridge._store_cached("menu", "Take it", "共用")
+            entries = [self.entry("Take it"), self.entry("Take it")]
+            if screen:
+                self.show(bridge, entries)
+                self.assertEqual("Take it", Widget("Take it").render())
+            else:
+                bridge._prepare_menu(entries)
+            self.assertEqual(["Take it", "Take it"], [e.caption for e in entries])
+            self.assertFalse(bridge.menu_waiting)
+
+    def test_real_button_action_disambiguates_and_late_action_change_is_rejected(self):
+        bridge, _, Widget, _ = self.setup_bridge(True)
+        entries = self.show(bridge, [self.entry("Take it"), self.entry("Take it")])
+        bridge._store_cached("ui", "Take it", "界面")
+        for entry, context, translated in zip(entries, ("pick", "accept"), ("拿走", "接受")):
+            bridge.menu_sources[id(entry)]["context"] = context
+            bridge._store_cached("menu", "Take it", translated, context)
+        render = bridge._make_choice_button_render_wrapper(lambda button: button._main.render())
+        buttons = []
+        for action in (object(), entries[1].action, entries[0].action):
+            button = type("Button", (), {})()
+            button._main, button.action = Widget("Take it"), action
+            buttons.append(button)
+        self.assertEqual(["界面", "接受", "拿走"], [render(button) for button in buttons])
+        self.assertIsNone(bridge._rendering_choice_button)
+        buttons[1].action = object()
+        bridge._store_cached("menu", "Take it", "新译文", "accept")
+        bridge._apply_ui_cache_reload()
+        self.assertEqual(["接受"], buttons[1]._main.text)
+
+    def test_same_caption_hud_uses_its_own_cached_ui_during_a_choice(self):
+        bridge, _, Widget, _ = self.setup_bridge(True)
+        bridge._store_cached("ui", "Wait", "等待时间")
+        bridge._store_cached("menu", "Wait", "等候")
+        retained = Widget("Wait")
+        self.assertEqual("等待时间", retained.render())
+        def choose():
+            self.show(bridge, [self.entry("Wait")])
+            choice, hud = Widget("Wait"), Widget("Wait")
+            self.assertEqual("等候", choice.render())
+            self.assertEqual("等待时间", hud.render())
+            self.assertEqual("等待时间", retained.render())
+            self.assertEqual("ui", bridge.ui_bindings[id(hud)]["kind"])
+            self.assertEqual("menu", bridge.ui_bindings[id(choice)]["kind"])
+        bridge._make_menu_wrapper(choose)()
+
+    def test_identified_hud_rendered_before_the_choice_is_still_ui(self):
+        bridge, renpy, Widget, _ = self.setup_bridge(True)
+        choice_screen, hud_screen = object(), object()
+        current = [hud_screen]
+        renpy.display.screen = types.SimpleNamespace(
+            current_screen=lambda: current[0],
+            get_screen=lambda name, layer: choice_screen if name == "choice" else None)
+        bridge._store_cached("ui", "Wait", "等待时间")
+        bridge._store_cached("menu", "Wait", "等候")
+        self.show(bridge, [self.entry("Wait")])
+        hud = Widget("Wait")
+        self.assertEqual("等待时间", hud.render())
+        current[0] = choice_screen
+        self.assertEqual("等候", Widget("Wait").render())
+        self.assertEqual("ui", bridge.ui_bindings[id(hud)]["kind"])
+
+    def test_button_added_style_reapplied_exactly_once_after_cache_refresh(self):
+        bridge, _, Widget, _ = self.setup_bridge(True)
+        self.script_menu(bridge, "Choose west")
+        bridge._store_cached("menu", "Choose west", "向西 (R)")
+        entry = self.entry("Choose west (R)")
+        self.show(bridge, [entry])
+        button = type("Button", (), {})()
+        button.action = [object(), entry.action]
+        button._main = Widget("{i}Choose west (R){/i} (disabled)")
+        render = bridge._make_choice_button_render_wrapper(lambda b: b._main.render())
+        self.assertEqual("{i}向西 (R){/i} (disabled)", render(button))
+        bridge._store_cached("menu", "Choose west", "往西走")
+        bridge._apply_ui_cache_reload()
+        self.assertEqual("{i}往西走 (R){/i} (disabled)", render(button))
+        self.assertEqual("Choose west (R)", entry.caption)
+
+    def test_reversed_live_replies_keep_style_and_entry_identity(self):
+        bridge, _, Widget, now = self.setup_bridge()
+        self.script_menu(bridge, "Choose east", "Choose west")
+        entries = self.show(bridge, [self.entry("{i}Choose west{/i}"), self.entry("Choose east (F)")])
+        widgets = [Widget(e.caption) for e in entries]
+        self.assertEqual([e.caption for e in entries], [w.render() for w in widgets])
+        now[0] = .2
+        bridge._submit_stable_text()
+        replies = list(bridge.request_entries.items())
+        self.assertEqual(2, len(replies))
+        values = {"Choose east": "向东", "Choose west": "向西"}
+        for request_id, data in reversed(replies):
+            bridge._apply_message(dict(type="translation", id=request_id, kind="menu",
+                                       context=data["context"], text=data["text"],
+                                       translation=values[data["text"]]))
+        self.assertEqual(["{i}向西{/i}", "向东 (F)"], [w.text[0] for w in widgets])
+
     def test_visible_menu_prediction_keeps_verified_capture_anchor(self):
         bridge, _, Widget, _ = self.setup_bridge(True)
         node = object()

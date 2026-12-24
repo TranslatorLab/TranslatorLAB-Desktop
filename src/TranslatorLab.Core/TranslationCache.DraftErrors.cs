@@ -30,6 +30,7 @@ internal sealed partial class TranslationCache
         switch (targetLanguage)
         {
             case "zh-CN" or "zh-TW":
+                if (kind == "menu" && CopiedChoiceAction(source, translation)) return true;
                 // "Forget it ever happened" is different from "pretend it never
                 // happened". Leave idiomatic 当作/就当/仿佛 and negative sources alone.
                 if (source.Contains("ever happened", StringComparison.OrdinalIgnoreCase)
@@ -91,6 +92,26 @@ internal sealed partial class TranslationCache
         return words.Count >= 5 && words.Select(w => w.Value).Distinct(StringComparer.OrdinalIgnoreCase).Count() >= 4
             && words.Count(w => w.Length > 1 && char.IsAsciiLetterUpper(w.Value[0])) <= 2;
     }
+
+    // Machine drafts only. Ignore styling, but never turn an identifier,
+    // speaker or keyboard shortcut into a player action.
+    private static bool CopiedChoiceAction(string source, string translation)
+    {
+        static string Action(string text)
+        {
+            int paren = text.AsSpan().IndexOfAny('(', '（');
+            if (paren >= 0) text = text[..paren];
+            if (text.Contains('{')) text = ChoiceStyle.Replace(text, "");
+            return text.Trim(' ','.','!','?','…');
+        }
+        var action = Action(source);
+        return action.ToLowerInvariant() is "yes" or "no" or "agree" or "refuse" or "accept" or "decline"
+            or "wait" or "leave" or "go back" or "stay" or "continue" or "cancel" or "ask" or "skip"
+            or "do nothing" or "try again" && action.Equals(Action(translation),StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static readonly Regex ChoiceStyle = new(@"\{/?(?:color|size|b|i|u)(?:=[^{}\r\n]{1,64})?\}",
+        RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
 
     // A full English clause copied into Chinese dialogue can pass both the
     // control check and a length minimum. Require positive sentence evidence,

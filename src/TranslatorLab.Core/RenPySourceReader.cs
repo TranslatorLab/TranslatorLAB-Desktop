@@ -117,7 +117,8 @@ internal static partial class RenPySourceReader
     internal static int Scan(Func<string?> readLine,string context,CancellationToken token,
         Action<string,string,string,int> emit,Action<string,int>? emitSystemButton=null,
         Action<int>? enterLabel=null, bool includeCharacterNames=false,
-        CharacterDefinitions? characterScope=null, string characterSource="", int characterOffset=0)
+        CharacterDefinitions? characterScope=null, string characterSource="", int characterOffset=0,
+        Action<int>? choiceMenu=null)
     {
         int skipped=0;
         HashSet<string>? sayLabels = null;
@@ -136,6 +137,8 @@ internal static partial class RenPySourceReader
         bool python=false,systemScreen=false;
         var modes=new Stack<(int Indent,string Separator)>();
         modes.Push((-1,"\n\n"));
+        var hover = new ScreenHover();
+        var menus = new Stack<(int Indent, int Line)>();
         foreach(var statement in ReadStatements(readLine,token))
         {
             var (n,indent,line,strings)=statement;
@@ -224,6 +227,11 @@ internal static partial class RenPySourceReader
                 ReadCalls();
             if(line.Length>16384){skipped++;continue;}
             if(indent<=screen)screen=-1;
+            while (menus.Count > 0 && indent <= menus.Peek().Indent) menus.Pop();
+            if (screen<0 && (line=="menu:" || line.StartsWith("menu ",StringComparison.Ordinal)
+                || line.StartsWith("menu(",StringComparison.Ordinal)) && line.EndsWith(':'))
+                menus.Push((indent,n));
+            if (includeCharacterNames) hover.Observe(statement,screen,context,initIndent>0 && initIndent==indent,emit,token);
             if (includeCharacterNames && characterScope != null && strings.Count != 0)
                 TrackScreenAlternatives(statement, screen >= 0, story, characterScope, characterSource, characterOffset, token);
             // Ren'Py labels may fall through to statements at the very same
@@ -232,15 +240,18 @@ internal static partial class RenPySourceReader
                line.StartsWith("init ",StringComparison.Ordinal) || line.StartsWith("translate ",StringComparison.Ordinal) ||
                line.StartsWith("testsuite ",StringComparison.Ordinal) || line.StartsWith("testcase ",StringComparison.Ordinal)))
                 story=false;
-            if(TryReadRenPyBlockName(line,"label",out var label))
+            // A screen label _("Message"): is a widget. A nested label inside
+            // an alternative is a jump target, not a boundary for its siblings.
+            if(screen<0 && TryReadRenPyBlockName(line,"label",out var label))
             {
                 context="label:"+label;
                 story=true;
-                enterLabel?.Invoke(n);
+                if (menus.Count == 0) enterLabel?.Invoke(n);
             }
             if(TryReadRenPyBlockName(line,"screen",out var screenName))context="screen:"+screenName;
             if(line.StartsWith("screen ",StringComparison.Ordinal))
             {
+                hover.BeginScreen();
                 screen=indent;
                 systemScreen=screenName is "navigation" or "main_menu" or "quick_menu" or "game_menu"
                     or "preferences" or "save" or "load" or "file_slots" or "history" or "help" or "about";
@@ -355,6 +366,8 @@ internal static partial class RenPySourceReader
             if(screen>=0 && m.Groups["marked"].Success && !literal.Raw &&
                 DecodeMarked(literal.Body) is { } decoded)
                 literal=literal with {Body=decoded,Raw=true};
+            if (kind=="menu")
+                choiceMenu?.Invoke(choice && menus.TryPeek(out var menu) ? menu.Line : 0);
             Emit(literal,kind,n,button);
             if (includeCharacterNames && story && kind == "dialogue" && actor == "\"\"" &&
                 strings[0] is { Raw:false, Triple:false } who && who.Offset == m.Groups["actor"].Index &&

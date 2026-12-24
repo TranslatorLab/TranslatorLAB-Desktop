@@ -557,6 +557,11 @@ init 999 python hide:
                 canonical = self._canonical_key_text(text)
                 if not value:
                     value = self.cache_by_text.get(kind + "\x1f" + canonical)
+                    # Keep unanimous independent contexts and explicit global
+                    # entries, but don't infer a branch from one other choice.
+                    if value and kind == "menu" and context and context != self._native_context():
+                        if len(self.cache_fallback_groups.get(canonical, {}).get("menu", {})) < 2:
+                            value = None
                 if not value and kind == "name":
                     identity = self._speaker_spelling_key(key, canonical)
                     spellings = self._speaker_spellings.get(identity)
@@ -566,7 +571,7 @@ init 999 python hide:
                             candidate = next(iter(values))
                             if self._simple_speaker_spelling(candidate):
                                 value = candidate
-                if not value and kind != "name":
+                if not value and kind not in ("name", "menu"):
                     value = self.cache_by_text.get("*\x1f" + canonical)
                 if not value and kind in ("menu", "dialogue"):
                     value = getattr(self, "_base_captions", {}).get((kind, canonical))
@@ -3708,6 +3713,11 @@ init 999 python hide:
             except Exception:
                 return False
 
+        @staticmethod
+        def _choice_action_matches(action, expected):
+            return expected is not None and (action is expected or (
+                isinstance(action, (_lt_python_list, tuple)) and any(item is expected for item in action)))
+
         def _screen_menu_binding_active(self, binding):
             scope = binding.get("called_screen")
             if scope is not None:
@@ -3719,8 +3729,13 @@ init 999 python hide:
                         and screen is not None and getattr(button, "_main", None) is widget
                         and getattr(button, "action", None) is binding["button_action"])
             metadata = binding.get("menu_metadata")
-            if not isinstance(metadata, _lt_python_dict):
+            if not isinstance(metadata, _lt_python_dict) or self._ambiguous_menu_source(metadata):
                 return False
+            if "button_ref" in binding:
+                button = binding["button_ref"]()
+                if (button is None or getattr(button, "_main", None) is not binding["ref"]()
+                        or not self._choice_action_matches(getattr(button, "action", None), metadata.get("action"))):
+                    return False
             entry = metadata.get("entry")
             items = metadata.get("items")
             position = metadata.get("position", -1)
@@ -3738,6 +3753,10 @@ init 999 python hide:
                 return False
             generation = self._ui_generation(widget, False)
             binding = self.ui_bindings.get(id(widget))
+            button = getattr(self, "_rendering_choice_button", None)
+            if button is not None and getattr(button, "_main", None) is not widget:
+                button = None
+            action = getattr(button, "action", None)
             if (binding is not None and binding.get("kind") == "menu"
                     and binding.get("generation") == generation
                     and binding.get("expected") == actual
@@ -3747,11 +3766,31 @@ init 999 python hide:
                 parameter = self._ui_current_parameter(widget)
                 candidates = []
                 reserved = False
+                decorations = {}
                 for metadata in self.menu_sources.values():
                     caption = metadata.get("visible_caption")
                     if not isinstance(caption, _lt_text_types):
                         continue
-                    if parameter != caption and actual != self._expand_translation(caption):
+                    owns_action = self._choice_action_matches(action, metadata.get("action"))
+                    # Ren'Py can render the HUD before the first choice button.
+                    # Use screen identity only when both displayables are known.
+                    scope = metadata.get("menu_scope")
+                    if not owns_action and scope is not None and (parameter == caption or actual == caption):
+                        owner = self._called_screen_displayable(scope)
+                        if owner is not None:
+                            try:
+                                current = renpy.display.screen.current_screen()
+                            except Exception:
+                                current = None
+                            if current is not None and current is not owner:
+                                continue
+                    if owns_action and actual != caption:
+                        extra = self._menu_caption_layers(actual).get(self._expand_translation(caption))
+                        if extra is not None:
+                            body, before, after = metadata.get("menu_decoration") or (caption, "", "")
+                            decorations[id(metadata)] = body, extra[0] + before, after + extra[1]
+                    if (parameter != caption and actual != self._expand_translation(caption)
+                            and id(metadata) not in decorations):
                         if parameter == metadata.get("source") or actual == metadata.get("source"):
                             reserved = True
                         continue
@@ -3761,6 +3800,8 @@ init 999 python hide:
                     reserved = True
                     if not metadata.get("screen_caption"):
                         continue
+                    if self._ambiguous_menu_source(metadata):
+                        return True
                     candidate = {"menu_metadata": metadata}
                     if self._screen_menu_binding_active(candidate):
                         candidates.append(metadata)
@@ -3773,15 +3814,41 @@ init 999 python hide:
                         except Exception:
                             return True
                     return False
+                # Prefer a real Button -> Text -> action association. An
+                # unrelated button can carry the same caption as a choice.
+                matched = [m for m in candidates if self._choice_action_matches(action, m.get("action"))]
+                if matched:
+                    candidates = matched
+                elif action is not None and self._cached_ui(actual) is not None:
+                    return False
                 identities = _lt_python_set((m["source"], m.get("context")) for m in candidates)
                 if len(identities) != 1:
                     return True
                 metadata = candidates[0]
+                if not matched and self.directory_mode:
+                    # A retained HUD label and a second ordinary Text on the
+                    # same screen should not steal a live choice's binding.
+                    if (binding is not None and binding.get("kind") == "ui"
+                            and binding.get("generation") == generation and binding.get("expected") == actual):
+                        return False
+                    owner = metadata.get("widget_ref")
+                    other = owner() if owner is not None else None
+                    if (other is not None and other is not widget
+                            and self.ui_bindings.get(id(other), {}).get("menu_metadata") is metadata
+                            and self._cached_ui(actual) is not None):
+                        return False
                 binding = self._register_ui_binding(widget, generation, metadata["source"], actual)
                 if binding is None:
                     return True
+                metadata["widget_ref"] = binding["ref"]
+                if matched:
+                    try:
+                        binding["button_ref"] = weakref.ref(button)
+                    except TypeError:
+                        pass
                 binding.update(kind="menu", context=metadata.get("context"),
                                node_id=metadata.get("node_id"), menu_metadata=metadata,
+                               menu_decoration=decorations.get(id(metadata), metadata.get("menu_decoration")),
                                stable_since=self._clock(), requested=False)
                 if not metadata.get("screen_captured"):
                     metadata["screen_captured"] = True
@@ -4071,7 +4138,8 @@ init 999 python hide:
                 display = self._menu_translation(source, translation,
                                                  binding["expected"] if binding.get("called_screen") is not None
                                                  else binding["menu_metadata"].get("visible_caption"),
-                                                 expand=binding.get("called_screen") is None)
+                                                 expand=binding.get("called_screen") is None,
+                                                 decoration=binding.get("menu_decoration"))
             else:
                 display = self._ui_display(source, translation, binding.get("expected"))
                 if display is not None and binding.get("speaker_style"):
@@ -4687,11 +4755,57 @@ init 999 python hide:
                 if not entries:
                     self.menu_waiting.pop(key, None)
 
+        @staticmethod
+        def _menu_caption_layers(caption):
+            # Screens may reorder or filter choices, then decorate the label.
+            # Strip only complete outside layers, preserving their exact order.
+            body, prefix, suffix = caption, "", ""
+            layers = {}
+            for unused in range(12):
+                control = re.search(r" \((?:F|R|S|B|I|disabled)\)\Z", body)
+                if control:
+                    suffix = control.group() + suffix
+                    body = body[:control.start()]
+                else:
+                    opening = re.match(
+                        r"^\{(b|i|u|s|color|font|size|outlinecolor)(?:=[^{}\[\]%\\\r\n]+)?\}",
+                        body, re.I)
+                    if not opening:
+                        break
+                    close = "{/" + opening.group(1).lower() + "}"
+                    if not body.lower().endswith(close):
+                        break
+                    inner = body[opening.end():-len(close)]
+                    if close in inner.lower():
+                        break
+                    prefix += opening.group()
+                    suffix = body[-len(close):] + suffix
+                    body = inner
+                if not body.strip():
+                    break
+                layers[body] = (prefix, suffix)
+            return layers
+
+        def _ambiguous_menu_source(self, metadata):
+            if not metadata.get("duplicate"):
+                return False
+            if metadata.get("different_sources"):
+                return True
+            # No verified action -> script index for these identical labels.
+            # Recheck after a cache reload, before applying any late response.
+            source = self._canonical_key_text(metadata["source"])
+            entries = getattr(self, "cache_fallback_groups", {}).get(source, {}).get("menu", {})
+            if len(_lt_python_set(v for _, v in entries.values())) > 1:
+                return True
+            return len(entries) < 2 and self._cache_key("menu", source) not in self.cache
+
         def _source_caption(self, entry, position=None, item_count=None):
             identity = id(entry)
             metadata = self.menu_sources.get(identity)
             if metadata is not None:
-                if self._visible_menu_caption(entry) == metadata.get("visible_caption"):
+                if (self._visible_menu_caption(entry) == metadata.get("visible_caption")
+                        and ("action" not in metadata or
+                             self._menu_entry_action(entry)[1] is metadata["action"])):
                     return metadata
                 self.menu_sources.pop(identity, None)
                 self._discard_menu_binding(identity)
@@ -4711,7 +4825,8 @@ init 999 python hide:
                         unused_nodes, index_by_identity = self._script_index()
                     except Exception:
                         pass
-                candidates = []
+                candidates, decorated = [], []
+                layers = self._menu_caption_layers(caption)
                 for index, item in enumerate(getattr(node, "items", ())):
                     try:
                         raw = item[0]
@@ -4720,23 +4835,33 @@ init 999 python hide:
                     if not isinstance(raw, _lt_text_types) or not raw:
                         continue
                     source = self._source_layer_menu_text(raw)
-                    if (raw == caption or self._expand_translation(raw) == caption
-                            or source == caption or self._expand_translation(source) == caption):
-                        candidates.append((index, source))
-                if not candidates and position is not None:
-                    raw_items = _lt_python_list(getattr(node, "items", ()))
-                    if item_count == len(raw_items) and 0 <= position < len(raw_items):
-                        try:
-                            raw = raw_items[position][0]
-                            if isinstance(raw, _lt_text_types) and raw:
-                                candidates.append((position, self._source_layer_menu_text(raw)))
-                        except Exception:
-                            pass
-                if len(candidates) == 1:
-                    index, raw = candidates[0]
+                    labels = [raw, source]
+                    if caption not in labels:
+                        labels.append(self._expand_translation(raw))
+                        if source != raw:
+                            labels.append(self._expand_translation(source))
+                    if caption in labels:
+                        candidates.append((index, source, None))
+                    elif layers:
+                        matches = [label for label in labels if label in layers]
+                        if matches:
+                            decorated.append((index, source, max(matches, key=len)))
+                # The number of entries is never evidence of their order.
+                # Prefer exact labels. An added shortcut may itself have
+                # been part of a different original label, so require uniqueness.
+                if not candidates:
+                    candidates = decorated
+                if candidates:
+                    index, raw, body = candidates[0]
+                    if body is not None:
+                        metadata["menu_decoration"] = (body,) + layers[body]
+                    metadata["source"] = raw
+                if len(candidates) > 1:
+                    metadata["duplicate"] = True
+                    metadata["different_sources"] = any(c[1:] != candidates[0][1:] for c in candidates[1:])
+                elif len(candidates) == 1:
                     node_id = self._node_id(node, index_by_identity, "#menu:" + str(index))
                     metadata.update({
-                        "source": raw,
                         "context": self._entry_context(node_id),
                         "node_id": node_id,
                         "branch_path": self._derive_path("current", "/menu:" + str(index)),
@@ -4756,7 +4881,8 @@ init 999 python hide:
                     pass
             return False, None
 
-        def _menu_translation(self, source, translation, visible_source=None, expand=True):
+        def _menu_translation(self, source, translation, visible_source=None, expand=True,
+                              decoration=None):
             expanded = self._expand_translation(translation) if expand else translation
             source_tags = self._ui_tag_signature(source)
             if source_tags is None or source_tags != self._ui_tag_signature(expanded):
@@ -4766,6 +4892,9 @@ init 999 python hide:
             value = self._display_text(expanded)
             controls = (" (F)", " (R)", " (S)", " (B)", " (I)", " (disabled)")
             control_source = visible_source if isinstance(visible_source, _lt_text_types) else source
+            prefix, suffix = "", ""
+            if decoration is not None:
+                control_source, prefix, suffix = decoration
             positions = []
             for token in controls:
                 offset = 0
@@ -4788,7 +4917,7 @@ init 999 python hide:
                 if fullwidth is not None:
                     value = value.replace(u" " + u"\uff08" + fullwidth + u"\uff09", "")
                     value = value.replace(u"\uff08" + fullwidth + u"\uff09", "")
-            return (value.rstrip() if required else value) + "".join(required)
+            return prefix + (value.rstrip() if required else value) + "".join(required) + suffix
 
         def _replace_menu_caption(self, items, position, entry, source, translation):
             if (
@@ -4800,7 +4929,9 @@ init 999 python hide:
             visible_source = self._visible_menu_caption(entry)
             if visible_source is None:
                 visible_source = source
-            display = self._menu_translation(source, translation, visible_source)
+            display = self._menu_translation(
+                source, translation, visible_source,
+                decoration=self.menu_sources.get(id(entry), {}).get("menu_decoration"))
             if display is None:
                 return entry, False
             replacement = entry
@@ -4848,7 +4979,7 @@ init 999 python hide:
                     self.menu_sources[id(replacement)] = metadata
             return replacement, changed
 
-        def _prepare_menu(self, items, screen_caption=False):
+        def _prepare_menu(self, items, screen_caption=False, screen_scope=None):
             if not self._native_language_active():
                 return items
             if not isinstance(items, (_lt_python_list, tuple)):
@@ -4868,8 +4999,10 @@ init 999 python hide:
                     # A caption may be a comparison key, resource name, or
                     # dictionary key in custom screens. Preserve it exactly;
                     # render hooks translate only a real visible Text widget.
-                    metadata.update(screen_caption=True, entry=entry, items=items,
+                    metadata.update(screen_caption=True, menu_scope=screen_scope, entry=entry, items=items,
                                     position=position, action=action)
+                    continue
+                if self._ambiguous_menu_source(metadata):
                     continue
                 already_seen = metadata is previous_metadata
                 source = metadata["source"]
@@ -4930,7 +5063,9 @@ init 999 python hide:
                 if positional:
                     items = args[1]
                 if bridge.menu_depth > 0 or items is not None:
-                    prepared = bridge._prepare_menu(items, screen_caption=True)
+                    name = kwargs.get("_tag") or (args[0] if args else kwargs.get("_screen_name"))
+                    scope = (name, kwargs.get("_layer")) if isinstance(name, _lt_text_types) and name else None
+                    prepared = bridge._prepare_menu(items, screen_caption=True, screen_scope=scope)
                     if prepared is not items:
                         if positional:
                             changed = _lt_python_list(args)
@@ -5028,7 +5163,14 @@ init 999 python hide:
                     bridge._observe_called_choice_button(button)
                 except Exception:
                     pass
-                return original(button, *args, **kwargs)
+                if not bridge.menu_sources:
+                    return original(button, *args, **kwargs)
+                previous = getattr(bridge, "_rendering_choice_button", None)
+                bridge._rendering_choice_button = button
+                try:
+                    return original(button, *args, **kwargs)
+                finally:
+                    bridge._rendering_choice_button = previous
 
             wrapped_render._en_cn_live_translator_choice_button = True
             return wrapped_render

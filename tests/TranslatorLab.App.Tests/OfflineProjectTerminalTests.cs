@@ -148,8 +148,10 @@ public sealed class OfflineProjectTerminalTests
         Assert.Equal(1, run.Calls);
     }
 
-    [Fact]
-    public async Task MixedChapterKeepsOldKeysIntactAndCountsOnlyNewMenuTranslation()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task MixedChapterKeepsOldKeysIntactAndCountsOnlyNewMenuTranslation(bool earlySuccess)
     {
         const string text = "Follow me home.";
         CatalogEntry[] rows = [Line(0, text), Line(1, text) with { Kind = "menu" }, Line(2, text)];
@@ -157,14 +159,23 @@ public sealed class OfflineProjectTerminalTests
         await using var run = new Session(rows, (inputs, _, complete, _, _, _) =>
         {
             sent = Assert.Single(inputs);
-            complete(0, [text, "跟我回家。", text], null);
+            if (sent.Contexts!=null)
+            {
+                Assert.Equal("choice",Assert.Single(sent.Contexts).Kind);
+                Assert.Equal(text,Assert.Single(sent.Texts));
+                complete(0,[earlySuccess ? "跟我回家。" : ""],null);
+            }
+            else complete(0, [text, "跟我回家。", text], null);
             return Task.CompletedTask;
         }, cached:1);
         var result = await run.End();
         Assert.NotNull(sent);
-        Assert.Equal(new[] { text, text, text }, sent.Texts);
-        Assert.Equal(new[] { 0, 2 }, sent.Known);
-        Assert.Equal(1, run.Calls);
+        if (!earlySuccess)
+        {
+            Assert.Equal(new[] { text, text, text }, sent.Texts);
+            Assert.Equal(new[] { 0, 2 }, sent.Known);
+        }
+        Assert.Equal(earlySuccess ? 1 : 3, run.Calls);
         Assert.Equal(2, result.TotalLines);
         Assert.Equal(2, result.CompletedLines);
         Assert.False(result.HasError);

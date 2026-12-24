@@ -35,7 +35,8 @@ public sealed class TranslationGroupDetailsCoreTests : IDisposable
         {
             history = tracker.Details("");
             Assert.Same(history,tracker.Details(""));
-            Assert.Equal(3,history.ReadLines(TranslationLineGroup.StoryLines).Total);
+            Assert.Equal(2,history.ReadLines(TranslationLineGroup.StoryLines).Total);
+            Assert.Equal(menu.Text,Assert.Single(history.ReadLines(TranslationLineGroup.Choices).Items).Source);
             Assert.Equal(0,history.ReadLines(TranslationLineGroup.Interface).Total);
             var before = history.ReadLines(TranslationLineGroup.StoryLines,chapter:1);
             Assert.Equal(4,before.Total);

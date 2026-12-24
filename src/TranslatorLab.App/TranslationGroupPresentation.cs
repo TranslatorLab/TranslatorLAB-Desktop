@@ -4,7 +4,7 @@ namespace TranslatorLab.App;
 
 // Summary rows only count verified translations. A per-chapter row can also
 // show a generation preview while the whole chapter is awaiting validation.
-public enum ProgressGroup { Interface, Names, Other, Chapters, StoryLines, Chapter }
+public enum ProgressGroup { Interface, Names, Choices, Other, Chapters, StoryLines, Chapter }
 
 public sealed record TranslationGroupRow(string Glyph, string Label, string Detail, string Count,
     double Ratio, string Percent, bool Failed, string Description)
@@ -18,7 +18,7 @@ internal static class TranslationGroupPresentation
 {
     internal static IReadOnlyList<TranslationGroupRow> Summary(TranslationGroupsSnapshot snapshot, string language)
     {
-        var result = new List<TranslationGroupRow>(5);
+        var result = new List<TranslationGroupRow>(6);
         void Add(ProgressGroup section, string glyph, string label, TranslationGroupCount group, string unit)
         {
             var known = snapshot.IsCatalogInitialized;
@@ -31,6 +31,7 @@ internal static class TranslationGroupPresentation
 
         Add(ProgressGroup.Names, "\uE77B", "角色名", snapshot.Names, "{0:N0} / {1:N0} 个");
         Add(ProgressGroup.Interface, "\uE8FD", "菜单与界面", snapshot.Interface, "{0:N0} / {1:N0} 行");
+        Add(ProgressGroup.Choices, "\uE8B3", "对话选项", snapshot.Choices, "{0:N0} / {1:N0} 个");
         if (snapshot.Other.Total > 0)
             Add(ProgressGroup.Other, "\uE8A5", "其他文本", snapshot.Other, "{0:N0} / {1:N0} 行");
         Add(ProgressGroup.Chapters, "\uE736", "剧情章节", snapshot.Chapters, "{0:N0} / {1:N0} 章");

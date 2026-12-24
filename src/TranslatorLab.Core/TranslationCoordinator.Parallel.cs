@@ -18,7 +18,8 @@ internal sealed partial class TranslationCoordinator
     private RollingSubmit? _submitRolling;
     internal bool CanGroupLocalWork => _submitRolling != null || _submitGroup != null;
 
-    private sealed record GroupJob(int Number, (CatalogEntry Entry, GameTranslationContext Context)[]? Ui = null);
+    private sealed record GroupJob(int Number, (CatalogEntry Entry, GameTranslationContext Context)[]? Ui = null,
+        bool Choice=false);
     private sealed record PreparedJob(GroupJob Job, OfflineChapterInput Input, ChapterLine[] Lines,
         OfflineUiPlan? Ui, int Bytes, ChapterReuse? Reuse = null);
 
@@ -191,7 +192,7 @@ internal sealed partial class TranslationCoordinator
     private bool MissingLine(CatalogEntry e, string layer)
     {
         var text = TextIdentity.Canonicalize(e.Text);
-        return !NativeLine(text) && !ChapterHit(e.Kind, layer, text, out _);
+        return !CatalogChoice.Verbatim(e) && !NativeLine(text) && !ChapterHit(e.Kind, layer, text, out _);
     }
 
     private PreparedJob PrepareGroupJob(GroupJob job, IReadOnlyList<int>? known, string layer)
@@ -211,7 +212,7 @@ internal sealed partial class TranslationCoordinator
         }
         else
         {
-            ui = PrepareGroupedUi(lines);
+            ui = PrepareGroupedUi(lines,job.Choice);
             input = ui.Input;
         }
         var size = input.Texts.Count == 0 ? 0 : OfflineWorkerClient.ChapterWireBytes(input);
@@ -257,10 +258,30 @@ internal sealed partial class TranslationCoordinator
         if (changes.Count > 0) ScheduleCacheSave();
     }
 
+    private static IEnumerable<GroupJob> ChoiceJobs(
+        (CatalogEntry Entry, GameTranslationContext Context)[] rows, int targetSize)
+    {
+        // Never split one known prompt merely to fill a slot. Legacy rows
+        // without a menu ID may share a slot, retaining their source order.
+        var batch=new List<(CatalogEntry Entry, GameTranslationContext Context)>(targetSize);
+        foreach (var group in rows.Select((row,i)=>(row,i)).GroupBy(x=>(
+            x.row.Entry.Source, Id:x.row.Entry.ChoiceMenu>0 ? x.row.Entry.ChoiceMenu : -1-x.i)))
+        {
+            if (batch.Count!=0 && batch.Count+group.Count()>targetSize)
+            {
+                yield return new GroupJob(-1,batch.ToArray(),true);
+                batch.Clear();
+            }
+            foreach (var item in group) batch.Add(item.row);
+        }
+        if (batch.Count!=0) yield return new GroupJob(-1,batch.ToArray(),true);
+    }
+
     internal async Task RunCatalogGroupsAsync(IEnumerable<int> chapters,
         IEnumerable<(CatalogEntry Entry, GameTranslationContext Context)> other, bool live,
         Action<int, IReadOnlyList<CatalogEntry>?> finished, CancellationToken token,
-        Action<OfflineChapterFailure>? chapterFailed = null)
+        Action<OfflineChapterFailure>? chapterFailed = null,
+        IEnumerable<(CatalogEntry Entry, GameTranslationContext Context)>? chapterChoices=null)
     {
         // A phase drains before the next one starts. Within a phase the
         // worker still receives a full rolling window, with independent slots.
@@ -273,7 +294,8 @@ internal sealed partial class TranslationCoordinator
             Task Submit((CatalogEntry Entry,GameTranslationContext Context)[] items, int size,
                 Action<int,IReadOnlyList<CatalogEntry>?> callback,Func<bool>? yieldAdmission) =>
                 speakers ? PrepareSpeakersAsync(items,live,callback,token,yieldAdmission,size)
-                    : RunGroupsAsync(items.Chunk(size).Select(batch=>new GroupJob(-1,batch)),
+                    : RunGroupsAsync(phase.Choice ? ChoiceJobs(items,size)
+                            : items.Chunk(size).Select(batch=>new GroupJob(-1,batch)),
                         live,callback,token,yieldAdmission:yieldAdmission);
             // Never spin on a short, rejected tail or double-count its first
             // attempt. One smaller pass isolates missing rows, keeping every
@@ -303,7 +325,7 @@ internal sealed partial class TranslationCoordinator
         // choices. The live producer may start at a later chapter or wrap.
         await CatalogSchedule.RunAsync(other, RunRows,
             () => RunGroupsAsync(chapters.Select(number => new GroupJob(number)),
-                live, finished, token, chapterFailed), _settings, token).ConfigureAwait(false);
+                live, finished, token, chapterFailed), _settings, token,chapterChoices).ConfigureAwait(false);
     }
 
     private async Task RunGroupsAsync(IEnumerable<GroupJob> jobs, bool live,
@@ -346,7 +368,9 @@ internal sealed partial class TranslationCoordinator
                     {
                         _failedChapters.TryAdd((job.Number, layer), Environment.TickCount64 + 30000);
                         chapterFailed?.Invoke(new(job.Number, _chapters[job.Number].Count, code));
-                        StatusChanged?.Invoke($"第 {job.Number+1} 章未完成，保留原文。{error}");
+                        StatusChanged?.Invoke(code == "CHAPTER_OUTPUT_REJECTED"
+                            ? $"第 {job.Number+1} 章重试后仍未通过译文或格式校验，已保留原文。可在章节明细中重试。"
+                            : $"第 {job.Number+1} 章未完成，保留原文。{error}");
                     }
                     active?.Finish(job.Number, ok);
                 }

@@ -1089,7 +1089,7 @@ internal sealed partial class TranslationRuntime : IAsyncDisposable
         coordinator.IndexTranslationGroups(entries, index, cancellationToken);
         var ordered = new List<(CatalogEntry Entry, GameTranslationContext Context)>();
         var admission = new CatalogAdmission(cache.UsesRenPySyntax);
-        var matchName = CatalogSchedule.MatchNameRoles(entries, settings, cancellationToken);
+        var matchRole = CatalogSchedule.MatchRoles(entries, settings, cancellationToken, coordinator.ChapterNumber);
         var scan = progress as InlineProgress;
         foreach (var source in index.Sources.OrderBy(source => preferredAnchor is not null
                      && string.Equals(source.Source, preferredAnchor.Batch.Source, StringComparison.OrdinalIgnoreCase) ? 0 : 1)
@@ -1108,7 +1108,7 @@ internal sealed partial class TranslationRuntime : IAsyncDisposable
                 scan?.Advance();
                 var entry = source.Entries[position] with { Text = TextIdentity.Canonicalize(source.Entries[position].Text) };
                 if (!admission.Admit(entry, entry.Text)) continue;
-                entry = matchName(entry);
+                entry = matchRole(entry);
                 if (coordinator.CanGroupLocalWork && coordinator.ChapterNumber(entry) >= 0)
                 {
                     // A story prompt already includes every line. Do not also
@@ -1139,7 +1139,7 @@ internal sealed partial class TranslationRuntime : IAsyncDisposable
             scan?.Advance();
             var text = TextIdentity.Canonicalize(entry.Text);
             if (!admission.Admit(entry, text)) continue;
-            var candidate = matchName(entry with { Text = text });
+            var candidate = matchRole(entry with { Text = text });
             ordered.Add((candidate, new GameTranslationContext(
                 Kind: CatalogSchedule.Role(candidate), Utterance: GameTranslationContext.Visible(text, GameTranslationContext.UtteranceCharacters))));
         }
@@ -1222,20 +1222,29 @@ internal sealed partial class TranslationRuntime : IAsyncDisposable
         if (coordinator.CanGroupLocalWork)
         {
             var byNumber = groups.ToDictionary(g => g.Key, g => g.Select(x => x.Entry).ToArray());
+            var preparedChoices = new HashSet<string>(StringComparer.Ordinal);
             void Finished(int number, IReadOnlyList<CatalogEntry>? ui)
             {
                 foreach (var entry in ui ?? byNumber[number])
                 {
+                    // A published option counts now. A rejected draft is only
+                    // final after the intact chapter has also had its turn.
+                    if (ui==null && entry.Kind=="menu" && preparedChoices.Contains(entry.Text)) continue;
+                    bool early = ui!=null && entry.Kind=="menu" && coordinator.ChapterNumber(entry)>=0;
                     if (CacheSatisfiesProvider(cache, coordinator.ConfiguredResultQuality, settings.SourceLanguage,
                         settings.TargetLanguage, entry.Kind, coordinator.NativeIdentityContext(entry.Kind), entry.Text))
+                    {
+                        if (early) preparedChoices.Add(entry.Text);
                         translated++;
-                    else failed++;
+                    }
+                    else if (!early) failed++;
                 }
                 ReportCatalogProgress(progress, ordered.Count, translated, cached, failed);
             }
             await coordinator.RunCatalogGroupsAsync(groups.Select(g => g.Key),
                 grouped[-1], liveSession,
-                Finished, cancellationToken, ChapterFailed).ConfigureAwait(false);
+                Finished, cancellationToken, ChapterFailed,
+                groups.SelectMany(g=>g).Where(row=>row.Entry.Kind=="menu")).ConfigureAwait(false);
             VerifyCompletedPass();
             return;
         }
@@ -1354,7 +1363,8 @@ internal sealed partial class TranslationRuntime : IAsyncDisposable
     {
         var uniqueEntries = new List<CatalogEntry>(catalogEntries.Count);
         var admission = new CatalogAdmission(cache.UsesRenPySyntax);
-        var matchName = CatalogSchedule.MatchNameRoles(catalogEntries, settings, cancellationToken);
+        var matchRole = CatalogSchedule.MatchRoles(catalogEntries, settings, cancellationToken,
+            coordinator.ChapterNumber, standaloneOnly:true);
         // Resolve untyped fallback literals after real runtime evidence.
         // Independent UI, menu, character and dialogue keys must each be
         // satisfied: the bridge does not reuse a name or dialogue as UI.
@@ -1379,7 +1389,7 @@ internal sealed partial class TranslationRuntime : IAsyncDisposable
 
             var kind = string.IsNullOrWhiteSpace(entry.Kind) ? "dialogue" : entry.Kind.Trim();
             var candidate = entry with { Kind = kind, Text = text };
-            if (admission.Admit(candidate, text)) uniqueEntries.Add(matchName(candidate));
+            if (admission.Admit(candidate, text)) uniqueEntries.Add(matchRole(candidate));
         }
 
         var total = uniqueEntries.Count;
@@ -1389,10 +1399,8 @@ internal sealed partial class TranslationRuntime : IAsyncDisposable
         var pending = new List<CatalogEntry>(total);
         // Visible requests still use the live queue. This is only the cold
         // inventory producer, including historical misses from previous runs.
-        static int Stage(CatalogEntry entry) => CatalogSchedule.Role(entry) switch
-        {
-            "name" => 0, "menu" or "ui" => 1, "dialogue" => 3, _ => 2,
-        };
+        static int Stage(CatalogEntry entry) => CatalogSchedule.OrderedRank(
+            CatalogChoice.IsChoice(entry) ? "choice" : CatalogSchedule.Role(entry));
         bool sequential = settings.SequentialTranslation;
         IEnumerable<CatalogEntry> Prioritize(IEnumerable<CatalogEntry> rows) => rows
             .OrderBy(entry => sequential ? Stage(entry) : 0)

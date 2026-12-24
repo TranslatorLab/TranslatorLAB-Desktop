@@ -374,7 +374,7 @@ def request_contexts(request, model, count):
             if context['scope'] not in ('game', 'article', 'comment', 'page') or context['kind'] not in ('prose', 'dialogue', 'choice', 'ui', 'name'):
                 raise ValueError('INPUT_LIMIT')
         elif (context['kind'] not in ('dialogue', 'menu', 'ui', 'name')
-              and not (profile == 'game-batch-v1' and context['kind'] == 'other')):
+              and not (profile == 'game-batch-v1' and context['kind'] in ('other','choice'))):
             raise ValueError('INPUT_LIMIT')
     return contexts
 
@@ -931,10 +931,19 @@ def chapter_grammar(texts, bounded=False, refs=None, chinese=False):
 
 # Fixed, single-line headings keep the numbered payload and output grammar aligned.
 _STORY_HINT = '剧情对白与旁白：结合全章，内心独白用角色口吻，保留编号和占位符。'
+
+def _story_hint(target):
+    if target in ('zh-CN','zh-TW'):
+        # A label alone can elicit a syntactically valid copy of the source.
+        return '将以下文本翻译为'+LANGUAGES[target]+'，注意只需要输出翻译后的结果，不要额外解释。保留编号和占位符。'
+    return _STORY_HINT
+
+
 _BATCH_HINTS = {
     'name': '角色名：专名译法统一，匿名角色如 Man、Men、Woman、Women 按身份和单复数意译，Thoughts 表示内心独白。保留编号和占位符。',
     'ui': '菜单与界面：按钮简短，术语统一，保留编号和占位符。',
     'menu': '菜单选项：动作简明，保留编号和占位符。',
+    'choice': '对话选项：各行是玩家可选择的回答或行动。保持第一人称、肯定与否定、数值增减和括号内的后果，不替玩家作答。保留编号和占位符。',
     'other': '其他游戏文本：忠实简洁，保留编号和占位符。',
     'dialogue': '剧情对白：内心独白用角色口吻，保留编号和占位符。',
 }
@@ -965,9 +974,9 @@ def chapter_request(texts, target, terms='', repair=(), known=None):
         # to silently shift the next answer onto the cached source.
         skip=set(known)
         pending=(t for i,t in enumerate(texts) if i not in skip)
-        return (_STORY_HINT+'上下文：\n'+'\n'.join(texts)+'\n'+LANGUAGES[target]+'：\n'
+        return (_story_hint(target)+'上下文：\n'+'\n'.join(texts)+'\n'+LANGUAGES[target]+'：\n'
                 +'\n'.join('%03d|%s'%(i,t) for i,t in enumerate(pending,1)))
-    direction = _STORY_HINT + LANGUAGES[target] + '：'
+    direction = _story_hint(target) + LANGUAGES[target] + '：'
     return direction+'\n'+'\n'.join('%03d|%s' % (i+1,t) for i,t in enumerate(texts))
 
 def shifted_chapter(texts,values):
@@ -1391,7 +1400,7 @@ def translate_chapter(backend,texts,target,terms,event,report,stream=None,known=
         0<len(skip)<=len(missing) and len(missing)>=12)
     kept=skip if compact else set()
     if kept:
-        source=_STORY_HINT+LANGUAGES[target]+'：\n'+'\n'.join('%03d|%s%s'%(i+1,'# ' if i in skip else '',s)for i,s in enumerate(texts))
+        source=_story_hint(target)+LANGUAGES[target]+'：\n'+'\n'.join('%03d|%s%s'%(i+1,'# ' if i in skip else '',s)for i,s in enumerate(texts))
         missing=['#' if i in skip else t for i,t in enumerate(texts)]
     grammar=chapter_grammar(missing,compact,kept,target in ('zh-CN','zh-TW'))
     output_source=('\n'.join('%03d|%s'%(i,t) for i,t in enumerate(missing,1)) if skip else None)
@@ -1417,7 +1426,12 @@ def translate_chapter(backend,texts,target,terms,event,report,stream=None,known=
     serial_limit=None
     for attempt in range(2):
         if event.is_set():raise TranslationCancelled()
-        text=source if not attempt else source.replace(LANGUAGES[target]+'：\n','→ '+target+'\n',1)
+        text=source
+        if attempt:
+            # Only change the instruction and language label. Keep all original
+            # lines, including context that happens to contain a language label.
+            header, body = source.rsplit(LANGUAGES[target]+'：\n',1)
+            text=_STORY_HINT+header[len(_story_hint(target)):]+'→ '+target+'\n'+body
         wire_grammar=grammar
         ids=None
         if compact:
@@ -1490,8 +1504,20 @@ _BATCH_MARKER = re.compile(r'ZXV[A-Z]|QX[0-9]+|__RPT_[0-9]+__|\[V[0-9]+\]|⟦[0-
 def game_batch_prompt(texts, contexts, source, target, retry=False):
     kinds = {ctx['kind'] for ctx in contexts}
     hint = _BATCH_HINTS.get(next(iter(kinds)), '') if len(kinds) == 1 else ''
+    if kinds == {'choice'} and not retry:
+        hint = '将以下对话选项翻译为'+LANGUAGES[target]+'，只输出译文。'+hint
     direction = hint + (('→ '+target) if retry else (LANGUAGES[target]+'：'))
     return '\n'.join([direction, *('%03d|%s' % (n,t) for n,t in enumerate(texts,1))])
+
+
+def copied_choice(text, value):
+    # Keep proper names and shortcuts legal. A copied player action, even
+    # with a translated parenthetical cost, is not a translated choice.
+    def action(s):
+        return re.split(r'\s*[(（]',_BATCH_MARKER.sub('',s),1)[0].strip(' .!?…').casefold()
+    original = action(text)
+    return original in {'yes','no','agree','refuse','accept','decline','wait','leave','go back',
+                        'stay','continue','cancel','ask','skip','do nothing','try again'} and original==action(value)
 
 
 def game_batch_rows(raw, texts, contexts, target, isolate_ui=False):
@@ -1520,9 +1546,10 @@ def game_batch_rows(raw, texts, contexts, target, isolate_ui=False):
                 or value.startswith('{"previous":') and not text.startswith('{"previous":')):
             error = 'INVALID_OUTPUT'
         elif (target_script_mismatch(text,value,target,kind)
-                or target in ('zh-CN','zh-TW') and kind in ('menu','ui') and copied_action(text,value)):
+                or target in ('zh-CN','zh-TW') and kind in ('menu','ui','choice')
+                and (copied_action(text,value) or kind=='choice' and copied_choice(text,value))):
             error = 'TARGET_LANGUAGE'
-        if isolate_ui and not error and target in ('zh-CN','zh-TW') and kind in ('menu','ui'):
+        if isolate_ui and not error and target in ('zh-CN','zh-TW') and kind in ('menu','ui','choice'):
             # English indefinite articles occasionally survive in front of an
             # otherwise fully translated Chinese noun phrase. Never strip a
             # key name, a variable, or an "A" grade.

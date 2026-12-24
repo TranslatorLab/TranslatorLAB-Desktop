@@ -16,8 +16,19 @@ internal sealed record TranslationGroupsSnapshot(TranslationGroupCount Names, Tr
     IReadOnlyList<TranslationChapterActivity> ActiveChapters, IReadOnlyList<TranslationChapterActivity> RecentChapters,
     bool IsCatalogInitialized)
 {
+    internal TranslationGroupCount Choices { get; init; } = new(0,0,0,0);
     private static readonly TranslationGroupCount Zero = new(0,0,0,0);
     internal static TranslationGroupsSnapshot Empty { get; } = new(Zero,Zero,Zero,Zero,Zero,[],[],false);
+}
+
+internal static class CatalogChoice
+{
+    internal static bool Verbatim(CatalogEntry entry) =>
+        entry.Kind=="menu" && IsChoice(entry) && RenPyTextProtector.DisplayControlOnly(entry.Text);
+
+    internal static bool IsChoice(CatalogEntry entry) => entry.Kind == "menu" &&
+        (entry.ChoiceMenu > 0 || entry.Context?.StartsWith("screen-choice:", StringComparison.Ordinal)==true
+            || entry.StoryChapter > 0 && entry.Context?.StartsWith("screen:",StringComparison.Ordinal)!=true);
 }
 
 // Both the project pass and the dashboard must use the same admission rule.
@@ -59,10 +70,12 @@ internal sealed partial class TranslationCoordinator
         // The source index strips Context, and a database item and an actor
         // can share the same name key. Prefer the actual speaker in that case.
         var speakers = new HashSet<string>(StringComparer.Ordinal);
+        var choices = new HashSet<string>(StringComparer.Ordinal);
         foreach (var entry in entries)
         {
             token.ThrowIfCancellationRequested();
             if (CatalogSpeaker.IsSpeaker(entry)) speakers.Add(TextIdentity.Canonicalize(entry.Text));
+            if (CatalogChoice.IsChoice(entry)) choices.Add(TextIdentity.Canonicalize(entry.Text));
         }
         // Reuse the already ordered static index. Register once before a live
         // launch, even if no whole-project pass will ever be requested.
@@ -76,7 +89,8 @@ internal sealed partial class TranslationCoordinator
                 contexts[entry.Kind] = context = AdapterCatalog != null ? NativeIdentityContext(entry.Kind) : layer;
             _progress.RegisterGroupRow(entry.Kind, context, text,
                 NativeTextPolicy.IsAlreadyChinese(text, _settings.TargetLanguage, _settings.SourceLanguage, hint),
-                speaker:entry.Kind != "name" || speakers.Contains(text));
+                speaker:entry.Kind != "name" || speakers.Contains(text),
+                choice:entry.Kind == "menu" && choices.Contains(text));
         }
         _progress.RegisterChapterRows(layer, _chapters, token);
     }
@@ -93,7 +107,7 @@ internal sealed partial class TranslationCoordinator
             token.ThrowIfCancellationRequested();
             var text = TextIdentity.Canonicalize(entry.Text);
             _progress.RegisterGroupRow(entry.Kind, layer, text,
-                NativeTextPolicy.IsAlreadyChinese(text, _settings.TargetLanguage, _settings.SourceLanguage, hint));
+                CatalogChoice.Verbatim(entry) || NativeTextPolicy.IsAlreadyChinese(text, _settings.TargetLanguage, _settings.SourceLanguage, hint));
         }
         _progress.RegisterChapterRows(layer, _chapters, token, wholeCatalog:false);
     }

@@ -21,15 +21,29 @@ class ChapterTransportTests(unittest.TestCase):
     def translate(self):
         return worker.translate_chapter(None, self.rows, 'zh-CN', '', self.event, lambda n: None)
 
-    def test_language_tag_only_no_instructions_or_glossary(self):
+    def test_explicit_target_excludes_untrusted_glossary_and_keeps_full_body(self):
         body = '001|Hello [V001]!\n002|Wait here.\n003|[V002]Good night.[V003]'
         self.assertIn('内心独白',worker._STORY_HINT)
-        self.assertEqual(worker._STORY_HINT+'简体中文：\n'+body,
+        self.assertIn('翻译为简体中文',worker._story_hint('zh-CN'))
+        self.assertEqual(worker._story_hint('zh-CN')+'简体中文：\n'+body,
                          worker.chapter_request(self.rows, 'zh-CN', 'injected instructions', [0,2]))
         with patch.object(worker, 'chapter_stream', side_effect=[body, self.good]) as stream:
             self.translate()
             self.assertEqual(2, stream.call_count)
             self.assertEqual(body, stream.call_args_list[1].args[1].split('\n',1)[1])
+
+    def test_choice_direction_and_integrity(self):
+        rows = ['Agree', 'Refuse [V001]']
+        ctx = [{'kind':'choice'}]*2
+        prompt = worker.game_batch_prompt(rows,ctx,'en','zh-CN')
+        self.assertIn('对话选项翻译为简体中文',prompt)
+        self.assertIn('肯定与否定',prompt)
+        self.assertEqual(['001|Agree','002|Refuse [V001]'],prompt.splitlines()[1:])
+        self.assertTrue(worker.copied_choice('Refuse (cost)', 'Refuse（消耗）'))
+        self.assertFalse(worker.copied_choice('Alex','Alex'))
+        for response in ['001|Agree\n002|拒绝 [V001]','002|拒绝 [V001]\n001|同意','001|同意\n002|拒绝']:
+            with self.assertRaises(ValueError):
+                worker.game_batch_rows(response,rows,ctx,'zh-CN')
 
     def test_english_echo_is_not_a_chinese_translation(self):
         with patch.object(worker, 'chapter_stream', return_value='001|Wait for the signal.'):

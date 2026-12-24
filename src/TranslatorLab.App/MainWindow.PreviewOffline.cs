@@ -32,11 +32,14 @@ public partial class MainWindow
             i <= 58 ? TranslationDetailStatus.Completed : i == 59 ? TranslationDetailStatus.Failed : TranslationDetailStatus.Pending)
             { CanCorrect = true }).ToArray();
         RenderTranslationGroups(new(new(4,4,1,0),new(28,24,20,0), new(0,0,0,0),
-            new(60,58,0,1),new(3,1,0,1),[],[],true),false,false);
+            new(60,58,0,1),new(3,1,0,1),[],[],true) { Choices = new(3,3,1,0) },false,false);
         BindDetails(SelectedProgressKey(),_selectedProject,null,TranslationGroupDetails.Preview(names,[],[],story,
             [new(1,58,58,58,false,TranslationDetailStatus.Completed),
              new(2,1,0,0,false,TranslationDetailStatus.Failed),
-             new(3,1,0,0,false,TranslationDetailStatus.Pending)]),false);
+             new(3,1,0,0,false,TranslationDetailStatus.Pending)],
+            [new(1,"menu","Ask Mira to wait","请米拉等一下",TranslationDetailStatus.Cached) { CanCorrect = true },
+             new(2,"menu","Take the last train","乘末班车",TranslationDetailStatus.Completed) { CanCorrect = true },
+             new(3,"menu","Stay at the station","留在车站",TranslationDetailStatus.Completed) { CanCorrect = true }]),false);
         async Task Shot(string name)
         {
             await _detailRead!;
@@ -52,6 +55,11 @@ public partial class MainWindow
         ExpandGroup(_groupRows[0].Row);
         AssertPreview($"collapse-{width}", _section == null && ComparisonPanel.Visibility == Visibility.Collapsed,
             "Clicking an open group closes it.");
+        ExpandGroup(_groupRows[2].Row);
+        await Shot("choices");
+        AssertPreview($"choices-{width}", _section==ProgressGroup.Choices && _lines.Count==3
+            && _lines[1].Translation=="乘末班车" && _lines[1].EditVisibility==Visibility.Visible,
+            "Dialogue choices expand separately after names and menus.");
         ExpandGroup(_groupRows.Single(x => x.Row.Group == ProgressGroup.Chapters).Row);
         await Shot("directory");
         AssertPreview($"directory-{width}", _directory.Count == 3 && _directory.Count(r => r.Row.Failed) == 1 &&
@@ -103,7 +111,7 @@ public partial class MainWindow
             var sampleGroups = new TranslationGroupsSnapshot(new(12, 12, 12, 0), new(28, 24, 20, 0),
                 new(0, 0, 0, 0), new(360, 96, 68, 0), new(10, 2, 1, 0),
                 [new(3, 44, 12, 32, false), new(4, 28, 10, 15, false), new(5, 56, 0, 9, false)],
-                [new(2, 31, 31, 31, false), new(1, 43, 43, 43, false)], true);
+                [new(2, 31, 31, 31, false), new(1, 43, 43, 43, false)], true) { Choices = new(12,9,3,0) };
             // Project and language history must be isolated even when the global
             // progress bar belongs to a different session.
             var key = SelectedProgressKey()!;
@@ -185,9 +193,9 @@ public partial class MainWindow
                     var prefix = $"offline-{language}-{width}-{step.Name}";
                     AssertPreview(prefix + "-groups", GroupProgressList.Visibility == Visibility.Visible
                         && ActivityLogView.Visibility == Visibility.Collapsed && ActivityReaderStatusTextBlock.Visibility == Visibility.Collapsed
-                        && GroupSummaryRows.ActualWidth > 200 && GroupSummaryRows.ActualHeight > 100 && _groupRows.Count == 4
-                        && _groupRows[1].Row.Label == UiText("菜单与界面") && _groupRows[0].Row.Label == UiText("角色名") && _groupRows[3].Row.Label == UiText("章内段落")
-                        && _groupRows[3].Row.Ratio == (running ? 26.6 : 0) && _chapterRows.Count == (running ? 5 : 0)
+                        && GroupSummaryRows.ActualWidth > 200 && GroupSummaryRows.ActualHeight > 100 && _groupRows.Count == 5
+                        && _groupRows[1].Row.Label == UiText("菜单与界面") && _groupRows[0].Row.Label == UiText("角色名") && _groupRows[2].Row.Label == UiText("对话选项") && _groupRows[4].Row.Label == UiText("章内段落")
+                        && _groupRows[4].Row.Ratio == (running ? 26.6 : 0) && _chapterRows.Count == (running ? 5 : 0)
                         && (!step.Priority || _chapterRows[0].Row.Label == UiText("第 {0:N0} 章", 4)),
                         "Project groups precede individual chapters. Priority affects the ordering, not verified totals.");
                     var offlineBounds = OfflinePreviewBounds(OfflineTranslationButton);

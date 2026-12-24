@@ -56,7 +56,7 @@ public sealed class SequentialTranslationTests : IAsyncDisposable
     [InlineData(false,false)]
     [InlineData(true,false)]
     [InlineData(true,true)]
-    public async Task NamesIncludingHistoryThenInterfaceThenOtherThenUnbrokenStory(bool live, bool anchored)
+    public async Task NamesIncludingHistoryThenInterfaceChoicesOtherThenUnbrokenStory(bool live, bool anchored)
     {
         var rows = Inventory();
         var phases = new List<string>();
@@ -68,12 +68,16 @@ public sealed class SequentialTranslationTests : IAsyncDisposable
             phases.Add(role);
             if (role == "name")
                 Assert.Equal(new[]{"Alice","Mira"},task.Texts.Order(StringComparer.Ordinal));
+            if (role == "choice") Assert.Equal("Wait here",Assert.Single(task.Texts));
             if (role == "story")
+            {
                 Assert.Equal(new[]{"The train leaves soon.","Wait here"},task.Texts);
+                Assert.Equal(new[]{1},task.Known);
+            }
             finish(0,task.Texts.Select(x=>x switch
             {
                 "Alice"=>"爱丽丝","Mira"=>"米拉","Options"=>"选项","Resume"=>"继续",
-                "Wait here"=>"等在这里","The train leaves soon."=>"火车就要开了。",_=>"取包裹。"
+                "Wait here"=>role=="story" ? "不应覆盖" : "等在这里","The train leaves soon."=>"火车就要开了。",_=>"取包裹。"
             }).ToArray(),null);
             return Task.CompletedTask;
         });
@@ -82,7 +86,9 @@ public sealed class SequentialTranslationTests : IAsyncDisposable
             Assert.True(new CatalogSourceBatchIndex(rows).TryResolveAnchor(rows[0].Kind,rows[0].Text,null,out anchor));
         await TranslationRuntime.PretranslateProjectAsync(rows,_coordinator,_cache,_settings,null,default,
             anchor,restrictToPreferredSourceSuffix:anchored,liveSession:live);
-        Assert.Equal(new[]{"name","menu","ui","other","story"},phases);
+        Assert.Equal(new[]{"name","menu","ui","choice","other","story"},phases);
+        Assert.True(_cache.TryGet("en","zh-CN","menu","","Wait here",out var choice));
+        Assert.Equal("等在这里",choice);
         Assert.Equal(rows.Length,_cache.Count);
     }
 
@@ -191,5 +197,155 @@ public sealed class SequentialTranslationTests : IAsyncDisposable
         await Assert.ThrowsAnyAsync<OperationCanceledException>(()=>
             TranslationRuntime.PretranslateProjectAsync(rows,_coordinator,_cache,_settings,null,stop.Token));
         Assert.Equal(1,calls);
+    }
+
+    private static CatalogEntry Choice(int line, int chapter, int menu, string text) =>
+        new("menu",text,"label:scene"+chapter,"game/paths.rpy","line:"+line)
+        { StoryChapter=chapter, ChoiceMenu=menu, StorySequence=line };
+
+    [Fact]
+    public async Task DistinctPromptsStayIntactAndRepeatedKeysKeepEveryPosition()
+    {
+        var a=Enumerable.Range(1,23).Select(i=>Choice(i+1,1,1,"Take route "+i)).ToArray();
+        CatalogEntry[] rows=[
+            Choice(1,1,0,"How will we reach the station?") with { Kind="dialogue" },
+            ..a,
+            Choice(25,2,0,"The return journey.") with { Kind="dialogue" },
+            Choice(26,2,25,"Take route 24"),
+            Choice(27,2,25,"Take route 1"),
+            Choice(28,2,25,"Take route 25")
+        ];
+        int calls=0;
+        _coordinator.AttachChapters(rows,_root,GameEngineKind.RenPy,submitGroup:(inputs,settings,done,_,_,_) =>
+        {
+            Assert.Equal(2,inputs.Count);
+            if (++calls==1)
+            {
+                var payload=OfflineWorkerClient.EncodeChapters("test",inputs,settings,false,true);
+                Assert.Contains("\"kind\":\"choice\"",payload);
+                Assert.All(inputs,x=>Assert.All(x.Contexts!,ctx=>Assert.Equal("choice",ctx.Kind)));
+                Assert.Equal(a.Select(x=>x.Text),inputs[0].Texts);
+                Assert.Equal(new[]{"Take route 24","Take route 25"},inputs[1].Texts);
+                for (int i=1;i>=0;i--) done(i,inputs[i].Texts.Select(x=>x.Replace("Take route ","走路线")).ToArray(),null);
+            }
+            else
+            {
+                Assert.All(inputs,x=>Assert.Null(x.Contexts));
+                Assert.Equal(rows.Take(24).Select(x=>x.Text),inputs[0].Texts);
+                Assert.Equal(rows.Skip(24).Select(x=>x.Text),inputs[1].Texts);
+                Assert.Equal(Enumerable.Range(1,23),inputs[0].Known);
+                Assert.Equal(new[]{1,2,3},inputs[1].Known);
+                done(1,["返程。","忽略","忽略","忽略"],null);
+                done(0,["怎么去车站？",..a.Select(_=>"忽略")],null);
+            }
+            return Task.CompletedTask;
+        });
+        await TranslationRuntime.PretranslateProjectAsync(rows,_coordinator,_cache,_settings,null,default);
+        Assert.Equal(2,calls);
+        Assert.Equal(27,_cache.Count);
+        Assert.True(_cache.TryGet("en","zh-CN","menu","","Take route 1",out var label));
+        Assert.Equal("走路线1",label);
+        Assert.Equal(2,_coordinator.TranslationGroups.Chapters.Completed);
+    }
+
+    [Fact]
+    public async Task ScreenChoicesStaySeparateFromButtonsAndAChoiceOnlyChapterStillSettles()
+    {
+        CatalogEntry[] rows=[
+            new("menu","Choose a seat","screen-choice:seating","game/screens.rpy","line:3"){ StoryChapter=-1 },
+            new("menu","Options","screen:main","game/screens.rpy","line:1"),
+            new("ui","Controls","screen:main","game/screens.rpy","line:2"),
+            Choice(8,1,7,"Keep walking"),
+            Choice(9,1,7,"Keep walking")
+        ];
+        var phases=new List<string>();
+        _coordinator.AttachChapters(rows,_root,GameEngineKind.RenPy,submitGroup:(inputs,_,done,_,_,_)=>
+        {
+            var task=Assert.Single(inputs);
+            var role=task.Contexts![0].Kind;
+            phases.Add(role);
+            if(role=="choice") Assert.Equal(new[]{"Choose a seat","Keep walking"},task.Texts);
+            done(0,task.Texts.Select(s=>s switch
+            {
+                "Options"=>"选项","Controls"=>"控制","Choose a seat"=>"选择座位",_=>"继续走"
+            }).ToArray(),null);
+            return Task.CompletedTask;
+        });
+        await TranslationRuntime.PretranslateProjectAsync(rows,_coordinator,_cache,_settings,null,default);
+        Assert.Equal(new[]{"menu","ui","choice"},phases);
+        Assert.Equal(4,_cache.Count);
+        Assert.Equal(1,_coordinator.TranslationGroups.Chapters.Completed);
+    }
+
+    [Fact]
+    public async Task RetryOnlyMissingOptionsThenKeepUnresolvedInTheirOriginalChapter()
+    {
+        CatalogEntry[] rows=[
+            Choice(1,1,0,"Will you stay?") with { Kind="dialogue" },
+            Choice(2,1,1,"Stay with [friend]"),Choice(3,1,1,"Leave at dawn"),Choice(4,1,1,"Wait outside")
+        ];
+        var calls=0;
+        _coordinator.AttachChapters(rows,_root,GameEngineKind.RenPy,submitGroup:(inputs,_,done,_,_,_) =>
+        {
+            var task=Assert.Single(inputs);
+            switch(++calls)
+            {
+                case 1:
+                    Assert.Equal(new[]{"Stay with [V001]","Leave at dawn","Wait outside"},task.Texts);
+                    done(0,["丢了标记","","在外面等"],null);
+                    break;
+                case 2:
+                    Assert.Equal(new[]{"Stay with [V001]","Leave at dawn"},task.Texts);
+                    done(0,["陪着[V001]",""],null);
+                    break;
+                default:
+                    Assert.Null(task.Contexts);
+                    Assert.Equal(new[]{"Will you stay?","Stay with [V001]","Leave at dawn","Wait outside"},task.Texts);
+                    Assert.Equal(new[]{1,3},task.Known);
+                    done(0,["你会留下吗？","不复写","黎明时离开","不复写"],null);
+                    break;
+            }
+            return Task.CompletedTask;
+        });
+        await TranslationRuntime.PretranslateProjectAsync(rows,_coordinator,_cache,_settings,null,default,
+            reportFailure:_=>Assert.Fail("Only final unresolved keys are failures."));
+        Assert.Equal(3,calls);
+        Assert.Equal(4,_cache.Count);
+        Assert.True(_cache.TryGet("en","zh-CN","menu","",rows[1].Text,out var corrected));
+        Assert.Equal("陪着[friend]",corrected);
+    }
+
+    [Fact]
+    public async Task DisablingDuringChoiceSubmissionDrainsTheWindowAndLeavesUnsubmittedKeysInTheChapter()
+    {
+        var slots=OfflineWorkerClient.InitialSlots;
+        var rows=Enumerable.Range(0,(slots+1)*24).Select(i=>Choice(i+2,1,1+i/24,"Route "+i)).ToArray();
+        var calls=0;
+        _coordinator.AttachChapters(rows,_root,GameEngineKind.RenPy,rolling:(inputs,_,done,_,_,_,refill)=>
+        {
+            if (++calls==1)
+            {
+                Assert.Equal(slots,inputs.Count);
+                _settings.SequentialTranslation=false;
+                for(int i=slots-1;i>=0;i--)
+                {
+                    Assert.All(inputs[i].Contexts!,c=>Assert.Equal("choice",c.Kind));
+                    done(i,inputs[i].Texts.Select(t=>t.Replace("Route ","路线")).ToArray(),null);
+                    Assert.Null(refill(slots));
+                }
+            }
+            else
+            {
+                var input=Assert.Single(inputs);
+                Assert.Null(input.Contexts);
+                Assert.Equal(rows.Select(x=>x.Text),input.Texts);
+                Assert.Equal(Enumerable.Range(0,slots*24),input.Known);
+                done(0,input.Texts.Select(t=>t.Replace("Route ","路径")).ToArray(),null);
+            }
+            return Task.CompletedTask;
+        });
+        await TranslationRuntime.PretranslateProjectAsync(rows,_coordinator,_cache,_settings,null,default);
+        Assert.Equal(2,calls);
+        Assert.Equal(rows.Length,_cache.Count);
     }
 }

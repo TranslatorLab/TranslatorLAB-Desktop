@@ -91,7 +91,7 @@ internal sealed partial class TranslationProgressTracker
             get
             {
                 lock (gate)
-                    return 2048L + state.Names.RetainedBytes + state.Interface.RetainedBytes +
+                    return 2048L + state.Names.RetainedBytes + state.Interface.RetainedBytes + state.Choices.RetainedBytes +
                         state.Other.RetainedBytes + state.Story.RetainedBytes + state.Chapters.RetainedBytes;
             }
         }
@@ -156,6 +156,7 @@ internal sealed partial class TranslationProgressTracker
                 {
                     TranslationLineGroup.Names => state.Names,
                     TranslationLineGroup.Interface => state.Interface,
+                    TranslationLineGroup.Choices => state.Choices,
                     TranslationLineGroup.Other => state.Other,
                     TranslationLineGroup.StoryLines => state.Story,
                     _ => null

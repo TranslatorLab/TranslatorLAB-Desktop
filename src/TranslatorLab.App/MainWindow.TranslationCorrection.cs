@@ -9,6 +9,7 @@ public partial class MainWindow
     {
         ProgressGroup.Names => TranslationLineGroup.Names,
         ProgressGroup.Interface => TranslationLineGroup.Interface,
+        ProgressGroup.Choices => TranslationLineGroup.Choices,
         ProgressGroup.Other => TranslationLineGroup.Other,
         _ => TranslationLineGroup.StoryLines
     };

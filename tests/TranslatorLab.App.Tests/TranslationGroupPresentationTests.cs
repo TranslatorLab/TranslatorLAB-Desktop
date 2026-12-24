@@ -4,21 +4,22 @@ public class TranslationGroupPresentationTests
 {
     private static TranslationGroupsSnapshot Sample => new(
         new(15,15,12,0), new(6,5,1,1), new(0,0,0,0), new(31033,31032,20000,1), new(23,20,19,1),
-        [new(22,90,10,58,false), new(21,20,8,11,true)], [new(23,8,5,5,false), new(20,21,21,21,false)], true);
+        [new(22,90,10,58,false), new(21,20,8,11,true)], [new(23,8,5,5,false), new(20,21,21,21,false)], true) { Choices = new(6,3,1,0) };
 
     [Fact]
     public void SummaryShowsVerifiedIdentityProgressSeparatelyFromChapterCounts()
     {
         var rows = TranslationGroupPresentation.Summary(Sample, "zh-Hans");
-        Assert.Equal(new[] { "角色名","菜单与界面","剧情章节","章内段落" }, rows.Select(r => r.Label));
+        Assert.Equal(new[] { "角色名","菜单与界面","对话选项","剧情章节","章内段落" }, rows.Select(r => r.Label));
         Assert.Equal("15 / 15 个", rows[0].Count);
         Assert.Contains("已载入 12 · 本次新增 3", rows[0].Description);
         Assert.Equal("100%", rows[0].Percent);
         Assert.True(rows[1].Failed);
         Assert.Contains("1 项未完成", rows[1].Detail);
-        Assert.Equal("20 / 23 章", rows[2].Count);
-        Assert.Equal("99.9%", rows[3].Percent);
-        Assert.Equal("31,032 / 31,033 行", rows[3].Count);
+        Assert.Equal("3 / 6 个",rows[2].Count);
+        Assert.Equal("20 / 23 章", rows[3].Count);
+        Assert.Equal("99.9%", rows[4].Percent);
+        Assert.Equal("31,032 / 31,033 行", rows[4].Count);
     }
 
     [Fact]
@@ -28,10 +29,10 @@ public class TranslationGroupPresentationTests
         Assert.All(unknown, r => { Assert.Equal("—", r.Percent); Assert.Equal("—", r.Count); });
         var catalog = TranslationGroupsSnapshot.Empty with { IsCatalogInitialized = true, Other = new(8,0,0,0) };
         var fresh = TranslationGroupPresentation.Summary(catalog, "zh-Hans");
-        Assert.Equal(5, fresh.Count);
+        Assert.Equal(6, fresh.Count);
         Assert.Equal("—", fresh[0].Percent);
-        Assert.Equal("其他文本", fresh[2].Label);
-        Assert.Equal("0%", fresh[2].Percent);
+        Assert.Equal("其他文本", fresh[3].Label);
+        Assert.Equal("0%", fresh[3].Percent);
     }
 
     [Fact]
