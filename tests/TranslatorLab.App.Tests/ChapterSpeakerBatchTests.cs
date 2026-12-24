@@ -98,6 +98,105 @@ public sealed class ChapterSpeakerBatchTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task ScannedDynamicActorsUseOneDeduplicatedNameBatchBeforeStory()
+    {
+        var rows=new List<CatalogEntry>();
+        GameTextCatalogScanner.ScanRenPyLines("""
+            default persistent.main = "Dorian"
+            define p = Character("[persistent.main]")
+            define sms = Character("[persistent.main] {image=message}")
+            define q = Character("[other]")
+            label start:
+                $ other = renpy.input("Enter name", default="DORIAN")
+                p "Welcome to the station."
+            """.Split('\n'),"game/actors.rpy","fixture",rows,default);
+        await Run(rows.ToArray(),input=>
+        {
+            if (input.Contexts!=null)
+            {
+                if (input.Contexts[0].Kind=="ui")
+                {
+                    Assert.Equal("Enter name",Assert.Single(input.Texts));
+                    return ["输入姓名"];
+                }
+                Assert.Equal("name",Assert.Single(input.Contexts).Kind);
+                Assert.Equal("Dorian",Assert.Single(input.Texts));
+                return ["多里安"];
+            }
+            Assert.Equal("Welcome to the station.",Assert.Single(input.Texts));
+            Assert.Equal("多里安",Read(Name("Dorian")));
+            Assert.Equal("多里安",Read(Name("DORIAN")));
+            return ["欢迎来到车站。"];
+        },warm:true);
+        Assert.Equal(3,_groups.Count);
+    }
+
+    [Fact]
+    public async Task DisplayOnlyAliasesShareANameBatchWithoutBecomingStoryTerms()
+    {
+        var first=Name("Nolan",context:"character-display");
+        var alias=Name("NOLAN",2,"character-display");
+        var line=Say("Nolan arrived.");
+        await Run([first,alias,line],input=>
+        {
+            if(input.Contexts!=null)
+            {
+                Assert.Equal("name",Assert.Single(input.Contexts).Kind);
+                Assert.Equal("Nolan",Assert.Single(input.Texts));
+                return ["诺兰"];
+            }
+            Assert.Equal(line.Text,Assert.Single(input.Texts));
+            Assert.Empty(input.Terms);
+            return ["诺兰到了。"];
+        },warm:true);
+        Assert.Equal(2,_groups.Count);
+        Assert.Equal(new[]{first,alias},_finished);
+        Assert.Equal("诺兰",Read(first));
+        Assert.Equal("诺兰",Read(alias));
+        Assert.Equal("诺兰到了。",Read(line));
+    }
+
+    [Fact]
+    public async Task CapturingADisplayLabelAtRuntimeDoesNotPromoteItToAProseTerm()
+    {
+        var first=Name("Nolan",context:"character-display");
+        var captured=Name("NOLAN",2,"renpy-speaker") with { Source="LiveTranslatorData/runtime-misses.tsv" };
+        var line=Say("Nolan arrived.");
+        await Run([captured,first,line],input=>
+        {
+            if(input.Contexts!=null)
+            {
+                Assert.Equal("NOLAN",Assert.Single(input.Texts));
+                return ["诺兰"];
+            }
+            Assert.Equal(line.Text,Assert.Single(input.Texts));
+            return ["诺兰到了。"];
+        },warm:true,live:true);
+        Assert.Equal(2,_groups.Count);
+        Assert.Equal(new[]{captured,first},_finished);
+        Assert.Equal("诺兰",Read(first));
+        Assert.Equal("诺兰",Read(captured));
+    }
+
+    [Fact]
+    public async Task NonReusableNameResultOnlySubmitsTheMissingSpellingAgain()
+    {
+        var first=Name("Nolan",context:"character-display");
+        var alias=Name("NOLAN",2,"character-display");
+        var line=Say("The train left.");
+        await Run([first,alias,line],input=>
+        {
+            if(input.Contexts==null) return ["列车开走了。"];
+            Assert.Equal("name",Assert.Single(input.Contexts).Kind);
+            return Assert.Single(input.Texts)=="Nolan" ? ["诺兰（队长）"] : ["诺兰"];
+        },warm:true);
+        Assert.Equal(3,_groups.Count);
+        Assert.Equal(new[]{first,alias},_finished);
+        Assert.Equal("诺兰（队长）",Read(first));
+        Assert.Equal("诺兰",Read(alias));
+    }
+
+    [Fact]
     public async Task AllSpeakerBatchesFinishBeforeTheFirstChapter()
     {
         var cast=Enumerable.Range(0,25).Select(i=>Name("Actor"+(char)('A'+i),i+1)).ToArray();

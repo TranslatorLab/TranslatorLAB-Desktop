@@ -274,6 +274,7 @@ init 999 python hide:
             result = {}
             groups = {}
             self.cache_fallback_groups = groups
+            self._speaker_spellings = {}
             self._base_captions = {}
             if not isinstance(entries, _lt_python_dict):
                 return result
@@ -311,6 +312,8 @@ init 999 python hide:
                 # particular, never expose them through the wildcard index.
                 if parts[2] == "shared_ui":
                     continue
+                if parts[2] == "name":
+                    self._index_speaker_spelling(key, text, value)
                 parsed.append((len(parts), parts[2], text, value))
                 group = groups.setdefault(text, {}).setdefault(parts[2], {})
                 group[key] = (len(parts), value)
@@ -519,17 +522,50 @@ init 999 python hide:
                 ))
             return "\x1e".join((self.source_language, self.target_language, kind, text))
 
+        @staticmethod
+        def _simple_speaker_spelling(text):
+            # No case folding of markup, expressions or multi-character
+            # expansions. A styled speaker will try its plain label separately.
+            return (isinstance(text, _lt_text_types) and 0 < len(text) <= 96
+                    and any(c.isalpha() for c in text)
+                    and all(c.isalnum() or c in u" -'\u2019.\u00b7\u30fb" for c in text))
+
+        def _speaker_spelling_key(self, key, text):
+            if not self._simple_speaker_spelling(text) or u"\u0131" in text:
+                return None
+            folded = text.upper()
+            if len(folded) != len(text):
+                return None
+            # Keep the exact source/target pair and native layer, including
+            # case-sensitive Base64. Never expose names to the wildcard index.
+            return key.rsplit("\x1e", 1)[0], folded
+
+        def _index_speaker_spelling(self, key, text, value):
+            identity = self._speaker_spelling_key(key, text)
+            if identity is not None:
+                self._speaker_spellings.setdefault(identity, {})[key] = value
+
         def _cached(self, kind, text, context=None):
             try:
                 self._report_native_language_state()
                 if not self._cache_context_in_native_scope(self._native_context(context)):
                     return None
-                value = self.cache.get(self._cache_key(kind, text, context))
+                key = self._cache_key(kind, text, context)
+                value = self.cache.get(key)
                 if not value and context:
                     value = self.cache.get(self._cache_key(kind, text))
                 canonical = self._canonical_key_text(text)
                 if not value:
                     value = self.cache_by_text.get(kind + "\x1f" + canonical)
+                if not value and kind == "name":
+                    identity = self._speaker_spelling_key(key, canonical)
+                    spellings = self._speaker_spellings.get(identity)
+                    if spellings:
+                        values = _lt_python_set(spellings.values())
+                        if len(values) == 1:
+                            candidate = next(iter(values))
+                            if self._simple_speaker_spelling(candidate):
+                                value = candidate
                 if not value and kind != "name":
                     value = self.cache_by_text.get("*\x1f" + canonical)
                 if not value and kind in ("menu", "dialogue"):
@@ -776,6 +812,8 @@ init 999 python hide:
                     by_kind = self.cache_fallback_groups.setdefault(canonical, {})
                     by_kind.setdefault(kind, {})[key] = (len(key.split("\x1e")), translation)
                     self._refresh_text_fallbacks(self.cache_by_text, canonical, by_kind)
+                    if kind == "name":
+                        self._index_speaker_spelling(key, canonical, translation)
                 output = self._canonical_key_text(translation)
                 if output and output != canonical:
                     self.ui_translation_outputs.add(output)
@@ -3768,6 +3806,24 @@ init 999 python hide:
             if (not isinstance(source, _lt_text_types) or not source or len(source) > 512
                     or "[" in source or "]" in source):
                 return None
+            # Inspect only the final text of the widget. Never resolve a GUI
+            # expression or load a font to infer what the game might display.
+            if source.startswith("{glitch="):
+                expanded = re.match(
+                    r"^(\{glitch=[0-9]{1,2}(?:\.[0-9]{1,3})?\}"
+                    r"\{color=#(?:[a-fA-F0-9]{6}|[a-fA-F0-9]{8})\}"
+                    r"\{font=(?:[A-Za-z_0-9 -]+/){0,8}[A-Za-z_0-9 -]+\.(?:[TtOo][Tt][Ff])\}"
+                    r"\{size=[1-9][0-9]{0,2}\})([^{}\r\n]+)(\{/glitch\})\Z", source)
+                if expanded and self._simple_speaker_spelling(expanded.group(2)):
+                    return expanded.group(2), expanded.group(1), expanded.group(3)
+                return None
+            # A few labels end italics immediately before the final parenthesis.
+            # Keep the pair in the plain lookup and remember the original end.
+            if source.startswith("{i}") and source.endswith("{/i})"):
+                first, sep, note = source[3:-5].partition("(")
+                if sep and self._simple_speaker_spelling(first) and self._simple_speaker_spelling(note):
+                    return first + sep + note + ")", "{i}", "{/i})"
+                return None
             # Some say screens begin the entire label with a single color
             # change and omit the close tag. Keep spacing and the full display
             # label, including joined speakers. Never infer individual names.
@@ -3778,7 +3834,28 @@ init 999 python hide:
                         and all(c.isalnum() or c in u" \t.-'\u2019\u00b7+/" for c in plain)):
                     end = opening.end() + len(plain)
                     return plain, source[:opening.end()], source[end:]
-            return self._ui_outer_style_alias(source) if source.startswith("{") else None
+            wrapped = self._ui_outer_style_alias(source) if source.startswith("{") else None
+            body, before, after = wrapped or (source, "", "")
+            # An inline icon at the end of a real speaker label is decoration.
+            # Only preserve a static identifier or a simple relative image path.
+            icon = re.search(
+                r"[ \t]*\{image=(?:[A-Za-z_][A-Za-z_0-9]{0,63}|"
+                r"(?:[A-Za-z_0-9-]+/){0,8}[A-Za-z_0-9-]+\.(?:png|jpe?g|webp))\}[ \t]*\Z",
+                body)
+            if not icon:
+                return wrapped
+            label = body[:icon.start()]
+            suffix = body[icon.start():] + after
+            if label.startswith("{"):
+                inner = self._ui_outer_style_alias(label)
+                if inner is None:
+                    return None
+                label, prefix, closing = inner
+                before += prefix
+                suffix = closing + suffix
+            if not label.strip() or any(c in label for c in u"{}%\r\n\\"):
+                return None
+            return label, before, suffix
 
         def _speaker_label(self, widget, source):
             # Roles are supplied by the actual say screen, not guessed from
@@ -3842,7 +3919,7 @@ init 999 python hide:
             plain, prefix, suffix = alias or (source, "", "")
             if not self._speaker_label(widget, plain):
                 return None
-            if prefix and suffix.strip():
+            if suffix.strip():
                 # Keep exact, valid styled entries ahead of an unstyled alias.
                 exact = self._cached("name", source)
                 if exact and self._ui_tag_signature(source) == self._ui_tag_signature(exact):
@@ -3918,7 +3995,7 @@ init 999 python hide:
                 if binding is None:
                     return
                 binding["kind"] = "name"
-                if prefix:
+                if prefix or suffix:
                     binding["speaker_style"] = prefix, suffix
                 location = source_hint or "renpy-speaker"
                 self._record_runtime_progress("name", label, None, location)
@@ -3999,6 +4076,13 @@ init 999 python hide:
                 display = self._ui_display(source, translation, binding.get("expected"))
                 if display is not None and binding.get("speaker_style"):
                     prefix, suffix = binding["speaker_style"]
+                    if suffix == "{/i})":
+                        # The translated pair can use full-width punctuation or
+                        # be absent altogether. Never invent a closing mark.
+                        suffix = "{/i}"
+                        if re.match(u"^[^()（）]+(?:\\([^()（）]+\\)|（[^()（）]+）)\\Z", display):
+                            display = display[:-1] + suffix + display[-1:]
+                            suffix = ""
                     display = prefix + display + suffix
             if widget is None or display is None or self.ui_text_original_set_text is None:
                 return False

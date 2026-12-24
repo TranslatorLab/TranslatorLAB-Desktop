@@ -82,6 +82,7 @@ internal static partial class RenPySourceReader
                 if (label.Length <= 96 && seen.Add((label,pair.Source,pair.Node)))
                     displayOnly(label,pair.Source,pair.Node);
             }
+            ResolveDisplayCandidates(displayOnly,seen,token);
         }
     }
 
@@ -116,6 +117,7 @@ internal static partial class RenPySourceReader
             value = decoded;
         if (bind) scope.Define(variable,value,source,node,advisory,
             expression.Length<=256 && PlainVariable.IsMatch(expression) ? expression : null);
+        if (bind && value == null) scope.InspectAssignment(line,source,node,definition:true);
         if (value != null || expression.Length > 4096 || line.Strings.Count > 24) return;
         bool dynamicName = expression.StartsWith("DynamicCharacter",StringComparison.Ordinal);
         if (dynamicName) expression = expression["Dynamic".Length..];
@@ -133,21 +135,26 @@ internal static partial class RenPySourceReader
         {
             var symbol = bare.Groups["symbol"].Value;
             var shape = "\"\"" + args[bare.Length..];
+            if (dynamicName && DisplayCharacterArguments.IsMatch(shape))
+                scope.UseTemplate("[" + symbol + "()]",source,node);
             if (!dynamicName && symbol.Length <= 256 && symbol is not ("True" or "False" or "None") &&
                 DisplayCharacterArguments.IsMatch(shape) && line.Strings.All(PlainCharacterString))
                 scope.Reference(symbol,"","",source,node,advisory || !StaticCharacterArguments.IsMatch(shape));
             return;
         }
         if (line.Strings.Count == 0 || !DisplayCharacterArguments.IsMatch(args) ||
-            !line.Strings.Skip(1).All(PlainCharacterString)) return;
+            !line.Strings.Skip(1).All(s => PlainCharacterString(s) || !s.Raw && !s.Triple && s.Body is "{i}" or "{/i}" or "{b}" or "{/b}")) return;
         var first = line.Strings[0];
         if (first.Raw || first.Triple || first.Quote is not ('\'' or '"') || first.Body.Length > 192 ||
             DecodeMarked(first.Body) is not { } template) return;
+        if (!dynamicName) scope.RememberActor(variable, template, source, node);
         if (dynamicName && PlainVariable.IsMatch(template))
         {
+            scope.UseTemplate("[" + template + "]",source,node);
             scope.Reference(template,"","",source,node,true);
             return;
         }
+        scope.UseTemplate(template,source,node);
         var match = LabelTemplate.Match(template);
         if (match.Success)
             scope.Reference(match.Groups["symbol"].Value,match.Groups["prefix"].Value,
@@ -164,7 +171,16 @@ internal static partial class RenPySourceReader
         if (!lines.MoveNext()) return;
         var statement = lines.Current;
         if (lines.MoveNext()) { scope.Define(variable,null,source,node); return; }
-        InspectCharacterDefinition(statement,scope,source,node,advisory);
+        if (variable.StartsWith("persistent.",StringComparison.Ordinal))
+            scope.InspectAssignment(statement,source,node,definition:true);
+        else if (variable.StartsWith("character.",StringComparison.Ordinal))
+        {
+            scope.InspectObjectBindings(variable+" = "+expression,source,node,token);
+            if (expression.TrimStart().StartsWith("Character",StringComparison.Ordinal))
+                InspectCharacterDefinition(statement with { Code = statement.Code.Remove(7,"character.".Length) },
+                    scope,source,node,advisory:true,bind:false);
+        }
+        else InspectCharacterDefinition(statement,scope,source,node,advisory);
     }
 
     // Some compiled games initialize a names table in an inert, guarded

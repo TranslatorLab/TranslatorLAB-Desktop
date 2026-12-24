@@ -2,7 +2,7 @@
 
 ## [⬇ 下载 Windows 版 · Download for Windows](https://github.com/TranslatorLab/TranslatorLAB-Desktop/releases/latest/download/TranslatorLAB-Windows-x64.zip)
 
-**免费 · Windows 10 / 11 x64 · ZIP 810 MB · v1.4.151**　[备用下载页 · Releases](https://github.com/TranslatorLab/TranslatorLAB-Desktop/releases/latest)
+**免费 · Windows 10 / 11 x64 · ZIP 810 MB · v1.4.152**　[备用下载页 · Releases](https://github.com/TranslatorLab/TranslatorLAB-Desktop/releases/latest)
 
 **游戏没有中文？选项看不懂，不知道下一步该选什么？** 用 TranslatorLAB 边玩边翻译剧情对白、分支选项和部分菜单。支持 F95Zone（F95）和 Steam 上常见的 Ren’Py、RPG Maker MV/MZ 等引擎。下载本地模型后即可离线翻译。
 
@@ -59,7 +59,11 @@ Extract the ZIP, open **`TranslatorLAB/TranslatorLAB.exe`** and choose your lang
 
 ## 可选的画面增强 · Optional DLSS5 visual enhancement
 
-**[1.4.151 更新说明 · Release notes](RELEASE_NOTES_v1.4.151.md)**
+**[1.4.152 更新说明 · Release notes](RELEASE_NOTES_v1.4.152.md)**
+
+**离线识别动态角色名。** 提前读取脚本里的候选称呼，合并重复姓名，并在带图标或字体样式的姓名栏中复用译名。
+
+**Dynamic speaker labels.** Collect script-defined names offline and reuse translations across repeated and styled labels.
 
 **分组对照与单章重试。** 打开分组查看原文和译文，按章节查看每行状态。可筛选翻译失败的章节并单独重试。
 
@@ -81,7 +85,7 @@ When translation is stopped, open **Edit → DLSS5 visual enhancement → Instal
 
 **旧版用户**　如果旧版无法自动更新，请将完整 ZIP 解压到新文件夹，保留原来的目录和资料库。If automatic updates are unavailable, extract the ZIP to a new folder and keep your existing installation and library.
 
-**检查后续更新** 打开「帮助 → 检查更新」。Getting an update? Open **Help → Check for updates**. [更新内容 · What's new](RELEASE_NOTES_v1.4.151.md)
+**检查后续更新** 打开「帮助 → 检查更新」。Getting an update? Open **Help → Check for updates**. [更新内容 · What's new](RELEASE_NOTES_v1.4.152.md)
 
 从 1.4.140 起，「帮助 → 检查更新」还能修复损坏的程序文件。下载中断后可以续传。 [Update and recovery guide](tools/RECOVERY.md)
 

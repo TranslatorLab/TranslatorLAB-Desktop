@@ -266,18 +266,14 @@ internal sealed partial class TranslationCoordinator
         // worker still receives a full rolling window, with independent slots.
         async Task RunRows((CatalogEntry Entry, GameTranslationContext Context)[] rows)
         {
-            if (CatalogSchedule.Role(rows[0].Entry) == "name" && CanReuseLocalRows && _speakerLabels.Count != 0)
+            if (CatalogSchedule.Role(rows[0].Entry) == "name" && _localChapter != null
+                && ConfiguredResultQuality == TranslationResultQuality.MachineDraft)
             {
-                var declared = rows.Where(i => IsDeclaredSpeaker(i.Entry)).ToArray();
-                if (declared.Length != 0)
-                {
-                    await PrepareSpeakersAsync(declared, live, finished, token).ConfigureAwait(false);
-                    rows = rows.Where(i => !IsDeclaredSpeaker(i.Entry)).ToArray();
-                }
+                await PrepareSpeakersAsync(rows, live, finished, token).ConfigureAwait(false);
+                return;
             }
-            if (rows.Length > 0)
-                await RunGroupsAsync(rows.Chunk(24).Select(batch => new GroupJob(-1, batch)),
-                    live, finished, token).ConfigureAwait(false);
+            await RunGroupsAsync(rows.Chunk(24).Select(batch => new GroupJob(-1, batch)),
+                live, finished, token).ConfigureAwait(false);
         }
 
         // The chapter index already orders source positions and embeds story

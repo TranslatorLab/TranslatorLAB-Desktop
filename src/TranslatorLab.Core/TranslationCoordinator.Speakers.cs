@@ -17,6 +17,12 @@ internal sealed partial class TranslationCoordinator
         _speakerWords.Clear();
         _speakerAttempts.Clear();
         if (!CanReuseLocalRows) return;
+        // A runtime capture of a display-only label still is not a character
+        // declaration. An explicit declaration below may override this hint.
+        var displayOnly = engine == GameEngineKind.RenPy
+            ? entries.Where(e => e.Kind == "name" && e.Context == "character-display")
+                .Select(e => TextIdentity.Canonicalize(e.Text)).ToHashSet(StringComparer.OrdinalIgnoreCase)
+            : null;
         foreach (var e in entries)
         {
             if (!CatalogSpeaker.IsSpeaker(e)) continue;
@@ -26,6 +32,7 @@ internal sealed partial class TranslationCoordinator
                 // matching UI button or an arbitrary name field is not proof.
                 GameEngineKind.RenPy => e.Context == "character"
                     || string.Equals(e.Source,"LiveTranslatorData/runtime-misses.tsv",StringComparison.OrdinalIgnoreCase)
+                        && !displayOnly!.Contains(TextIdentity.Canonicalize(e.Text))
                         && (e.Context == "renpy-speaker" || System.Text.RegularExpressions.Regex.IsMatch(
                             e.Context ?? "", @"\.rpyc?(?::[1-9][0-9]*)?\z",
                             System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant)),
@@ -45,32 +52,51 @@ internal sealed partial class TranslationCoordinator
     private bool MentionsSpeaker(string text) => _speakerWords.Count != 0 &&
         System.Text.RegularExpressions.Regex.Matches(text,@"[A-Za-z]+").Any(m=>_speakerWords.Contains(m.Value));
 
-    private bool IsDeclaredSpeaker(CatalogEntry e) => CatalogSpeaker.IsSpeaker(e) &&
-        _speakerLabels.ContainsKey(TextIdentity.Canonicalize(e.Text));
+    // All verified name rows share the name-box cache, including dynamic
+    // display labels. Only IndexSpeakers can admit a term into story prose.
+    private static string SpeakerBatchKey(CatalogEntry entry)
+    {
+        var text = TextIdentity.Canonicalize(entry.Text);
+        return TranslationCache.SimpleLabel(text) ? text.ToUpperInvariant() : text;
+    }
 
     private async Task PrepareSpeakersAsync((CatalogEntry Entry,GameTranslationContext Context)[] rows,
         bool live, Action<int,IReadOnlyList<CatalogEntry>?> finished, CancellationToken token)
     {
-        var aliases = rows.GroupBy(x => TextIdentity.Canonicalize(x.Entry.Text),StringComparer.OrdinalIgnoreCase)
-            .ToDictionary(g => g.Key, g => g.ToArray(),StringComparer.OrdinalIgnoreCase);
+        var aliases = rows.GroupBy(x => SpeakerBatchKey(x.Entry),StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g => g.ToArray(),StringComparer.Ordinal);
+        var separate = new List<(CatalogEntry Entry,GameTranslationContext Context)>();
+        var initialLayer = NativeIdentityContext("name");
         var jobs = aliases.Values.Select(group => group[0]).Chunk(24).Select(g => new GroupJob(-1,g));
         await RunGroupsAsync(jobs,live,(number,items) =>
         {
             var expanded = new List<CatalogEntry>();
             var layer=NativeIdentityContext("name");
             foreach (var e in items!)
-            foreach (var (entry,_) in aliases[TextIdentity.Canonicalize(e.Text)])
+            foreach (var row in aliases[SpeakerBatchKey(e)])
             {
+                var entry = row.Entry;
                 // Normal cache lookup materializes unambiguous spelling aliases.
                 if (!ChapterHit("name",layer,entry.Text,out _))
                 {
+                    // A non-simple result or conflicting existing edits cannot
+                    // seed an alias. Submit only the unserved spelling once.
+                    if (entry.Text != e.Text && ChapterHit("name",layer,e.Text,out _))
+                    {
+                        separate.Add(row);
+                        continue;
+                    }
                     MarkUnresolvedGroupRow(entry, layer);
-                    if (live) SpeakerAttempts(layer).Add(TextIdentity.Canonicalize(entry.Text));
+                    var text = TextIdentity.Canonicalize(entry.Text);
+                    if (live && _speakerLabels.ContainsKey(text)) SpeakerAttempts(layer).Add(text);
                 }
                 expanded.Add(entry);
             }
             finished(-1,expanded);
         },token).ConfigureAwait(false);
+        if (separate.Count > 0 && initialLayer == NativeIdentityContext("name"))
+            await RunGroupsAsync(separate.Chunk(24).Select(batch => new GroupJob(-1,batch)),
+                live, finished, token).ConfigureAwait(false);
     }
 
     private HashSet<string> SpeakerAttempts(string layer)

@@ -69,7 +69,9 @@ internal static class RenPyCompiledDialogue
         int operations=0, inspected=0;
         bool readDefinitions=includeCharacters || chatDefinitions!=null;
         var definitions = new List<(string Variable,string Expression,int Line,int Offset,bool Advisory)>();
-        var guarded = new List<(string Body,int Line)>();
+        var pythonBlocks = new List<(string Body,int Line)>();
+        var quotedTemplates = new Dictionary<string,int>(StringComparer.Ordinal);
+        int remainingPythonChars=8*1024*1024;
         int remainingDefinitionChars=4*1024*1024, remainingCharacterCalls=8192;
         InvalidDataException Bad()=>new("Unsupported or malformed Ren'Py AST.");
         object? Pop()
@@ -280,13 +282,13 @@ internal static class RenPyCompiledDialogue
                             Add(stat,"ui",fields.ScreenLine);
                     }
                     if(type.Module!="renpy.ast")break;
-                    if (includeCharacters && type.Name=="Python" && characterScope != null &&
+                    if (includeCharacters && type.Name is ("Python" or "EarlyPython") && characterScope != null &&
                         fields.Code is { Type: {Module:"renpy.ast",Name:"PyCode"}, Expression:string py } &&
-                        py.Length <= 16384 && py.Length <= remainingDefinitionChars && guarded.Count < 256 &&
-                        py.AsSpan().TrimStart().StartsWith("if not hasattr",StringComparison.Ordinal))
+                        !fields.CharacterStore && py.Length is >0 and <=131072 && py.Length <= remainingPythonChars &&
+                        pythonBlocks.Count < 32768 && (py.Contains('=') || py.Contains("def ",StringComparison.Ordinal)))
                     {
-                        guarded.Add((py,fields.Line));
-                        remainingDefinitionChars -= py.Length;
+                        pythonBlocks.Add((py,fields.Line));
+                        remainingPythonChars -= py.Length;
                     }
                     if(readDefinitions && (type.Name=="Define" || includeCharacters && type.Name=="Default") &&
                         fields is { Variable:string variable, Code: {Type:{Module:"renpy.ast", Name:"PyCode"},
@@ -304,8 +306,12 @@ internal static class RenPyCompiledDialogue
                             && expr.Length is >0 and <=16384 && expr.Length+variable.Length<=remainingDefinitionChars)
                         {
                             remainingDefinitionChars-=expr.Length+variable.Length;
-                            if (!fields.CharacterStore && characterScope != null && definitions.Count < 32768 && CharacterVariable.IsMatch(variable))
-                                definitions.Add((variable,expr,fields.Line,((Node)stack[^1]!).Offset,type.Name=="Default"));
+                            if (characterScope != null && definitions.Count < 32768 && CharacterVariable.IsMatch(variable)
+                                && (!fields.CharacterStore || fields.NamePrefix is null or "persistent"))
+                            {
+                                var symbol = fields.CharacterStore ? (fields.NamePrefix ?? "character")+"."+variable : variable;
+                                definitions.Add((symbol,expr,fields.Line,((Node)stack[^1]!).Offset,type.Name=="Default"));
+                            }
                             if(expr.AsSpan().TrimStart().StartsWith("Character",StringComparison.Ordinal)
                                 && CharacterVariable.IsMatch(variable))
                             {
@@ -328,6 +334,10 @@ internal static class RenPyCompiledDialogue
                     if(type.Name is "Say" or "TranslateSay")
                     {
                         Add(fields.Say,"dialogue",fields.Line);
+                        if (includeCharacters && characterScope!=null && fields.Say!=null &&
+                            fields.Speaker is { Length: >1 and <=512 } quoted && quoted.Contains('[') &&
+                            quotedTemplates.Count<8192)
+                            quotedTemplates.TryAdd(quoted,fields.Line);
                         if (fields.Say != null && fields.Speaker is { Length: > 1 and <= 512 } who &&
                             RenPySourceReader.CompiledSpeaker(who,fields.Line) is { } speaker &&
                             (sayLabels ??= new(StringComparer.Ordinal)).Add(speaker))
@@ -344,8 +354,17 @@ internal static class RenPyCompiledDialogue
                     AssignChapters(result,labels,token);
                     if (characterScope != null)
                     {
-                        foreach (var block in guarded)
+                        foreach (var (quoted,line) in quotedTemplates)
+                        {
+                            token.ThrowIfCancellationRequested();
+                            RenPySourceReader.CompiledSpeaker(quoted,line,characterScope,characterSource);
+                        }
+                        foreach (var block in pythonBlocks)
+                        {
+                            token.ThrowIfCancellationRequested();
                             RenPySourceReader.InspectCompiledDefaults(characterScope,block.Body,characterSource,block.Line,token);
+                            characterScope.InspectPython(block.Body,characterSource,block.Line,token);
+                        }
                         foreach (var definition in definitions)
                         {
                             token.ThrowIfCancellationRequested();

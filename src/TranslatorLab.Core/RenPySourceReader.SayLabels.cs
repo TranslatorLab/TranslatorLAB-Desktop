@@ -20,11 +20,11 @@ internal static partial class RenPySourceReader
         @"\A[uU]?(?<quoted>" + StringToken + @")\z",
         RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
 
-    internal static string? CompiledSpeaker(string expression, int line)
+    internal static string? CompiledSpeaker(string expression, int line, CharacterDefinitions? scope=null, string source="")
     {
         var match = SpeakerLiteral.Match(expression.Trim());
         return !match.Success ? null :
-            DisplaySpeaker(DecodeMarked(match.Groups["quoted"].Value[1..^1]), null, "", line);
+            DisplaySpeaker(DecodeMarked(match.Groups["quoted"].Value[1..^1]), scope, source, line);
     }
 
     internal static string? DisplaySpeaker(string? value, CharacterDefinitions? scope, string source, int line)
@@ -44,6 +44,8 @@ internal static partial class RenPySourceReader
         if (value.Length > 96 || !value.Any(char.IsLetter) ||
             value.Length > 40 && value.Count(c => c == ' ') > 6 ||
             value.Length > 24 && value.EndsWith('.') && value.Contains(". ",StringComparison.Ordinal)) return null;
+        if (scope != null && value.Contains('['))
+            scope.UseTemplate(value,source,$"line:{line}");
         if (scope != null && SpeakerPair.Match(value) is { Success:true } pair)
             scope.QuotedPair(pair.Groups[1].Value,pair.Groups[2].Value,pair.Groups[3].Value,source,$"line:{line}");
         return value.AsSpan().IndexOfAny("[]{}%\\\r\n\t") < 0 ? value : null;

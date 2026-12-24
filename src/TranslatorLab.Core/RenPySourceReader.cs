@@ -123,6 +123,15 @@ internal static partial class RenPySourceReader
         HashSet<string>? sayLabels = null;
         int block=-1,screen=-1,initIndent=-1;
         int initPythonIndent=-1;
+        StringBuilder? initBody = null;
+        int initLine=0,firstPythonLine=0;
+        bool insideInit=false;
+        void FinishInit()
+        {
+            if (initBody == null) return;
+            characterScope!.InspectPython(initBody.ToString(),characterSource,firstPythonLine,token,init:insideInit);
+            initBody = null;
+        }
         bool story=false,imageBlock=false;
         bool python=false,systemScreen=false;
         var modes=new Stack<(int Indent,string Separator)>();
@@ -140,6 +149,21 @@ internal static partial class RenPySourceReader
             {
                 if(python)
                 {
+                    if (initBody != null)
+                    {
+                        if (initBody.Length > 131072 || indent > 256 || statement.Code.Length > 131072)
+                            initBody = null;
+                        else
+                        {
+                            int gap=characterOffset+n-initLine;
+                            if (gap is >=0 and <131072)
+                            {
+                                initBody.Append('\n',gap).Append(' ',indent).Append(RestoreStatement(statement));
+                                initLine=characterOffset+n;
+                            }
+                            else initBody=null;
+                        }
+                    }
                     if (initPythonIndent == 0) initPythonIndent = indent;
                     if (initPythonIndent == indent) ReadInitCharacter(statement,emit);
                     if (initPythonIndent > 0 && characterScope != null && line.Contains("dayname",StringComparison.Ordinal))
@@ -149,15 +173,29 @@ internal static partial class RenPySourceReader
                 else if(imageBlock && line.StartsWith("Text(",StringComparison.Ordinal))ReadCalls(true);
                 continue;
             }
+            FinishInit();
             block=-1;
             imageBlock=line.StartsWith("image ",StringComparison.Ordinal) && line.EndsWith(':');
             if(line.StartsWith("init ",StringComparison.Ordinal) && InitScreen.Match(line) is {Success:true} init)
                 line=init.Groups["header"].Value;
             python=PythonBlock.IsMatch(line);
             initPythonIndent = includeCharacterNames && python && indent == 0 && PlainInitPython.IsMatch(line) ? 0 : -1;
+            insideInit=initPythonIndent==0;
+            if (includeCharacterNames && characterScope != null && (insideInit ||
+                story && screen<0 && line=="python:"))
+            {
+                initBody = new();
+                firstPythonLine = initLine = characterOffset + n + 1;
+            }
+            bool dollar = (story && screen<0 || initIndent>0 && indent==initIndent) && line.StartsWith("$ ",StringComparison.Ordinal);
+            if (includeCharacterNames && characterScope != null && screen < 0 &&
+                (dollar ||
+                 indent == 0 && (line.StartsWith("default persistent.",StringComparison.Ordinal) ||
+                                 line.StartsWith("define persistent.",StringComparison.Ordinal))))
+                characterScope.InspectAssignment(statement,characterSource,$"line:{characterOffset+n}",definition:!line.StartsWith('$'));
             if (includeCharacterNames && (line.StartsWith("define ", StringComparison.Ordinal) ||
                 line.StartsWith("default ",StringComparison.Ordinal) ||
-                story && screen < 0 && line.StartsWith("$ ",StringComparison.Ordinal)))
+                dollar))
             {
                 bool plain = indent == 0 || initIndent > 0 && indent == initIndent;
                 bool define = line.StartsWith("define ",StringComparison.Ordinal);
@@ -166,7 +204,11 @@ internal static partial class RenPySourceReader
                 var declaration = statement with
                 {
                     Indent = plain || story && screen < 0 ? 0 : indent,
-                    Code = define ? line : "define" + line[line.IndexOf(' ')..]
+                    Code = define ? line : "define" + line[line.IndexOf(' ')..],
+                    // String offsets refer to the projected code. Changing the
+                    // keyword length must not shift literals into adjacent args.
+                    Strings = define ? strings : strings.Select(value=>value with
+                        { Offset=value.Offset+6-line.IndexOf(' ') }).ToList()
                 };
                 if (characterScope != null && declaration.Indent == 0)
                     InspectCharacterDefinition(declaration,characterScope,characterSource,$"line:{characterOffset + n}",
@@ -316,6 +358,7 @@ internal static partial class RenPySourceReader
                 (sayLabels ??= new(StringComparer.Ordinal)).Add(speakerLabel))
                 emit(speakerLabel,"name","character-display",n);
         }
+        FinishInit();
         return skipped;
 
         void Emit(SourceString literal,string kind,int line,bool systemButton=false)
@@ -329,8 +372,8 @@ internal static partial class RenPySourceReader
         }
     }
 
-    private sealed record SourceString(int Offset, string Body, bool Raw, bool Triple, int Number, char Quote);
-    private sealed record LogicalLine(int Number, int Indent, string Code, List<SourceString> Strings);
+    internal sealed record SourceString(int Offset, string Body, bool Raw, bool Triple, int Number, char Quote);
+    internal sealed record LogicalLine(int Number, int Indent, string Code, List<SourceString> Strings);
 
     // Project only the statement shape for the grammar. Bodies are kept separately
     // so comments, quotes and brackets inside dialogue cannot change its structure.
