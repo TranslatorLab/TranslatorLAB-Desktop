@@ -72,17 +72,17 @@ static void Install(string root,string work,Stream input)
     if (length is <=0 or > 8_388_608) throw new InvalidDataException();
     var files=JsonSerializer.Deserialize<List<DeltaFile>>(reader.ReadBytes(length))!;
     var names=new HashSet<string>(StringComparer.OrdinalIgnoreCase){Ownership};
-    var actions=new List<(string target,string? before,string? after,string staged,string backup)>();
+    var actions=new List<RecoveryInstall.ActionRow>();
     byte[] block=new byte[8192];
     foreach(var f in files)
     {
         if (!names.Add(f.Path) || f.Length<0) throw new InvalidDataException();
         var target=Safe(root,f.Path);
-        if ((File.Exists(target)?Hash(target):null)!=f.Old) throw new IOException("Local file changed: "+f.Path);
+        if (RecoveryInstall.Existing(target,f.Path)!=f.Old) throw new IOException("Local file changed: "+f.Path);
         var staged=Path.Combine(work,actions.Count+".new");
-        actions.Add((target,f.Old,f.New,staged,staged+".bak"));
+        actions.Add(new(f.Path,f.Old,f.New,Path.GetFileName(staged)));
         if (f.New==null) continue;
-        using(var old=f.Old==null?null:File.OpenRead(target))
+        using(var old=f.Old==null?null:RecoveryInstall.OpenSource(root,f.Path))
         using(var output=new FileStream(staged,FileMode.CreateNew,FileAccess.Write))
         {
             while(output.Length<f.Length)
@@ -100,46 +100,19 @@ static void Install(string root,string work,Stream input)
             }
             output.Flush(true);
         }
-        if(Hash(staged)!=f.New) throw new InvalidDataException("Reconstruction failed: "+f.Path);
+        if(RecoveryInstall.Existing(staged,f.Path)!=f.New) throw new InvalidDataException("Reconstruction failed: "+f.Path);
     }
     if(reader.BaseStream.ReadByte()!=-1) throw new InvalidDataException();
-    var index=actions.Single(x=>x.target==Safe(root,Checksums));
+    var index=actions.Single(x=>x.Name==Checksums);
     var owned=Safe(root,Ownership);
     if(File.Exists(owned))
     {
-        var rows=File.ReadLines(index.staged).Select(line=>new {path=line[66..].Replace('/','\\'),sha256=line[..64].ToUpperInvariant()}).ToList();
-        rows.Add(new {path=Checksums.Replace('/','\\'),sha256=index.after!.ToUpperInvariant()});
+        var rows=File.ReadLines(Safe(work,index.Stage)).Select(line=>new {path=line[66..].Replace('/','\\'),sha256=line[..64].ToUpperInvariant()}).ToList();
+        rows.Add(new {path=Checksums.Replace('/','\\'),sha256=index.After!.ToUpperInvariant()});
         var next=Path.Combine(work,"owned.new");
         File.WriteAllBytes(next,JsonSerializer.SerializeToUtf8Bytes(new {files=rows,updatedAt=DateTime.UtcNow,schemaVersion=1}));
-        actions.Add((owned,Hash(owned),Hash(next),next,next+".bak"));
+        actions.Add(new(Ownership,Hash(owned),Hash(next),"owned.new"));
     }
-    File.WriteAllLines(Path.Combine(work,"plan.txt"),actions.Select(x=>x.target));
-    int done=0;
-    try
-    {
-        foreach(var a in actions)
-        {
-            if ((File.Exists(a.target)?Hash(a.target):null)!=a.before) throw new IOException("Concurrent change: "+a.target);
-            Directory.CreateDirectory(Path.GetDirectoryName(a.target)!);
-            if(a.before==null) File.Move(a.staged,a.target);
-            else if(a.after==null) File.Move(a.target,a.backup);
-            else File.Replace(a.staged,a.target,a.backup,true);
-            done++;
-        }
-    }
-    catch(Exception failure)
-    {
-        var errors=new List<Exception>{failure};
-        foreach(var a in actions.Take(done).Reverse())
-        {
-            try
-            {
-                if(a.before==null) File.Delete(a.target);
-                else File.Move(a.backup,a.target,true);
-            }
-            catch(Exception rollback){errors.Add(rollback);}
-        }
-        if(errors.Count>1) throw new AggregateException(errors);
-        throw;
-    }
+    File.WriteAllLines(Path.Combine(work,"plan.txt"),actions.Select(x=>Safe(root,x.Name)));
+    RecoveryInstall.CommitFiles(root,work,actions.ToArray());
 }

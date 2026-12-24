@@ -165,7 +165,7 @@ public partial class MainWindow
 
     private void InitializeActivityWorkspace()
     {
-        GroupSummaryRows.ItemsSource = _groupRows;
+        GroupProgressList.SizeChanged += (_, _) => ResizeComparison();
         GroupProgressList.ItemsSource = _chapterRows;
         ActivityList.ItemsSource = _visibleActivity;
         _activityViewportFollower = new LogViewportFollower(ActivityList,

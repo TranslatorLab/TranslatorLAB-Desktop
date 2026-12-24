@@ -94,7 +94,13 @@ internal static partial class RenPySourceReader
             if (label.Length==0) return;
             if (label[0]!='[') AddCandidate(variable,label,source,node);
             else if (SpeakerSlot.Match(label) is { Success:true } slot && slot.Length==label.Length)
-                Link(variable,slot.Groups["key"].Value);
+            {
+                var reference = Key(slot.Groups["key"].Value);
+                Link(variable,reference);
+                var actor = Key(variable);
+                if (_actorReferences.Count<8192 && !_actorReferences.TryAdd(actor,reference) && _actorReferences[actor]!=reference)
+                    _actorReferences[actor]=null;
+            }
         }
 
         internal void UseTemplate(string template,string source,string node)

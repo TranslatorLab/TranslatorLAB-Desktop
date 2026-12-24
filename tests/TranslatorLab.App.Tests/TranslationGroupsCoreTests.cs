@@ -132,6 +132,7 @@ public sealed class TranslationGroupsCoreTests : IAsyncDisposable
     [Fact]
     public async Task PartialInterfaceResultsAndNameAliasesCountOnlyPublishedEntries()
     {
+        _settings.SequentialTranslation=false;
         var name = Row("Nolan",1,kind:"name") with { Context="character" };
         var rows = new[]{name,name with { Text="NOLAN", Node="line:2" },
             Row("Read the notes",3,kind:"ui"),Row("Find the ledger",4,kind:"ui")};

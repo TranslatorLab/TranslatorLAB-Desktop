@@ -14,10 +14,10 @@ public partial class MainWindow
     {
         TranslationLineDetail[] names =
         [
-            new(1,"name","Mira","米拉",TranslationDetailStatus.Cached),
-            new(2,"name","Mira’s Thoughts","米拉的心声",TranslationDetailStatus.Completed),
-            new(3,"name","Man","男人",TranslationDetailStatus.Completed),
-            new(4,"name","Women","女人们",TranslationDetailStatus.Completed)
+            new(1,"name","Mira","米拉",TranslationDetailStatus.Cached) { CanCorrect = true, IsCorrected = true },
+            new(2,"name","Mira’s Thoughts","米拉的心声",TranslationDetailStatus.Completed) { CanCorrect = true },
+            new(3,"name","Man","男人",TranslationDetailStatus.Completed) { CanCorrect = true },
+            new(4,"name","Women","女人们",TranslationDetailStatus.Completed) { CanCorrect = true }
         ];
         (string Source, string Target)[] sample =
         [
@@ -29,7 +29,10 @@ public partial class MainWindow
         ];
         var story = Enumerable.Range(1,60).Select(i => new TranslationLineDetail(i,"dialogue",
             sample[(i-1)%8].Source,i <= 58 ? sample[(i-1)%8].Target : "",
-            i <= 58 ? TranslationDetailStatus.Completed : i == 59 ? TranslationDetailStatus.Failed : TranslationDetailStatus.Pending)).ToArray();
+            i <= 58 ? TranslationDetailStatus.Completed : i == 59 ? TranslationDetailStatus.Failed : TranslationDetailStatus.Pending)
+            { CanCorrect = true }).ToArray();
+        RenderTranslationGroups(new(new(4,4,1,0),new(28,24,20,0), new(0,0,0,0),
+            new(60,58,0,1),new(3,1,0,1),[],[],true),false,false);
         BindDetails(SelectedProgressKey(),_selectedProject,null,TranslationGroupDetails.Preview(names,[],[],story,
             [new(1,58,58,58,false,TranslationDetailStatus.Completed),
              new(2,1,0,0,false,TranslationDetailStatus.Failed),
@@ -43,6 +46,12 @@ public partial class MainWindow
         ExpandGroup(_groupRows.Single(x => x.Row.Group == ProgressGroup.Names).Row);
         await Shot("names");
         AssertPreview($"names-{width}", _lines.Count == 4 && _lines[3].Translation == "女人们", "Names and translations stay paired.");
+        AssertPreview($"review-{width}", _lines[0].EditVisibility == Visibility.Visible && _lines[0].Status == UiText("已校对")
+            && GroupProgressList.Visibility == Visibility.Visible && ComparisonPanel.Visibility == Visibility.Visible,
+            "Corrections are visible inline with group progress.");
+        ExpandGroup(_groupRows[0].Row);
+        AssertPreview($"collapse-{width}", _section == null && ComparisonPanel.Visibility == Visibility.Collapsed,
+            "Clicking an open group closes it.");
         ExpandGroup(_groupRows.Single(x => x.Row.Group == ProgressGroup.Chapters).Row);
         await Shot("directory");
         AssertPreview($"directory-{width}", _directory.Count == 3 && _directory.Count(r => r.Row.Failed) == 1 &&
@@ -100,7 +109,7 @@ public partial class MainWindow
             var key = SelectedProgressKey()!;
             _progressHistory[key] = new(sample, Groups: sampleGroups);
             UpdateGroupWorkspace();
-            AssertPreview("groups-history", _groupRows[1].Row.Ratio == 100 && _chapterRows.Count == 2,
+            AssertPreview("groups-history", _groupRows[0].Row.Ratio == 100 && _chapterRows.Count == 2,
                 "Stopped projects show validated counts and recent results, without live slots.");
             var oldLanguage = SelectedTag(TargetLanguageComboBox, "zh-CN");
             SelectByTag(TargetLanguageComboBox, oldLanguage == "ru" ? "zh-CN" : "ru", oldLanguage);
@@ -133,7 +142,7 @@ public partial class MainWindow
                 }
             }
             await SelectPreviewProjectAsync(PreviewAuroraId);
-            AssertPreview("groups-return", _groupRows[1].Row.Ratio == 100 && QueueGroupsTab.Visibility == Visibility.Collapsed,
+            AssertPreview("groups-return", _groupRows[0].Row.Ratio == 100 && QueueGroupsTab.Visibility == Visibility.Collapsed,
                 "Switching back restores the exact project and language history.");
             _progressHistory.Remove(key);
             UpdateGroupWorkspace();
@@ -177,7 +186,7 @@ public partial class MainWindow
                     AssertPreview(prefix + "-groups", GroupProgressList.Visibility == Visibility.Visible
                         && ActivityLogView.Visibility == Visibility.Collapsed && ActivityReaderStatusTextBlock.Visibility == Visibility.Collapsed
                         && GroupSummaryRows.ActualWidth > 200 && GroupSummaryRows.ActualHeight > 100 && _groupRows.Count == 4
-                        && _groupRows[0].Row.Label == UiText("菜单与界面") && _groupRows[1].Row.Label == UiText("角色名") && _groupRows[3].Row.Label == UiText("章内段落")
+                        && _groupRows[1].Row.Label == UiText("菜单与界面") && _groupRows[0].Row.Label == UiText("角色名") && _groupRows[3].Row.Label == UiText("章内段落")
                         && _groupRows[3].Row.Ratio == (running ? 26.6 : 0) && _chapterRows.Count == (running ? 5 : 0)
                         && (!step.Priority || _chapterRows[0].Row.Label == UiText("第 {0:N0} 章", 4)),
                         "Project groups precede individual chapters. Priority affects the ordering, not verified totals.");

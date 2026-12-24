@@ -133,14 +133,16 @@ public sealed class GroupedUiIsolationTests
         Assert.Throws<TranslationProviderException>(()=>plan.Restore(["QX71号门","帮助"]));
     }
 
-    [Fact]
-    public async Task OneCompleteBatchOfTwentyFourPublishesTwentyThreeValidItems()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OneCompleteBatchOfTwentyFourPublishesTwentyThreeValidItems(bool sequential)
     {
         var dir=Directory.CreateTempSubdirectory("ui-isolation-");
         try
         {
             var rows=Enumerable.Range(0,24).Select(i=>Entry($"Switch {i}","compiled-marked") with { Node=$"pickle@0x{i:X}" }).ToArray();
-            var settings=new AppSettings { WorkerParallelism=1 };
+            var settings=new AppSettings { WorkerParallelism=1,SequentialTranslation=sequential };
             var cache=new TranslationCache(Path.Combine(dir.FullName,"cache.json"),new RenPyNativeTranslationStore(dir.FullName,"en","zh-CN"));
             await using var coordinator=new TranslationCoordinator(cache,new ResilientTranslationProvider(
                 new OfflineTranslationProvider(Path.Combine(dir.FullName,"no-runtime"))),settings);
@@ -149,12 +151,13 @@ public sealed class GroupedUiIsolationTests
             {
                 calls++;
                 var batch=Assert.Single(inputs);
-                Assert.Equal(24,batch.Texts.Count);
+                if (calls==1) Assert.Equal(24,batch.Texts.Count);
+                else Assert.Equal("Switch 8",Assert.Single(batch.Texts));
                 finish(0,batch.Texts.Select(t=>t=="Switch 8" ? "" : t.Replace("Switch","开关")).ToArray(),null);
                 return Task.CompletedTask;
             });
             await TranslationRuntime.PretranslateProjectAsync(rows,coordinator,cache,settings,null,default);
-            Assert.Equal(1,calls);
+            Assert.Equal(sequential ? 2 : 1,calls);
             Assert.Equal(23,cache.Count);
             foreach(var row in rows)
                 Assert.Equal(row.Text!="Switch 8",cache.TryGet("en","zh-CN","ui","",row.Text,out _));

@@ -47,6 +47,7 @@ internal sealed class CacheTranslationObservation : IDisposable
 
     public IReadOnlySet<string> InitiallyDisplayableKeys { get; }
     public IReadOnlySet<string> InitiallyRefinedKeys { get; }
+    internal IReadOnlySet<string> InitiallyCorrectedKeys { get; init; } = new HashSet<string>();
     public long MutationVersion { get; }
 
     public void Dispose() => Interlocked.Exchange(ref _unsubscribe, null)?.Invoke();
@@ -397,7 +398,11 @@ internal sealed partial class TranslationCache
                     {
                         TranslationPublished -= subscription;
                     }
-                });
+                })
+            {
+                InitiallyCorrectedKeys = initiallyRefinedKeys.Where(key=>QualityForKey(key)==TranslationResultQuality.Curated)
+                    .ToHashSet(StringComparer.Ordinal)
+            };
         }
     }
 

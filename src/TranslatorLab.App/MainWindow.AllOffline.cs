@@ -230,6 +230,7 @@ public partial class MainWindow
         public int CachedLines => runtime.ActivitySnapshot.Catalog.Cached;
         public void Attach()
         {
+            runtime.SetSequentialTranslation(owner.SequentialTranslationCheckBox.IsChecked == true);
             runtime.SetQueuedTranslationEnabled(true);
             if (!Foreground && !runtime.TryStartBackgroundWork()) throw new InvalidOperationException(owner.UiText("需要处理"));
             owner._queuedSession = this;

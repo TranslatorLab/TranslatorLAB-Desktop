@@ -7,6 +7,16 @@ public partial class MainWindow
 {
     private CancellationTokenSource? _setupCancellation;
 
+    private void SequentialTranslationClicked(object sender, RoutedEventArgs args)
+    {
+        if (!_ready || _previewMode || _closingRequested) return;
+        var enabled = SequentialTranslationCheckBox.IsChecked == true;
+        _runtime?.SetSequentialTranslation(enabled);
+        if (_queuedSession is { OwnerStopping: false } queue && queue.Runtime != _runtime)
+            queue.Runtime.SetSequentialTranslation(enabled);
+        SaveSettings();
+    }
+
     private async void TestHyModelClicked(object sender, RoutedEventArgs args)
     {
         if (_previewMode)

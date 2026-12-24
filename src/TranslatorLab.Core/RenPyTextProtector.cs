@@ -92,6 +92,28 @@ internal static class RenPyTextProtector
         return new ProtectedText(builder.ToString(), tokens, placeholderPrefix, rpgMakerSyntax, renPySyntax);
     }
 
+    internal static bool DisplayControlOnly(string source)
+    {
+        if (source.AsSpan().IndexOfAny('[','{','%') < 0 || !HasSameRenPyControls(source,source)) return false;
+        var masked = Protect(source,renPySyntax:true);
+        if (masked.Tokens.Count == 0) return false;
+        int offset = 0;
+        foreach (var token in masked.Tokens.Keys)
+        {
+            int next = masked.Text.IndexOf(token, offset, StringComparison.Ordinal);
+            if (next < 0 || Visible(masked.Text.AsSpan(offset, next - offset))) return false;
+            offset = next + token.Length;
+        }
+        return !Visible(masked.Text.AsSpan(offset));
+
+        static bool Visible(ReadOnlySpan<char> span)
+        {
+            foreach (var c in span)
+                if (char.IsLetter(c) || char.IsSurrogate(c) || c is '[' or '{') return true;
+            return false;
+        }
+    }
+
     public static string? Restore(string translated, ProtectedText protectedText)
     {
         var restored = RestoreCore(translated, protectedText.Tokens, protectedText.PlaceholderPrefix);

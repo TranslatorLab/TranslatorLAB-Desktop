@@ -20,6 +20,31 @@ public sealed class ParallelChapterTests : IAsyncDisposable
             new ResilientTranslationProvider(new OfflineTranslationProvider(Path.Combine(_root, "no-runtime"))), _settings);
     }
 
+    [Fact]
+    public async Task ControlOnlyValuesDoNotBlockTheUiAndLiteralStyleSuffixIsRetained()
+    {
+        CatalogEntry[] rows =
+        [
+            new("ui","{b}[score]{/b} / [max_score]","screen","game/screens.rpy","line:1"),
+            new("ui","{size=20}{color=#abc}Score [score] today/color}{/size}","screen","game/screens.rpy","line:2")
+        ];
+        int calls=0;
+        _coordinator.AttachChapters(rows,_root,GameEngineKind.RenPy,submitGroup:(inputs,_,complete,_,_,_) =>
+        {
+            ++calls;
+            var input=Assert.Single(Assert.Single(inputs).Texts);
+            Assert.DoesNotContain("color",input);
+            complete(0,[input.Replace("Score","得分").Replace("today","今天")],null);
+            return Task.CompletedTask;
+        });
+        await Run(rows);
+        Assert.Equal(1,calls);
+        Assert.Null(Read(rows[0]));
+        Assert.Equal("{size=20}{color=#abc}得分 [score] 今天/color}{/size}",Read(rows[1]));
+        Assert.Equal(1,_coordinator.TranslationGroups.Interface.Completed);
+        Assert.Equal(0,_coordinator.TranslationGroups.Interface.Failed);
+    }
+
     public async ValueTask DisposeAsync()
     {
         await _coordinator.DisposeAsync();
@@ -688,6 +713,7 @@ public sealed class ParallelChapterTests : IAsyncDisposable
     [InlineData(true)]
     public async Task CatalogSubmitsOneRoleAtATimeThenNaturallyOrderedChaptersWithTheirChoices(bool liveSession)
     {
+        _settings.SequentialTranslation=false;
         CatalogEntry[] rows =
         [
             new("dialogue", "Last chapter.", "label:ending", "game/ep10.rpy", "line:1"),
@@ -819,9 +845,13 @@ public sealed class ParallelChapterTests : IAsyncDisposable
         Assert.Equal("返回",Read(rows[8]));
     }
 
-    [Fact]
-    public async Task DamagedUiMasksAreNeverReassignedToAnotherItem()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DamagedUiMasksAreNeverReassignedToAnotherItem(bool sequential)
     {
+        _settings.SequentialTranslation=sequential;
+        int calls=0;
         var bad = new[] { "缺失", "重复[V002][V002]", "错误[V004]", "损坏[V004]{nw}",
             "原始[V005][player]", "损坏[V006] __RPT_9999__", "损坏[V007]【Ｖ００７】",
             "损坏[V008] V008", "换行[V009]\n额外", "文字[V010]QX71", "[V011]", "", "交换[V014][V013]" };
@@ -832,6 +862,17 @@ public sealed class ParallelChapterTests : IAsyncDisposable
         _coordinator.AttachChapters(rows,_root,GameEngineKind.RenPy,
             submitGroup:(inputs,_,complete,_,_,_)=>
             {
+                if (++calls>1)
+                {
+                    Assert.True(sequential);
+                    Assert.Equal(rows.Length-1,inputs.Sum(i=>i.Texts.Count));
+                    for (int i=0;i<inputs.Count;i++)
+                    {
+                        Assert.DoesNotContain(inputs[i].Texts,t=>t.StartsWith("Keep "));
+                        complete(i,inputs[i].Texts.Select(_=>"破损[V999]").ToArray(),null);
+                    }
+                    return Task.CompletedTask;
+                }
                 var batch=Assert.Single(inputs);
                 Assert.Equal(rows.Length,batch.Texts.Count);
                 Assert.Equal("Check Gate QX71",batch.Texts[^2]);
@@ -840,6 +881,7 @@ public sealed class ParallelChapterTests : IAsyncDisposable
                 return Task.CompletedTask;
             });
         await Run(rows);
+        Assert.Equal(sequential ? 2 : 1,calls);
         Assert.Equal(1,_cache.Count);
         Assert.Equal("保留[title]",Read(rows[^1]));
     }
@@ -855,9 +897,13 @@ public sealed class ParallelChapterTests : IAsyncDisposable
         Assert.Equal(0,_cache.Count);
     }
 
-    [Fact]
-    public async Task OnlyWholeBalancedUiStylesCanBypassGeneration()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OnlyWholeBalancedUiStylesCanBypassGeneration(bool sequential)
     {
+        _settings.SequentialTranslation=sequential;
+        int calls=0;
         var originals = new[] {
             "{size=-5}{color=#DBCD21}Select [friend] now{/color}{/size}",
             "{b}Gate I{/b}", "{u}Left{/u} and {u}right{/u}",
@@ -869,6 +915,15 @@ public sealed class ParallelChapterTests : IAsyncDisposable
             submitGroup:(inputs,_,complete,_,_,_)=>
             {
                 var batch=Assert.Single(inputs);
+                if (++calls>1)
+                {
+                    Assert.True(sequential);
+                    Assert.Equal(2,batch.Texts.Count);
+                    Assert.Contains("Mismatched",batch.Texts[0]);
+                    Assert.Equal("Reject extras",batch.Texts[1]);
+                    complete(0,["", "[V999]多余的标记"],null);
+                    return Task.CompletedTask;
+                }
                 Assert.Equal(new[] {
                     "Select [V003] now", "Gate QX71", "[V008]Left[V009] and [V010]right[V011]",
                     "Check [V013]both[V014] sides", "[V016]Exit[V017]", "[V018]Journal[V019]",
@@ -879,6 +934,7 @@ public sealed class ParallelChapterTests : IAsyncDisposable
                 return Task.CompletedTask;
             });
         await Run(rows);
+        Assert.Equal(sequential ? 2 : 1,calls);
         Assert.Equal("{size=-5}{color=#DBCD21}立即选择[friend]{/color}{/size}",Read(rows[0]));
         Assert.Equal("{b}I号门{/b}",Read(rows[1]));
         Assert.Equal("{u}左{/u}和{u}右{/u}",Read(rows[2]));

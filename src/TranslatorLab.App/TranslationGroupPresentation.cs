@@ -29,8 +29,8 @@ internal static class TranslationGroupPresentation
                 unit, group.Completed, known ? group.Total : 0, group.Failed > 0, hint, empty: known) with { Group = section });
         }
 
-        Add(ProgressGroup.Interface, "\uE8FD", "菜单与界面", snapshot.Interface, "{0:N0} / {1:N0} 行");
         Add(ProgressGroup.Names, "\uE77B", "角色名", snapshot.Names, "{0:N0} / {1:N0} 个");
+        Add(ProgressGroup.Interface, "\uE8FD", "菜单与界面", snapshot.Interface, "{0:N0} / {1:N0} 行");
         if (snapshot.Other.Total > 0)
             Add(ProgressGroup.Other, "\uE8A5", "其他文本", snapshot.Other, "{0:N0} / {1:N0} 行");
         Add(ProgressGroup.Chapters, "\uE736", "剧情章节", snapshot.Chapters, "{0:N0} / {1:N0} 章");

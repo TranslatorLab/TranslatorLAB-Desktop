@@ -55,6 +55,7 @@ internal sealed partial class TranslationProgressTracker : IDisposable
         TimeProvider? timeProvider = null, TranslationResultQuality requiredQuality = TranslationResultQuality.MachineDraft)
     {
         _cache = cache;
+        _corrections = new(cache);
         _projectId = ProjectFingerprint(cache.Path);
         _sourceLanguage = sourceLanguage;
         _targetLanguage = targetLanguage;
@@ -96,7 +97,8 @@ internal sealed partial class TranslationProgressTracker : IDisposable
         // labels count, and preinstalled terminology is never session translation throughput.
         CachedTranslation cached = default;
         var curated = kind == "ui" && _cache.TryGetEntry(_sourceLanguage, _targetLanguage,
-            kind, context, text, out cached) && cached.Quality == TranslationResultQuality.Curated;
+            kind, context, text, out cached) && cached.Quality == TranslationResultQuality.Curated &&
+            _cache.IsSharedCorrectionLabel(_sourceLanguage,_targetLanguage,context,text);
         var initial = curated ? cached.Text : InitialText(key);
         lock (_gate)
         {
@@ -133,6 +135,7 @@ internal sealed partial class TranslationProgressTracker : IDisposable
         {
             Displayable = _observation.InitiallyDisplayableKeys.Contains(key),
             Refined = _observation.InitiallyRefinedKeys.Contains(key),
+            Corrected = _observation.InitiallyCorrectedKeys.Contains(key),
             MutationVersion = _observation.MutationVersion,
         };
         _entries.Add(key, entry);
@@ -151,6 +154,7 @@ internal sealed partial class TranslationProgressTracker : IDisposable
             if (publication.MutationVersion <= entry.MutationVersion) return;
             entry.MutationVersion = publication.MutationVersion;
             if (entry.Curated) return;
+            entry.Corrected = publication.Quality == TranslationResultQuality.Curated;
             entry.SetTranslation(text);
             if (entry.Known)
             {
@@ -180,6 +184,7 @@ internal sealed partial class TranslationProgressTracker : IDisposable
 
     public void Dispose()
     {
+        _corrections.Close();
         lock (_gate)
         {
             if (_disposed) return;

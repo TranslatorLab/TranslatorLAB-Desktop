@@ -168,6 +168,12 @@ internal sealed partial class TranslationCoordinator
             var pattern = Regex.Escape(p.PlaceholderPrefix) + @"[0-9]+__|\r\n?|\n";
             if (p.RpgMakerSyntax) pattern += @"|[\[\]{}]";
             List<GameNameTerm>? names = null;
+            // Some authored screens close an existing style with /color}
+            // instead of {/color}. Preserve that literal suffix byte-for-byte.
+            // Never invent the opening brace or send the fragment to HY.
+            if (!story && p.RenPySyntax && e.Kind=="ui" && p.Text.Contains("/color}",StringComparison.Ordinal)
+                && p.Tokens.Values.Any(token=>token.StartsWith("{color=",StringComparison.Ordinal)))
+                pattern += @"|/color\}";
             if (namePattern != null && e.Kind is "dialogue" or "menu")
             {
                 // Placeholder underscores are delimiters, not part of a name.

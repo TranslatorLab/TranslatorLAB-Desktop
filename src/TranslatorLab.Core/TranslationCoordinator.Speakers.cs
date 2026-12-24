@@ -61,13 +61,14 @@ internal sealed partial class TranslationCoordinator
     }
 
     private async Task PrepareSpeakersAsync((CatalogEntry Entry,GameTranslationContext Context)[] rows,
-        bool live, Action<int,IReadOnlyList<CatalogEntry>?> finished, CancellationToken token)
+        bool live, Action<int,IReadOnlyList<CatalogEntry>?> finished, CancellationToken token,
+        Func<bool>? yieldAdmission = null, int batchSize = 24)
     {
         var aliases = rows.GroupBy(x => SpeakerBatchKey(x.Entry),StringComparer.Ordinal)
             .ToDictionary(g => g.Key, g => g.ToArray(),StringComparer.Ordinal);
         var separate = new List<(CatalogEntry Entry,GameTranslationContext Context)>();
         var initialLayer = NativeIdentityContext("name");
-        var jobs = aliases.Values.Select(group => group[0]).Chunk(24).Select(g => new GroupJob(-1,g));
+        var jobs = aliases.Values.Select(group => group[0]).Chunk(batchSize).Select(g => new GroupJob(-1,g));
         await RunGroupsAsync(jobs,live,(number,items) =>
         {
             var expanded = new List<CatalogEntry>();
@@ -93,7 +94,7 @@ internal sealed partial class TranslationCoordinator
                 expanded.Add(entry);
             }
             finished(-1,expanded);
-        },token).ConfigureAwait(false);
+        },token,yieldAdmission:yieldAdmission).ConfigureAwait(false);
         if (separate.Count > 0 && initialLayer == NativeIdentityContext("name"))
             await RunGroupsAsync(separate.Chunk(24).Select(batch => new GroupJob(-1,batch)),
                 live, finished, token).ConfigureAwait(false);

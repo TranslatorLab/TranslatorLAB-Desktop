@@ -307,7 +307,8 @@ internal static class RenPyCompiledDialogue
                         {
                             remainingDefinitionChars-=expr.Length+variable.Length;
                             if (characterScope != null && definitions.Count < 32768 && CharacterVariable.IsMatch(variable)
-                                && (!fields.CharacterStore || fields.NamePrefix is null or "persistent"))
+                                && (!fields.CharacterStore || fields.NamePrefix is null or "persistent" ||
+                                 fields.NamePrefix=="config" && variable=="save_directory"))
                             {
                                 var symbol = fields.CharacterStore ? (fields.NamePrefix ?? "character")+"."+variable : variable;
                                 definitions.Add((symbol,expr,fields.Line,((Node)stack[^1]!).Offset,type.Name=="Default"));

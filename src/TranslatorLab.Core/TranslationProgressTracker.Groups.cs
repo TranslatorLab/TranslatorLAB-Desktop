@@ -42,9 +42,10 @@ internal sealed partial class TranslationProgressTracker
         internal Counts? Group;
         internal bool GroupDone, GroupCached, GroupFailed, Permanent;
         internal bool Native;
-        internal string Kind = "", Source = "", Translation = "";
+        internal string Kind = "", Source = "", Translation = "", Context = "";
+        internal bool Corrected;
         internal int ActiveOccurrences;
-        internal long Bytes => 224L + 2L*(Source.Length + Translation.Length);
+        internal long Bytes => 240L + 2L*(Source.Length + Translation.Length + Context.Length);
 
         internal void SetTranslation(string? value)
         {
@@ -161,6 +162,7 @@ internal sealed partial class TranslationProgressTracker
         {
             var state = State(context);
             entry.Kind = kind;
+            entry.Context = TranslationCache.IdentityContext(kind,context);
             entry.Source = text;
             state.Rows.Add(entry);
             entry.Group = kind switch
@@ -184,10 +186,12 @@ internal sealed partial class TranslationProgressTracker
         UpdateGroupRow(entry);
     }
 
-    private void UpdateGroupRow(Entry entry)
+    private void UpdateGroupRow(Entry entry) => UpdateGroupRow(entry,_requiresRefined);
+
+    private static void UpdateGroupRow(Entry entry,bool requiresRefined)
     {
         if (entry.Group is not { } group) return;
-        var done = entry.Permanent || (_requiresRefined ? entry.Refined : entry.Displayable);
+        var done = entry.Permanent || (requiresRefined ? entry.Refined : entry.Displayable);
         if (entry.GroupDone == done) return;
         entry.SetFailed(false);
         entry.GroupDone = done;

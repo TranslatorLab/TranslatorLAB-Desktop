@@ -210,6 +210,9 @@ internal sealed partial class TranslationRuntime : IAsyncDisposable
     }
 
     public void SetOfflineTranslationEnabled(bool enabled) => SetProjectTranslation(enabled, queued:false);
+    // Both the catalog producer and coordinator read the same session settings
+    // at safe admission boundaries. Never withdraw an in-flight chapter here.
+    internal void SetSequentialTranslation(bool enabled) => _settings.SequentialTranslation = enabled;
     internal void SetQueuedTranslationEnabled(bool enabled) => SetProjectTranslation(enabled, queued:true);
 
     private void SetProjectTranslation(bool enabled, bool queued)
@@ -589,7 +592,9 @@ internal sealed partial class TranslationRuntime : IAsyncDisposable
                         Outcome: "skipped",
                         Detail: diagnostic.Reason,
                         Counts: counts));
-            }, settings.SourceLanguage, sourceLayer, dataDirectory);
+            }, settings.SourceLanguage, sourceLayer, dataDirectory,
+                RenPyNameSources.ForSession(offline && game.Engine==GameEngineKind.RenPy,
+                    settings.SessionAdapter==null && provider is ResilientTranslationProvider,library.Launch.DataDirectory));
             progress?.Report(offline ? "正在读取游戏目录、封包与程序集；无需启动游戏…" : "正在快速扫描游戏目录、封包与程序集；扫描完成即启动游戏，不等待全量翻译…");
             IReadOnlyList<CatalogEntry> catalogEntries = [];
             if (adapter is not null)
@@ -1083,7 +1088,8 @@ internal sealed partial class TranslationRuntime : IAsyncDisposable
         var index = new CatalogSourceBatchIndex(entries);
         coordinator.IndexTranslationGroups(entries, index, cancellationToken);
         var ordered = new List<(CatalogEntry Entry, GameTranslationContext Context)>();
-        var admission = new CatalogAdmission();
+        var admission = new CatalogAdmission(cache.UsesRenPySyntax);
+        var matchName = CatalogSchedule.MatchNameRoles(entries, settings, cancellationToken);
         var scan = progress as InlineProgress;
         foreach (var source in index.Sources.OrderBy(source => preferredAnchor is not null
                      && string.Equals(source.Source, preferredAnchor.Batch.Source, StringComparison.OrdinalIgnoreCase) ? 0 : 1)
@@ -1102,6 +1108,7 @@ internal sealed partial class TranslationRuntime : IAsyncDisposable
                 scan?.Advance();
                 var entry = source.Entries[position] with { Text = TextIdentity.Canonicalize(source.Entries[position].Text) };
                 if (!admission.Admit(entry, entry.Text)) continue;
+                entry = matchName(entry);
                 if (coordinator.CanGroupLocalWork && coordinator.ChapterNumber(entry) >= 0)
                 {
                     // A story prompt already includes every line. Do not also
@@ -1132,8 +1139,9 @@ internal sealed partial class TranslationRuntime : IAsyncDisposable
             scan?.Advance();
             var text = TextIdentity.Canonicalize(entry.Text);
             if (!admission.Admit(entry, text)) continue;
-            ordered.Add((entry with { Text = text }, new GameTranslationContext(
-                Kind: CatalogSchedule.Role(entry), Utterance: GameTranslationContext.Visible(text, GameTranslationContext.UtteranceCharacters))));
+            var candidate = matchName(entry with { Text = text });
+            ordered.Add((candidate, new GameTranslationContext(
+                Kind: CatalogSchedule.Role(candidate), Utterance: GameTranslationContext.Visible(text, GameTranslationContext.UtteranceCharacters))));
         }
         var pending = new List<(CatalogEntry Entry, GameTranslationContext Context)>();
         var startChapter = coordinator.AnchorChapter(preferredAnchor);
@@ -1153,8 +1161,17 @@ internal sealed partial class TranslationRuntime : IAsyncDisposable
                 || CacheSatisfiesProvider(cache, coordinator.ConfiguredResultQuality, settings.SourceLanguage,
                     settings.TargetLanguage, item.Entry.Kind, identityContext, item.Entry.Text)
                 || coordinator.TryReuseRuntimeUi(item.Entry.Kind, identityContext, item.Entry.Text, cancellationToken, out _)) cached++;
-            else if (allowed is null || (startChapter >= 0 && coordinator.ChapterNumber(item.Entry) is int n && n >= 0
-                ? n >= startChapter : allowed.Contains(item.Entry.Text))) pending.Add(item);
+            else if (allowed is null) pending.Add(item);
+            else
+            {
+                // The story follows the player's position. Names and independent
+                // interface labels may live in entirely different script files.
+                var chapter = coordinator.ChapterNumber(item.Entry);
+                if (chapter >= 0 && startChapter >= 0 ? chapter >= startChapter
+                    : allowed.Contains(item.Entry.Text) || preferredAnchor is not null
+                        && settings.SequentialTranslation && chapter < 0 && item.Entry.Kind != "dialogue")
+                    pending.Add(item);
+            }
         }
         coordinator.MarkProgressCatalogInitialized();
         var translated = 0;
@@ -1240,23 +1257,26 @@ internal sealed partial class TranslationRuntime : IAsyncDisposable
             }
         }
 
-        async Task RunRows((CatalogEntry Entry, GameTranslationContext Context)[] rows)
+        async Task RunRows(CatalogSchedule.Phase phase)
         {
+            var rows=phase.Rows;
             var inFlight = new List<Task<bool>>();
             var next = 0;
             while (next < rows.Length || inFlight.Count > 0)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                while (next < rows.Length && inFlight.Count < MaximumCatalogRequestsInFlight)
+                while (next < rows.Length && inFlight.Count < MaximumCatalogRequestsInFlight && !phase.Yield())
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     var item = rows[next++];
+                    phase.Completed(item.Entry);
                     var handle = coordinator.RequestWithState(item.Entry.Kind, item.Entry.Text,
                         nodeId: item.Entry.Node, branchPath: item.Entry.Source,
                         priority: TranslationCoordinator.RequestPriority.Background, catalogContext: item.Context,
                         admissionCancellationToken: cancellationToken);
                     inFlight.Add(WaitForProjectItemAsync(handle, item.Entry, coordinator, cache, settings, cancellationToken));
                 }
+                if (inFlight.Count==0) break;
                 var done = await Task.WhenAny(inFlight).WaitAsync(cancellationToken).ConfigureAwait(false);
                 inFlight.Remove(done);
                 if (await done.ConfigureAwait(false)) translated++;
@@ -1265,7 +1285,7 @@ internal sealed partial class TranslationRuntime : IAsyncDisposable
             }
         }
 
-        await CatalogSchedule.RunAsync(grouped[-1], RunRows, RunChapters, cancellationToken).ConfigureAwait(false);
+        await CatalogSchedule.RunAsync(grouped[-1], RunRows, RunChapters, settings, cancellationToken).ConfigureAwait(false);
         VerifyCompletedPass();
     }
 
@@ -1333,7 +1353,8 @@ internal sealed partial class TranslationRuntime : IAsyncDisposable
         CancellationToken cancellationToken)
     {
         var uniqueEntries = new List<CatalogEntry>(catalogEntries.Count);
-        var admission = new CatalogAdmission();
+        var admission = new CatalogAdmission(cache.UsesRenPySyntax);
+        var matchName = CatalogSchedule.MatchNameRoles(catalogEntries, settings, cancellationToken);
         // Resolve untyped fallback literals after real runtime evidence.
         // Independent UI, menu, character and dialogue keys must each be
         // satisfied: the bridge does not reuse a name or dialogue as UI.
@@ -1358,7 +1379,7 @@ internal sealed partial class TranslationRuntime : IAsyncDisposable
 
             var kind = string.IsNullOrWhiteSpace(entry.Kind) ? "dialogue" : entry.Kind.Trim();
             var candidate = entry with { Kind = kind, Text = text };
-            if (admission.Admit(candidate, text)) uniqueEntries.Add(candidate);
+            if (admission.Admit(candidate, text)) uniqueEntries.Add(matchName(candidate));
         }
 
         var total = uniqueEntries.Count;
@@ -1366,10 +1387,18 @@ internal sealed partial class TranslationRuntime : IAsyncDisposable
         var translated = 0;
         var failed = 0;
         var pending = new List<CatalogEntry>(total);
-        // Resolve duplicate text using the original sink preference above,
-        // then prioritize visible misses and schedule the rest by display role.
-        foreach (var entry in uniqueEntries.OrderByDescending(IsRuntimeMissCatalogEntry)
-                     .ThenBy(entry => CatalogSchedule.Rank(CatalogSchedule.Role(entry))))
+        // Visible requests still use the live queue. This is only the cold
+        // inventory producer, including historical misses from previous runs.
+        static int Stage(CatalogEntry entry) => CatalogSchedule.Role(entry) switch
+        {
+            "name" => 0, "menu" or "ui" => 1, "dialogue" => 3, _ => 2,
+        };
+        bool sequential = settings.SequentialTranslation;
+        IEnumerable<CatalogEntry> Prioritize(IEnumerable<CatalogEntry> rows) => rows
+            .OrderBy(entry => sequential ? Stage(entry) : 0)
+            .ThenByDescending(IsRuntimeMissCatalogEntry)
+            .ThenBy(entry => CatalogSchedule.Rank(CatalogSchedule.Role(entry)));
+        foreach (var entry in Prioritize(uniqueEntries))
         {
             cancellationToken.ThrowIfCancellationRequested();
             var context = coordinator.NativeIdentityContext(entry.Kind);
@@ -1406,14 +1435,29 @@ internal sealed partial class TranslationRuntime : IAsyncDisposable
 
         var inFlight = new List<Task<bool>>(maximumInFlight);
         var next = 0;
+        var currentStage = -1;
         while (next < pending.Count || inFlight.Count > 0)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (inFlight.Count == 0)
+            {
+                var requested = settings.SequentialTranslation;
+                if (requested != sequential)
+                {
+                    sequential = requested;
+                    var tail = Prioritize(pending.Skip(next)).ToArray();
+                    pending.RemoveRange(next, pending.Count - next);
+                    pending.AddRange(tail);
+                }
+                currentStage = Stage(pending[next]);
+            }
             var currentMaximumInFlight = Math.Clamp(
                 maximumInFlightProvider(),
                 0,
                 maximumInFlight);
-            while (next < pending.Count && inFlight.Count < currentMaximumInFlight)
+            while (next < pending.Count && inFlight.Count < currentMaximumInFlight
+                && sequential == settings.SequentialTranslation
+                && (!sequential || Stage(pending[next]) == currentStage))
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 inFlight.Add(RequestCatalogTranslationAsync(coordinator, cache, settings, pending[next++], cancellationToken));

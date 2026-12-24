@@ -141,6 +141,10 @@ internal static partial class RenPySourceReader
             var (n,indent,line,strings)=statement;
             if(line.Length==0){skipped++;continue;}
             if (indent == 0) initIndent = PlainInit.IsMatch(line) ? 0 : -1;
+            if (includeCharacterNames && characterScope!=null && (indent==0 || initIndent==indent) &&
+                line.Contains("config.save_directory",StringComparison.Ordinal) && SaveSetting.IsMatch(line) &&
+                strings is [var directory] && !directory.Raw && !directory.Triple)
+                characterScope.SaveDirectory(directory.Body,characterSource);
             else if (initIndent == 0) initIndent = indent;
             while(modes.Peek().Indent>indent)modes.Pop();
             void ReadCalls(bool only=false)=>ReadMarked(statement,token,

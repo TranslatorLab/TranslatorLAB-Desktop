@@ -30,6 +30,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\TranslatorLab.Core\TranslatorLab.Core.csproj" />
     <ProjectReference Include="..\..\src\TranslatorLab.BrowserHost\TranslatorLab.BrowserHost.csproj" />
+    <Compile Include="..\..\src\TranslatorLab.Updater\RecoveryInstall.cs" Link="Updater\RecoveryInstall.cs" />
     <Compile Include="..\..\src\TranslatorLab.App\ProviderHealthPresentation.cs" Link="Ui\ProviderHealthPresentation.cs" />
     <Compile Include="..\..\src\TranslatorLab.App\UiStrings.cs" Link="Ui\UiStrings.cs" />
     <Compile Include="..\..\src\TranslatorLab.App\TranslationGroupPresentation.cs" Link="Ui\TranslationGroupPresentation.cs" />

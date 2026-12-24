@@ -23,6 +23,12 @@ internal sealed class AppSettings
     public string PrimaryTranslationEngine { get; set; } = DefaultPrimaryTranslationEngine;
     public string OfflineTranslationModel { get; set; } = HyTranslationModel;
     public string OfflineTranslationDevice { get; set; } = "auto";
+    private volatile bool _sequentialTranslation = true;
+    public bool SequentialTranslation
+    {
+        get => _sequentialTranslation;
+        set => _sequentialTranslation = value;
+    }
     public bool EnableDlss5 { get; set; }
     public bool UseDlss5HardwareAcceleration { get; set; } = true;
     public string Dlss5ToggleHotkey { get; set; } = "F10";

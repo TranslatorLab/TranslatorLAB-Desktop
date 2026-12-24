@@ -243,6 +243,7 @@ public partial class MainWindow : Window
     {
         _languageConfirmed=settings.UiLanguageConfirmed;
         CheckUpdatesOnStartup.IsChecked=settings.AutoCheckUpdates;
+        SequentialTranslationCheckBox.IsChecked = settings.SequentialTranslation;
         InitializeLocalization(settings.UiLanguage);
         SelectByTag(AppearanceComboBox, settings.Appearance, "dark");
         RootGrid.RequestedTheme = settings.Appearance switch
@@ -266,6 +267,7 @@ public partial class MainWindow : Window
         UiLanguage = _uiLanguagePreference,
         UiLanguageConfirmed = _languageConfirmed,
         AutoCheckUpdates = CheckUpdatesOnStartup.IsChecked==true,
+        SequentialTranslation = SequentialTranslationCheckBox.IsChecked == true,
         ResolvedUiLanguage = _effectiveUiLanguage,
         GameExecutable = GamePathTextBox.Text.Trim(),
         SourceLanguage = SelectedTag(SourceLanguageComboBox, "en"),
@@ -449,6 +451,7 @@ public partial class MainWindow : Window
         _runtimeDebugSubscription = debugSubscription;
         _runtimeExitSubscription = exitSubscription;
         _runtime = attachedRuntime;
+        attachedRuntime.SetSequentialTranslation(SequentialTranslationCheckBox.IsChecked == true);
         _uiState = RuntimeUiState.Running;
         AttachChapterOverlay(attachedRuntime);
         AttachDlss5Notifications(attachedRuntime, generation);

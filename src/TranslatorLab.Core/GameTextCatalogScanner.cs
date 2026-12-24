@@ -200,11 +200,14 @@ internal sealed class GameTextCatalogScanner
     private readonly string? _sourceLanguage;
     private readonly RenPySourceLanguageLayer? _sourceLayer;
     private readonly string? _runtimeData;
+    private readonly RenPyNameSources? _nameSources;
     private long _skippedItemCount;
 
     public GameTextCatalogScanner(Action<CatalogScanDiagnostic>? diagnosticSink = null,
-        string? sourceLanguage = null, RenPySourceLanguageLayer? sourceLayer = null, string? runtimeData = null)
+        string? sourceLanguage = null, RenPySourceLanguageLayer? sourceLayer = null, string? runtimeData = null,
+        RenPyNameSources? nameSources = null)
     {
+        _nameSources = nameSources;
         _runtimeData = runtimeData;
         _diagnosticSink = diagnosticSink;
         _sourceLanguage = sourceLanguage ?? sourceLayer?.SourceLanguage;
@@ -2200,6 +2203,16 @@ internal sealed class GameTextCatalogScanner
         characterScope.Resolve((text,source,node) =>
             AddCandidate(baseEntries,"name",text,"character",source,node), cancellationToken,
             (text,source,node) => AddCandidate(baseEntries,"name",text,"character-display",source,node));
+        if (_nameSources!=null)
+        {
+            var names=baseEntries.Where(e=>e.Kind=="name").Select(e=>TextIdentity.Canonicalize(e.Text))
+                .ToHashSet(StringComparer.Ordinal);
+            characterScope.ResolveSavedNames(_nameSources,dataDirectory,(text,source,node)=>
+            {
+                if (names.Add(TextIdentity.Canonicalize(text)))
+                    AddCandidate(baseEntries,"name",text,"character-display",source,node);
+            },cancellationToken);
+        }
         CollectScreenAlternatives(characterScope,baseEntries,cancellationToken);
         RemovePairedOccurrences(baseEntries);
         foreach (var entry in baseEntries)

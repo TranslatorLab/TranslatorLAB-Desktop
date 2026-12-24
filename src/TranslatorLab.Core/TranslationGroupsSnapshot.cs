@@ -23,7 +23,7 @@ internal sealed record TranslationGroupsSnapshot(TranslationGroupCount Names, Tr
 // Both the project pass and the dashboard must use the same admission rule.
 // Typed rows have independent cache identities. Unstructured pickle fallbacks
 // and aliases retain the original first-occurrence policy.
-internal sealed class CatalogAdmission
+internal sealed class CatalogAdmission(bool renPySyntax = false)
 {
     private readonly HashSet<(string Kind,string Text)> _seen = [];
     private readonly HashSet<string> _originals = new(StringComparer.Ordinal);
@@ -35,7 +35,12 @@ internal sealed class CatalogAdmission
             || entry.StoryChapter <= 0 && entry.Source?.EndsWith(".rpyc", StringComparison.OrdinalIgnoreCase) == true
                 && entry.Node?.StartsWith("pickle@0x", StringComparison.Ordinal) == true
                 && !entry.Node.Contains("/marked:", StringComparison.Ordinal))) return false;
-        return _seen.Add((entry.Kind, text));
+        if (!_seen.Add((entry.Kind, text))) return false;
+        // A bare Ren'Py value (even inside styles) has no words for the
+        // model. Its rendered value remains eligible at runtime. Do not
+        // create an identity translation or suppress malformed input.
+        return !renPySyntax || entry.Kind is not ("ui" or "menu")
+            || !RenPyTextProtector.DisplayControlOnly(text);
     }
 }
 
@@ -48,7 +53,7 @@ internal sealed partial class TranslationCoordinator
     {
         var layer = NativeIdentityContext("dialogue");
         if (_progress.HasGroupCatalog(layer)) return;
-        var admitted = new CatalogAdmission();
+        var admitted = new CatalogAdmission(_cache.UsesRenPySyntax);
         var contexts = new Dictionary<string,string>(StringComparer.Ordinal);
         var hint = NativeSourceLanguageHint;
         // The source index strips Context, and a database item and an actor

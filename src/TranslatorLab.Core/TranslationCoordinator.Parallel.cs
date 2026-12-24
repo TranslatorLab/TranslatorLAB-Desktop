@@ -264,28 +264,51 @@ internal sealed partial class TranslationCoordinator
     {
         // A phase drains before the next one starts. Within a phase the
         // worker still receives a full rolling window, with independent slots.
-        async Task RunRows((CatalogEntry Entry, GameTranslationContext Context)[] rows)
+        async Task RunRows(CatalogSchedule.Phase phase)
         {
-            if (CatalogSchedule.Role(rows[0].Entry) == "name" && _localChapter != null
-                && ConfiguredResultQuality == TranslationResultQuality.MachineDraft)
+            var rows=phase.Rows;
+            var layer=NativeIdentityContext("dialogue");
+            bool speakers=CatalogSchedule.Role(rows[0].Entry)=="name" && _localChapter!=null
+                && ConfiguredResultQuality==TranslationResultQuality.MachineDraft;
+            Task Submit((CatalogEntry Entry,GameTranslationContext Context)[] items, int size,
+                Action<int,IReadOnlyList<CatalogEntry>?> callback,Func<bool>? yieldAdmission) =>
+                speakers ? PrepareSpeakersAsync(items,live,callback,token,yieldAdmission,size)
+                    : RunGroupsAsync(items.Chunk(size).Select(batch=>new GroupJob(-1,batch)),
+                        live,callback,token,yieldAdmission:yieldAdmission);
+            // Never spin on a short, rejected tail or double-count its first
+            // attempt. One smaller pass isolates missing rows, keeping every
+            // earlier valid sibling and the same role and cache identity.
+            var retry=new HashSet<string>(StringComparer.Ordinal);
+            void Accepted(int number,IReadOnlyList<CatalogEntry>? items)
             {
-                await PrepareSpeakersAsync(rows, live, finished, token).ConfigureAwait(false);
-                return;
+                if (items==null) return;
+                var settled=new List<CatalogEntry>(items.Count);
+                foreach (var entry in items)
+                {
+                    phase.Completed(entry);
+                    if (phase.Sequential && entry.Kind!="dialogue" && MissingLine(entry,layer))
+                        retry.Add(entry.Text);
+                    else settled.Add(entry);
+                }
+                if (settled.Count>0) finished(number,settled);
             }
-            await RunGroupsAsync(rows.Chunk(24).Select(batch => new GroupJob(-1, batch)),
-                live, finished, token).ConfigureAwait(false);
+            await Submit(rows,24,Accepted,phase.Yield).ConfigureAwait(false);
+            token.ThrowIfCancellationRequested();
+            if (retry.Count==0 || layer!=NativeIdentityContext("dialogue")) return;
+            var tail=rows.Where(row=>retry.Contains(row.Entry.Text)).ToArray();
+            await Submit(tail,8,finished,null).ConfigureAwait(false);
         }
 
         // The chapter index already orders source positions and embeds story
         // choices. The live producer may start at a later chapter or wrap.
         await CatalogSchedule.RunAsync(other, RunRows,
             () => RunGroupsAsync(chapters.Select(number => new GroupJob(number)),
-                live, finished, token, chapterFailed), token).ConfigureAwait(false);
+                live, finished, token, chapterFailed), _settings, token).ConfigureAwait(false);
     }
 
     private async Task RunGroupsAsync(IEnumerable<GroupJob> jobs, bool live,
         Action<int, IReadOnlyList<CatalogEntry>?> finished, CancellationToken token,
-        Action<OfflineChapterFailure>? chapterFailed = null)
+        Action<OfflineChapterFailure>? chapterFailed = null, Func<bool>? yieldAdmission = null)
     {
         using var it = jobs.GetEnumerator();
         // Keep only jobs still outstanding, in submission order. A live
@@ -295,6 +318,7 @@ internal sealed partial class TranslationCoordinator
         while (more || queue.Count > 0)
         {
             token.ThrowIfCancellationRequested();
+            if (yieldAdmission?.Invoke()==true) return;
             while (more && queue.Count < ChapterSlots)
             {
                 more = it.MoveNext();
@@ -468,7 +492,8 @@ internal sealed partial class TranslationCoordinator
                         slice.Token.ThrowIfCancellationRequested();
                         // Yield the next gate turn to a manual retry without
                         // cancelling any already submitted whole chapter.
-                        if (HasPendingManualRetry || layer != NativeIdentityContext("dialogue")) return null;
+                        if (HasPendingManualRetry || layer != NativeIdentityContext("dialogue")
+                            || yieldAdmission?.Invoke()==true) return null;
                         var item = Take(255 * 1024, extend:true);
                         if (item == null) return null;
                         lock (_chapterRouteGate)

@@ -125,7 +125,7 @@ public sealed class OfflineProjectTerminalTests
         Assert.Equal(1, result.RemainingLines);
         Assert.True(result.HasError);
         Assert.False(run.Runtime.ActivitySnapshot.KnownCatalogCompleted);
-        Assert.Equal(1, run.Calls);
+        Assert.Equal(2, run.Calls); // One attempt and one bounded UI repair, counted once.
     }
 
     [Fact]

@@ -203,8 +203,10 @@ public sealed class ProjectOfflineTranslationTests
         finally { releaseRegistration.Set(); fixture.Provider.Release.TrySetResult(); }
     }
 
-    [Fact]
-    public async Task ColdCatalogDeduplicatesTypedRowsWithinTheCurrentLanguageOnly()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ColdCatalogDeduplicatesTypedRowsWithinTheCurrentLanguageOnly(bool sequential)
     {
         const string text = "Charge";
         await using var fixture = new Fixture([
@@ -214,6 +216,7 @@ public sealed class ProjectOfflineTranslationTests
             new("ui", text, "screen:hud", "game/screens.rpy", "line:4"),
             new("ui", text, "", "LiveTranslatorData/runtime-misses.tsv", "runtime:1")
         ]);
+        fixture.Runtime.SetSequentialTranslation(sequential);
         fixture.Coordinator.SetNativeSourceLanguageHint("en", "english");
         var layer = fixture.Coordinator.NativeIdentityContext("ui");
         var cache = fixture.Runtime.TranslationCache;
@@ -226,7 +229,8 @@ public sealed class ProjectOfflineTranslationTests
         Assert.Equal(1, done.Cached);
         Assert.Equal(3, done.Translated);
         Assert.Equal(0, done.Failed);
-        Assert.Equal(new[] { "menu", "name", "dialogue" }, fixture.Provider.Items.Select(i => i.Kind));
+        Assert.Equal(sequential ? new[] { "name", "menu", "dialogue" } : new[] { "menu", "name", "dialogue" },
+            fixture.Provider.Items.Select(i => i.Kind));
         foreach (var kind in new[] { "menu", "ui", "name", "dialogue" })
             Assert.True(cache.TryGet("en", "zh-CN", kind, layer, text, out _));
         Assert.True(cache.TryGet("en", "zh-CN", "menu", text, out var original));

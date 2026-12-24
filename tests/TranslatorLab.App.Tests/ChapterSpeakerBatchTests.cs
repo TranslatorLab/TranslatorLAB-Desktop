@@ -7,6 +7,8 @@ public sealed class ChapterSpeakerBatchTests : IAsyncDisposable
     private readonly TranslationCoordinator _coordinator;
     private readonly List<OfflineChapterInput[]> _groups = [];
     private readonly List<CatalogEntry> _finished = [];
+    private readonly AppSettings _settings = new() { SourceLanguage="en", TargetLanguage="zh-CN", PrimaryTranslationEngine="offline",
+        OfflineTranslationModel="hy-mt3", WorkerParallelism=1 };
 
     public ChapterSpeakerBatchTests()
     {
@@ -14,8 +16,7 @@ public sealed class ChapterSpeakerBatchTests : IAsyncDisposable
             new RenPyNativeTranslationStore(_root,"en","zh-CN"));
         _coordinator = new TranslationCoordinator(_cache,
             new ResilientTranslationProvider(new OfflineTranslationProvider(Path.Combine(_root,"no-runtime"))),
-            new AppSettings { SourceLanguage="en", TargetLanguage="zh-CN", PrimaryTranslationEngine="offline",
-                OfflineTranslationModel="hy-mt3", WorkerParallelism=1 });
+            _settings);
     }
 
     public async ValueTask DisposeAsync()
@@ -62,6 +63,7 @@ public sealed class ChapterSpeakerBatchTests : IAsyncDisposable
     [InlineData(true)]
     public async Task StandaloneUiThenSpeakersAreWarmedBeforeStory(bool live)
     {
+        _settings.SequentialTranslation=false;
         var names=new[]{Name("Alice"),Name("ALICE",2),Name("Lucas",3)};
         var line=Say("Alice told [guest] to call Lucas.");
         var menu=Say("Ask ALICE.",2,"menu");
@@ -365,6 +367,7 @@ public sealed class ChapterSpeakerBatchTests : IAsyncDisposable
     [Fact]
     public async Task AnchoredProjectWarmsOutsideDeclarationWithoutTranslatingEarlierChapters()
     {
+        _settings.SequentialTranslation=false;
         var old=Say("Vera is leaving.") with { StoryChapter=1 };
         var line=Say("Alice is here.",2) with { StoryChapter=2 };
         var rows=new[]{Name("Vera"),Name("Alice",2),old,line};
@@ -381,7 +384,7 @@ public sealed class ChapterSpeakerBatchTests : IAsyncDisposable
             return Task.CompletedTask;
         });
         await TranslationRuntime.PretranslateProjectAsync(rows,_coordinator,_cache,
-            new AppSettings {SourceLanguage="en",TargetLanguage="zh-CN"},null,default,anchor,
+            _settings,null,default,anchor,
             restrictToPreferredSourceSuffix:true,liveSession:true);
         Assert.Equal(2,_groups.Count);
         Assert.Null(Read(old));
@@ -394,6 +397,7 @@ public sealed class ChapterSpeakerBatchTests : IAsyncDisposable
     [InlineData(true)]
     public async Task RejectedNameIsNotResubmittedWithStoryOrEveryNewRoute(bool explicitInventory)
     {
+        _settings.SequentialTranslation=false;
         var first=Say("Alice arrived.") with {StoryChapter=1};
         var second=Say("Alice waved.",2) with {StoryChapter=2};
         await Run([Name("Alice"),first,second],input=>

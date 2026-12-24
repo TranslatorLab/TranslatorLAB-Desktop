@@ -171,6 +171,12 @@ internal static partial class RenPySourceReader
         if (!lines.MoveNext()) return;
         var statement = lines.Current;
         if (lines.MoveNext()) { scope.Define(variable,null,source,node); return; }
+        if (variable=="config.save_directory")
+        {
+            if (SaveSetting.IsMatch(statement.Code) && statement.Strings is [var directory] && !directory.Raw && !directory.Triple)
+                scope.SaveDirectory(directory.Body,source);
+            return;
+        }
         if (variable.StartsWith("persistent.",StringComparison.Ordinal))
             scope.InspectAssignment(statement,source,node,definition:true);
         else if (variable.StartsWith("character.",StringComparison.Ordinal))

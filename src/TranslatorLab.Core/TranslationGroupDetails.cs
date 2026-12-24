@@ -8,6 +8,8 @@ internal enum TranslationDetailStatus { Pending, Active, Completed, Cached, Fail
 internal sealed record TranslationLineDetail(int Position, string Kind,
     [property:JsonIgnore] string Source, [property:JsonIgnore] string Translation, TranslationDetailStatus Status)
 {
+    internal bool CanCorrect { get; init; }
+    internal bool IsCorrected { get; init; }
     public override string ToString() => $"{Position} {Kind} {Status}";
 }
 
@@ -16,8 +18,8 @@ internal sealed record TranslationChapterDetail(int Chapter, int TotalLines, int
 internal sealed record TranslationChapterIdentity(int Chapter, string Fingerprint, string Layer);
 internal sealed record TranslationDetailPage<T>(int Total, int Offset, IReadOnlyList<T> Items);
 
-// This read-only handle can outlive the worker. It never opens the game,
-// consults a live provider or stores any text on disk. Offsets are zero-based,
+// This handle can outlive the worker. Paging never opens the game or writes
+// any text. Only explicit user corrections persist. Offsets are zero-based,
 // displayed line positions and chapter numbers are one-based.
 internal abstract class TranslationGroupDetails
 {
@@ -27,6 +29,10 @@ internal abstract class TranslationGroupDetails
     internal virtual string TargetLanguage => "";
     internal virtual string Layer => "";
     internal virtual string ProjectId => "";
+    internal virtual void AttachCorrectionWriter(FileStream writer) { }
+    internal virtual Task SaveCorrectionAsync(TranslationLineGroup group,int chapter,TranslationLineDetail original,
+        string translation,CancellationToken token) =>
+        Task.FromException(new TranslationCorrectionException(TranslationCorrectionError.ReadOnly));
     internal bool SameScope(TranslationGroupDetails other) =>
         ProjectId.Length != 0 && ProjectId == other.ProjectId && Layer == other.Layer &&
         SourceLanguage == other.SourceLanguage && TargetLanguage == other.TargetLanguage;
@@ -99,7 +105,15 @@ internal abstract class TranslationGroupDetails
 
 internal sealed partial class TranslationRuntime
 {
-    internal TranslationGroupDetails TranslationDetails => _coordinator.TranslationDetails;
+    internal TranslationGroupDetails TranslationDetails
+    {
+        get
+        {
+            var view = _coordinator.TranslationDetails;
+            if (Volatile.Read(ref _writerLease) is { } writer) view.AttachCorrectionWriter(writer);
+            return view;
+        }
+    }
 }
 
 internal sealed partial class TranslationCoordinator

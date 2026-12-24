@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Runtime.InteropServices;
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
 
@@ -8,6 +9,7 @@ namespace TranslatorLab.App;
 internal sealed partial class TranslationProgressTracker
 {
     private readonly string _projectId;
+    private readonly TranslationCache.CorrectionSession _corrections;
 
     private static string ProjectFingerprint(string path) => Convert.ToHexString(
         SHA256.HashData(Encoding.UTF8.GetBytes(Path.GetFullPath(path).ToUpperInvariant())));
@@ -49,7 +51,7 @@ internal sealed partial class TranslationProgressTracker
         lock (_gate)
         {
             var state = State(layer);
-            return state.Reader ??= new View(_gate,state,_projectId,_sourceLanguage,_targetLanguage,layer);
+            return state.Reader ??= new View(_gate,state,_projectId,_sourceLanguage,_targetLanguage,layer,_corrections);
         }
     }
 
@@ -78,7 +80,7 @@ internal sealed partial class TranslationProgressTracker
     // references, positions and accepted translation references. In particular
     // it cannot keep the tracker, cache, catalog, runtime or provider alive.
     private sealed class View(object gate, GroupState state, string projectId, string source,
-        string target, string layer) : TranslationGroupDetails
+        string target, string layer,TranslationCache.CorrectionSession corrections) : TranslationGroupDetails
     {
         internal override string ProjectId => projectId;
         internal override string SourceLanguage => source;
@@ -148,7 +150,7 @@ internal sealed partial class TranslationProgressTracker
                     if (item == null) return new(0,0,[]);
                     bool active = state.Active.Contains(item);
                     return Page(item.Rows.Length,offset,limit,
-                        i => Line(item.Rows[i],i+1,active,item.Failed));
+                        i => Line(item.Rows[i],i+1,active,item.Failed,group,chapter));
                 }
                 var counts = group switch
                 {
@@ -163,17 +165,65 @@ internal sealed partial class TranslationProgressTracker
                 // opened. Further pages cost at most PageLimit small records.
                 var rows = counts.Members ??= state.Rows.Where(e => e.Group == counts).ToList();
                 return Page(rows.Count,offset,limit,i => Line(rows[i],i+1,
-                    rows[i].ActiveOccurrences > 0,rows[i].GroupFailed));
+                    rows[i].ActiveOccurrences > 0,rows[i].GroupFailed,group,chapter));
             }
         }
 
-        private static TranslationLineDetail Line(Entry entry, int position, bool active, bool failed)
+        // Do not accept a synthetic record or a row from another project.
+        // Tokens disappear with paged-out UI rows and are never serialized.
+        private sealed record Selection(Entry Row, TranslationLineGroup Group,int Chapter,long Version);
+        private readonly ConditionalWeakTable<TranslationLineDetail,Selection> _selections = new();
+
+        private TranslationLineDetail Line(Entry entry, int position, bool active, bool failed,
+            TranslationLineGroup group,int chapter)
         {
             var status = entry.Native ? TranslationDetailStatus.Native
                 : entry.GroupDone ? entry.GroupCached ? TranslationDetailStatus.Cached : TranslationDetailStatus.Completed
                 : active ? TranslationDetailStatus.Active
                 : failed ? TranslationDetailStatus.Failed : TranslationDetailStatus.Pending;
-            return new(position,entry.Kind,entry.Source,entry.Native ? entry.Source : entry.Translation,status);
+            var item = new TranslationLineDetail(position,entry.Kind,entry.Source,entry.Native ? entry.Source : entry.Translation,status)
+            {
+                CanCorrect = !entry.Permanent && !entry.Native && !entry.Curated && corrections.Supported &&
+                    (chapter==0 || group==TranslationLineGroup.StoryLines) && LayerOf(entry)==TranslationProgressTracker.Layer(layer),
+                IsCorrected = entry.Corrected && !entry.Permanent
+            };
+            if (item.CanCorrect) _selections.Add(item,new(entry,group,chapter,entry.MutationVersion));
+            return item;
         }
+
+        private static string LayerOf(Entry entry) => TranslationProgressTracker.Layer(entry.Context);
+        internal override void AttachCorrectionWriter(FileStream writer) => corrections.Attach(writer);
+
+        internal override Task SaveCorrectionAsync(TranslationLineGroup group,int chapter,TranslationLineDetail original,
+            string translation,CancellationToken token) => Task.Run(() =>
+        {
+            token.ThrowIfCancellationRequested();
+            if (!original.CanCorrect) throw new TranslationCorrectionException(TranslationCorrectionError.ReadOnly);
+            if (!_selections.TryGetValue(original,out var selected) || selected.Group!=group || selected.Chapter!=chapter)
+                throw new TranslationCorrectionException(TranslationCorrectionError.Stale);
+            var row=selected.Row;
+            TranslationResultQuality? previous;
+            lock (gate)
+            {
+                if (row.Permanent || row.Curated || row.Native || LayerOf(row)!=TranslationProgressTracker.Layer(layer) ||
+                    row.MutationVersion!=selected.Version || row.Translation!=original.Translation ||
+                    row.Corrected!=original.IsCorrected)
+                    throw new TranslationCorrectionException(TranslationCorrectionError.Stale);
+                previous=!row.Displayable ? null : row.Corrected ? TranslationResultQuality.Curated :
+                    row.Refined ? TranslationResultQuality.CodexFinal : TranslationResultQuality.MachineDraft;
+            }
+            corrections.Save(source,target,row.Kind,row.Context,row.Source,original.Translation,previous,translation,
+                corrected =>
+                {
+                    // Retired views no longer receive cache notifications.
+                    lock (gate)
+                    {
+                        row.SetTranslation(corrected);
+                        row.Corrected=row.Displayable=row.Refined=true;
+                        row.MutationVersion++;
+                        UpdateGroupRow(row,true);
+                    }
+                },token);
+        },token);
     }
 }

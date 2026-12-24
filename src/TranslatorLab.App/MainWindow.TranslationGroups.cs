@@ -11,6 +11,14 @@ public sealed class TranslationGroupItem(TranslationGroupRow row) : INotifyPrope
     public TranslationGroupRow Row { get; private set; } = row;
     public Visibility DetailVisibility => Row.Detail.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
     public Visibility RetryVisibility => Row.RetryLabel.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+    private bool _expanded;
+    public string Chevron => Row.Group == ProgressGroup.Chapter ? "\uE76C" : _expanded ? "\uE70E" : "\uE70D";
+    internal void Expand(bool value)
+    {
+        if (_expanded == value) return;
+        _expanded = value;
+        PropertyChanged?.Invoke(this, new(nameof(Chevron)));
+    }
     public event PropertyChangedEventHandler? PropertyChanged;
 
     internal void Update(TranslationGroupRow next)
@@ -92,13 +100,14 @@ public partial class MainWindow
         var details = owner?.TranslationDetails ?? (history && key != null && _progressHistory.TryGetValue(key, out var entry)
             ? entry.Details : null);
         BindDetails(key, project, owner, details, paused);
-        if (_section == null) GroupProgressList.Visibility = Visibility.Visible;
+        GroupProgressList.Visibility = Visibility.Visible;
     }
 
     private void RenderTranslationGroups(TranslationGroupsSnapshot? groups, bool history, bool paused)
     {
         groups ??= TranslationGroupsSnapshot.Empty;
         ApplyRows(_groupRows, TranslationGroupPresentation.Summary(groups, _effectiveUiLanguage));
+        SyncSummary();
         ApplyRows(_chapterRows, TranslationGroupPresentation.Chapters(groups, _effectiveUiLanguage, history, paused));
         var active = history ? 0 : groups.ActiveChapters.Count;
         var note = !groups.IsCatalogInitialized

@@ -7,6 +7,9 @@ namespace TranslatorLab.App;
 
 public sealed record ComparisonRow(string Number, string Source, string Translation, string Status)
 {
+    internal TranslationLineDetail? Original { get; init; }
+    public string EditLabel { get; init; } = "";
+    public Visibility EditVisibility => Original?.CanCorrect == true ? Visibility.Visible : Visibility.Collapsed;
     public override string ToString() => Number + " " + Status;
 }
 
@@ -55,7 +58,6 @@ public partial class MainWindow
         _detailsRuntime = runtime;
         _detailsPaused = paused;
         if (_section == null) return;
-        GroupProgressList.Visibility = Visibility.Collapsed;
         RefreshDetails();
     }
 
@@ -68,6 +70,7 @@ public partial class MainWindow
         _detailsProject = null;
         _section = null;
         ComparisonPanel.Visibility = Visibility.Collapsed;
+        SyncSummary();
     }
 
     private void ResetPage()
@@ -91,6 +94,16 @@ public partial class MainWindow
 
     private void ExpandGroup(TranslationGroupRow row)
     {
+        if (row.Group != ProgressGroup.Chapter && row.Group == ExpandedSummary)
+        {
+            CloseSection();
+            return;
+        }
+        if (row.Group == ProgressGroup.Chapter && _section == row.Group && _chapter == row.ChapterNumber)
+        {
+            CloseSection();
+            return;
+        }
         _returnToDirectory = _section == ProgressGroup.Chapters && row.Group == ProgressGroup.Chapter;
         _directoryPage = _returnToDirectory ? _page : 0;
         if (!_returnToDirectory) OnlyFailed.IsChecked = false;
@@ -104,8 +117,14 @@ public partial class MainWindow
         _chapter = chapter;
         _page = page;
         bool directory = section == ProgressGroup.Chapters;
-        GroupProgressList.Visibility = Visibility.Collapsed;
+        SyncSummary();
+        ResizeComparison();
         ComparisonPanel.Visibility = Visibility.Visible;
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (_windowClosed || _section != section || _chapter != chapter) return;
+            ComparisonPanel.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false, VerticalAlignmentRatio = 1 });
+        });
         OnlyFailed.Visibility = directory ? Visibility.Visible : Visibility.Collapsed;
         LineHeadings.Visibility = directory ? Visibility.Collapsed : Visibility.Visible;
         ComparisonList.ItemsSource = null;
@@ -121,12 +140,47 @@ public partial class MainWindow
         ShowSection(ProgressGroup.Chapters, 0, _directoryPage);
     }
 
-    private void CollapseDetailsClicked(object sender, RoutedEventArgs args)
+    private void CollapseDetailsClicked(object sender, RoutedEventArgs args) => CloseSection();
+
+    private void CloseSection()
     {
         _section = null;
         ResetPage();
         ComparisonPanel.Visibility = Visibility.Collapsed;
-        GroupProgressList.Visibility = Visibility.Visible;
+        SyncSummary();
+    }
+
+    private ProgressGroup? ExpandedSummary => _section == ProgressGroup.Chapter ? ProgressGroup.Chapters : _section;
+    private int _summarySplit = -1, _summaryCount = -1;
+
+    private void SyncSummary()
+    {
+        // Put the single, paged detail view directly under its heading. Progress
+        // ticks update the existing row objects without moving keyboard focus.
+        var split = _groupRows.Count;
+        for (int i = 0; i < _groupRows.Count; ++i)
+        {
+            bool open = _groupRows[i].Row.Group == ExpandedSummary;
+            _groupRows[i].Expand(open);
+            if (open) split = i + 1;
+        }
+        if (split == _summarySplit && _summaryCount == _groupRows.Count) return;
+        _summarySplit = split;
+        _summaryCount = _groupRows.Count;
+        GroupSummaryRows.ItemsSource = _groupRows.Take(split).ToArray();
+        GroupSummaryTail.ItemsSource = _groupRows.Skip(split).ToArray();
+    }
+
+    private void ResizeComparison()
+    {
+        if (_section == null) return;
+        double available = Math.Clamp(GroupProgressList.ActualHeight - 68, 224, 520);
+        int count = _section == ProgressGroup.Chapters ? _directory.Count : _lines.Count;
+        // Fit short name lists without leaving a second, mostly empty page.
+        // Keep a bounded scrolling viewport for wrapped text and long groups.
+        ComparisonPanel.Height = count is > 0 and <= 6
+            ? Math.Min(available, 88 + 55 * count + (DetailPaging.Visibility == Visibility.Visible ? 42 : 0))
+            : available;
     }
 
     private void FailedFilterClicked(object sender, RoutedEventArgs args) => ShowSection(ProgressGroup.Chapters, 0, 0);
@@ -181,20 +235,14 @@ public partial class MainWindow
             }
             else
             {
-                var group = section switch
-                {
-                    ProgressGroup.Names => TranslationLineGroup.Names,
-                    ProgressGroup.Interface => TranslationLineGroup.Interface,
-                    ProgressGroup.Other => TranslationLineGroup.Other,
-                    _ => TranslationLineGroup.StoryLines
-                };
+                var group = LineGroup(section);
                 var data = await Task.Run(() => details.ReadLines(group, page * PageSize, PageSize, chapter));
                 if (Stale()) return;
                 total = data.Total;
                 int index = 0;
                 foreach (var line in data.Items)
                 {
-                    var status = UiText(line.Status switch
+                    var status = line.IsCorrected ? UiText("已校对") : UiText(line.Status switch
                     {
                         TranslationDetailStatus.Active => "翻译中",
                         TranslationDetailStatus.Completed => "已完成",
@@ -205,7 +253,11 @@ public partial class MainWindow
                     });
                     var row = new ComparisonRow(line.Position.ToString(), line.Source,
                         line.Status == TranslationDetailStatus.Native ? line.Source :
-                        string.IsNullOrEmpty(line.Translation) ? "—" : line.Translation, status);
+                        string.IsNullOrEmpty(line.Translation) ? "—" : line.Translation, status)
+                    {
+                        Original = line,
+                        EditLabel = UiText("校对译文")
+                    };
                     if (index == _lines.Count) _lines.Add(row);
                     else if (row != _lines[index]) _lines[index] = row;
                     index++;
@@ -228,6 +280,7 @@ public partial class MainWindow
             NextDetailPage.IsEnabled = page + 1 < pages;
             DetailPageTotal.Text = "/ " + pages.ToString();
             DetailPaging.Visibility = pages > 1 ? Visibility.Visible : Visibility.Collapsed;
+            ResizeComparison();
         }
         catch (Exception) when (!Stale()) { DetailMessage.Text = UiText("无法读取当前页，请重新展开。"); }
         catch (Exception) when (Stale()) { }
