@@ -23,6 +23,33 @@ internal sealed record TranslationWorkActivitySnapshot(
 
 internal enum TranslationSessionMode { OfflineOnly, LiveAttached }
 
+// This record is also serialized in offline-queue.json. Never retain provider
+// messages, source/target text, file names or request identifiers here.
+internal sealed record OfflineChapterFailure
+{
+    public int Chapter { get; }
+    public int ChapterRows { get; }
+    public string Code { get; }
+
+    internal OfflineChapterFailure(int number, int rows, string? code)
+    {
+        Chapter = number + 1;
+        ChapterRows = rows;
+        // Single provider calls wrap service codes, rolling calls pass raw values.
+        if (code?.StartsWith("OFFLINE_", StringComparison.Ordinal) == true) code = code[8..];
+        Code = code switch
+        {
+            "OUTPUT_LIMIT" or "CHAPTER_LIMIT" or "INPUT_LIMIT" or "CHAPTER_ALIGNMENT"
+                or "CHAPTER_MARKERS" or "CHAPTER_OUTPUT_REJECTED" or "INVALID_OUTPUT"
+                or "TARGET_LANGUAGE" or "LANGUAGE_INVALID" or "COOLDOWN" or "INFERENCE_FAILED" => code,
+            _ => "CHAPTER_FAILED"
+        };
+    }
+}
+
+internal sealed record OfflineFailureSummary(int RemainingLines, int FailedChapters,
+    IReadOnlyList<OfflineChapterFailure> Chapters);
+
 internal sealed record OfflineTranslationSnapshot(bool Enabled, bool IsScanning, int TotalLines,
     int CompletedLines, int RemainingLines, bool PrioritizingLiveText)
 {
@@ -31,6 +58,7 @@ internal sealed record OfflineTranslationSnapshot(bool Enabled, bool IsScanning,
     public bool IsFinished { get; init; }
     public bool HasError { get; init; }
     public int FailedLines { get; init; }
+    public OfflineFailureSummary? Failure { get; init; }
     public bool WasCancelled { get; init; }
     public long ProgressVersion { get; init; }
 }
@@ -42,7 +70,10 @@ internal sealed record CatalogActivitySnapshot(
     int Failed = 0,
     bool Processed = false,
     bool HasError = false,
-    bool WasCancelled = false);
+    bool WasCancelled = false)
+{
+    public OfflineFailureSummary? Failure { get; init; }
+}
 
 internal sealed record TranslationRuntimeActivitySnapshot(
     TranslationWorkActivitySnapshot Work,

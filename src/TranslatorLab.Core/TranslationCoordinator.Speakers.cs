@@ -1,0 +1,177 @@
+namespace TranslatorLab.App;
+
+internal sealed partial class TranslationCoordinator
+{
+    // Declarations are evidence. A capitalized word or an arbitrary database
+    // field called "name" is not sufficient to turn it into a speaker.
+    private readonly HashSet<string> _speakerWords = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string,CatalogEntry> _speakerLabels = new(StringComparer.OrdinalIgnoreCase);
+    // Accessed under _chapterGate. Never retry a rejected optional name on every
+    // refill of a long route. A new language layer gets its own attempt.
+    private readonly HashSet<string> _speakerAttempts = new(StringComparer.OrdinalIgnoreCase);
+    private string? _speakerAttemptLayer;
+
+    private void IndexSpeakers(IReadOnlyList<CatalogEntry> entries, GameEngineKind engine)
+    {
+        _speakerLabels.Clear();
+        _speakerWords.Clear();
+        _speakerAttempts.Clear();
+        if (!CanReuseLocalRows) return;
+        foreach (var e in entries)
+        {
+            if (e.Kind != "name") continue;
+            bool declared = engine switch
+            {
+                GameEngineKind.RenPy => e.Context == "character",
+                GameEngineKind.RpgMakerMv or GameEngineKind.RpgMakerMz =>
+                    e.Context is "event:show-text" or "event:change-name" or "event:change-nickname"
+                    || string.Equals(Path.GetFileName(e.Source),"Actors.json",StringComparison.OrdinalIgnoreCase),
+                _ => false,
+            };
+            if (!declared) continue;
+            var text = TextIdentity.Canonicalize(e.Text);
+            if (!TranslationCache.SimpleLabel(text) || !_speakerLabels.TryAdd(text,e with { Text=text })) continue;
+            foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(text,@"[A-Za-z]+"))
+                _speakerWords.Add(m.Value);
+        }
+    }
+
+    private bool MentionsSpeaker(string text) => _speakerWords.Count != 0 &&
+        System.Text.RegularExpressions.Regex.Matches(text,@"[A-Za-z]+").Any(m=>_speakerWords.Contains(m.Value));
+
+    private bool IsDeclaredSpeaker(CatalogEntry e) => e.Kind == "name" &&
+        _speakerLabels.ContainsKey(TextIdentity.Canonicalize(e.Text));
+
+    private async Task PrepareSpeakersAsync((CatalogEntry Entry,GameTranslationContext Context)[] rows,
+        bool live, Action<int,IReadOnlyList<CatalogEntry>?> finished, CancellationToken token)
+    {
+        var aliases = rows.GroupBy(x => TextIdentity.Canonicalize(x.Entry.Text),StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.ToArray(),StringComparer.OrdinalIgnoreCase);
+        var jobs = aliases.Values.Select(group => group[0]).Chunk(24).Select(g => new GroupJob(-1,g));
+        await RunGroupsAsync(jobs,live,(number,items) =>
+        {
+            var expanded = new List<CatalogEntry>();
+            var layer=NativeIdentityContext("name");
+            foreach (var e in items!)
+            foreach (var (entry,_) in aliases[TextIdentity.Canonicalize(e.Text)])
+            {
+                // Normal cache lookup materializes unambiguous spelling aliases.
+                if (!ChapterHit("name",layer,entry.Text,out _) && live)
+                    SpeakerAttempts(layer).Add(TextIdentity.Canonicalize(entry.Text));
+                expanded.Add(entry);
+            }
+            finished(-1,expanded);
+        },token,null).ConfigureAwait(false);
+    }
+
+    private HashSet<string> SpeakerAttempts(string layer)
+    {
+        if (_speakerAttemptLayer != layer)
+        {
+            _speakerAttempts.Clear();
+            _speakerAttemptLayer=layer;
+        }
+        return _speakerAttempts;
+    }
+
+    // Direct play has no UI inventory. Anchored continuation can also omit the
+    // file declaring a speaker. Only inspect missing prose in the admitted jobs.
+    private List<CatalogEntry> MissingSpeakers(IEnumerable<int> chapters,string layer,CancellationToken token)
+    {
+        var wanted=new List<CatalogEntry>();
+        var tried=SpeakerAttempts(layer);
+        if (tried.Count==_speakerLabels.Count) return wanted;
+        var seen=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var number in chapters)
+        {
+            token.ThrowIfCancellationRequested();
+            if (number<0 || _failedChapters.TryGetValue((number,layer),out var until) && Environment.TickCount64<until)
+                continue;
+            var prose=new List<TranslationRequestItem>();
+            foreach (var entry in _chapters[number])
+            {
+                token.ThrowIfCancellationRequested();
+                if (entry.Kind is "dialogue" or "menu" && MentionsSpeaker(entry.Text) && MissingLine(entry,layer))
+                    prose.Add(new TranslationRequestItem("",entry.Kind,entry.Text));
+            }
+            // The existing terminology parser already handles word boundaries,
+            // ambiguous words and interpolation. Keep its exact candidate rules.
+            GameNameTerminology.ResolveWithLookup(_settings,prose,s =>
+            {
+                if (wanted.Count<GameNameTerminology.MaximumQueries && _speakerLabels.TryGetValue(s,out var declaration)
+                    && seen.Add(s) && !tried.Contains(s) && !ChapterHit("name",layer,declaration.Text,out _))
+                    wanted.Add(declaration);
+                return null;
+            });
+            if (wanted.Count==GameNameTerminology.MaximumQueries) break;
+        }
+        return wanted;
+    }
+
+    // Both callers already own the chapter writer. Do not re-enter RunGroupsAsync
+    // or wait for a live request whose own chapter is waiting for this writer.
+    private async Task WarmLiveSpeakersAsync(IEnumerable<int> chapters,string layer,CancellationToken token)
+    {
+        if (_speakerLabels.Count==0 || !CanGroupLocalWork || layer!=NativeIdentityContext("name")) return;
+        var names=MissingSpeakers(chapters,layer,token);
+        if (names.Count==0) return;
+        try
+        {
+            var prepared=names.Chunk(24).Select(batch=>PrepareGroupJob(new GroupJob(-1,
+                batch.Select(e=>(e,new GameTranslationContext(Kind:"name"))).ToArray()),null,layer))
+                .Where(job=>job.Bytes>0).ToArray();
+            if (prepared.Length>0)
+            {
+                var inputs=prepared.Select(job=>job.Input).ToArray();
+                void Complete(int index,IReadOnlyList<string>? result,string? error)
+                {
+                    if (result==null || token.IsCancellationRequested || layer!=NativeIdentityContext("name")) return;
+                    try { PublishGroupResult(prepared[index],result,layer,token); }
+                    catch (InvalidDataException) { /* Invalid names cannot seed the story. */ }
+                }
+                token.ThrowIfCancellationRequested();
+                if (_submitRolling!=null)
+                    await _submitRolling(inputs,_settings,Complete,token,true,null,_=>null).ConfigureAwait(false);
+                else await _submitGroup!(inputs,_settings,Complete,token,true,null).ConfigureAwait(false);
+            }
+        }
+        catch (Exception ex) when (ex is InvalidDataException or
+            TranslationProviderException { IsConfigurationError:false, IsTransient:false })
+        {
+            // No story has been admitted to the worker yet. Keep the original
+            // words in the chapter instead of resubmitting a rejected UI batch.
+            StatusChanged?.Invoke("本地角色名预译未完成，继续翻译正文。"+ex.Message);
+        }
+        token.ThrowIfCancellationRequested();
+        if (layer==NativeIdentityContext("name"))
+            foreach (var entry in names)
+                if (!ChapterHit("name",layer,entry.Text,out _)) SpeakerAttempts(layer).Add(entry.Text);
+    }
+
+    private Dictionary<string,string>? ResolveChapterSpeakers(IReadOnlyList<CatalogEntry> chapter)
+    {
+        if (_speakerLabels.Count == 0) return null;
+        var layer = NativeIdentityContext("name");
+        var names = GameNameTerminology.ResolveWithLookup(_settings,
+            chapter.Select(e => new TranslationRequestItem("",e.Kind,e.Text)).ToArray(),
+            s => _speakerLabels.ContainsKey(s)
+                ? _cache.UniformName(_settings.SourceLanguage,_settings.TargetLanguage,layer,s) : null);
+        var eligible = names.Where(n => n.Target.Length <= Math.Min(32,n.Source.Length*2)
+                && n.Target.All(c => c is >= '\u3400' and <= '\u9fff' or '·' or '・'))
+            .ToDictionary(n=>n.Source,n=>n.Target,StringComparer.Ordinal);
+        return eligible.Count == 0 ? null : eligible;
+    }
+
+    private void CheckChapterSpeakers(ChapterLine[] lines)
+    {
+        var seen = new HashSet<GameNameTerm>();
+        foreach (var line in lines)
+        {
+            if (line.Names == null) continue;
+            foreach (var name in line.Names)
+                if (seen.Add(name) && _cache.UniformName(_settings.SourceLanguage,_settings.TargetLanguage,
+                    NativeIdentityContext("name"),name.Source)?.Text != name.Target)
+                    throw new InvalidDataException("角色译名已变化，整章未写入。");
+        }
+    }
+}

@@ -32,14 +32,17 @@ internal sealed class Dlss5StartupStateStore(bool enabled)
     internal Dlss5StartupSnapshot Snapshot { get { lock (_gate) return _snapshot; } }
     internal event Action<Dlss5StartupSnapshot>? Changed;
 
-    internal void PrepareForAttach()
+    internal void PrepareForAttach() => PrepareForAttach(enabled);
+
+    internal void PrepareForAttach(bool enableDlss5)
     {
-        if (!enabled) return;
         Dlss5StartupSnapshot changed;
         lock (_gate)
         {
             _attachmentGeneration++;
-            changed = _snapshot = new(_snapshot.Sequence + 1, Dlss5StartupState.WaitingForPresentation, "", null);
+            var state = enableDlss5 ? Dlss5StartupState.WaitingForPresentation : Dlss5StartupState.Disabled;
+            if (_snapshot.State == state && _snapshot.GameProcessId == null) return;
+            changed = _snapshot = new(_snapshot.Sequence + 1, state, "", null);
         }
         Changed?.Invoke(changed);
     }

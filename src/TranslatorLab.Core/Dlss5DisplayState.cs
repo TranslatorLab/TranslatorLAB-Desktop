@@ -43,24 +43,30 @@ internal sealed class Dlss5DisplayStateStore(bool enabled)
     private Dlss5DisplaySnapshot _snapshot = new(0, 0, false, false, "") { IsStopped = !enabled };
     private bool _desiredPaused;
     private bool _unconfirmedDesired;
+    private long _lastControlRevision;
     private long _acknowledgedRevision;
     private Timer? _acknowledgementDeadline;
 
     internal Dlss5DisplaySnapshot Snapshot { get { lock (_gate) return _snapshot; } }
     internal event Action<Dlss5DisplaySnapshot>? Changed;
 
-    internal void PrepareForAttach()
+    internal void PrepareForAttach() => PrepareForAttach(enabled);
+
+    internal void PrepareForAttach(bool enableDlss5)
     {
-        if (!enabled) return;
         Dlss5DisplaySnapshot changed;
         lock (_gate)
         {
+            if (_snapshot.IsStopped == !enableDlss5 && _snapshot.ControlRevision == 0
+                && _snapshot.FailureReason.Length == 0) return;
             _acknowledgementDeadline?.Dispose();
             _acknowledgementDeadline = null;
             _desiredPaused = false;
             _unconfirmedDesired = false;
-            _acknowledgedRevision = 0;
-            changed = _snapshot = new(_snapshot.Sequence + 1, _snapshot.ControlRevision, false, false, "");
+            // Revision zero keeps the UI silent until a command is acknowledged.
+            // Never reuse a wire revision from a previous renderer or timer.
+            _acknowledgedRevision = _lastControlRevision;
+            changed = _snapshot = new(_snapshot.Sequence + 1, 0, false, false, "") { IsStopped = !enableDlss5 };
         }
         Changed?.Invoke(changed);
     }
@@ -75,11 +81,12 @@ internal sealed class Dlss5DisplayStateStore(bool enabled)
             // A timeout means the game's state is unknown. Further presses still
             // invert the last requested target until a definitive acknowledgement.
             var requested = _unconfirmedDesired ? !_desiredPaused : !_snapshot.IsPaused;
-            var revision = _snapshot.ControlRevision + 1;
+            var revision = _lastControlRevision + 1;
             try { sent = publish(requested, revision); }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException) { sent = false; }
             if (sent)
             {
+                _lastControlRevision = revision;
                 _desiredPaused = requested;
                 _unconfirmedDesired = true;
                 changed = _snapshot = _snapshot with { Sequence = _snapshot.Sequence + 1,

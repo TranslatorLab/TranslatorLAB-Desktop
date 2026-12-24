@@ -42,6 +42,8 @@ internal sealed partial class TranslationCoordinator
         _submitRolling = rolling;
         if (_localChapter != null && submitGroup == null && rolling == null)
             _submitRolling = _localChapter.TranslateRollingAsync;
+        _slotSources.Clear();
+        IndexSpeakers(entries,engine);
         _chapterDirectory = directory;
         _chapters = new StoryChapterIndex(entries, engine).Chapters;
         for (int n = 0; n < _chapters.Count; n++)
@@ -50,6 +52,7 @@ internal sealed partial class TranslationCoordinator
             {
                 var text = TextIdentity.Canonicalize(e.Text);
                 _byStoryLocation.TryAdd((e.Source, e.Node, e.Kind, text), n);
+                IndexChapterSlots(e,text);
                 if (!_byStoryText.TryGetValue((e.Kind, text), out var hits))
                     _byStoryText[(e.Kind, text)] = hits = [];
                 if (hits.Count == 0 || hits[^1] != n) hits.Add(n);
@@ -139,13 +142,15 @@ internal sealed partial class TranslationCoordinator
     }
 
     private sealed record ChapterLine(CatalogEntry Entry, string Source, ProtectedText Protected,
-        string Masked, List<(string Id, string Token)> Markers);
+        string Masked, List<(string Id, string Token)> Markers, List<GameNameTerm>? Names);
 
     private static readonly Regex ChapterTag = new(@"\[V[0-9]{3,7}\]", RegexOptions.CultureInvariant);
 
-    private ChapterLine[] MaskChapter(IReadOnlyList<CatalogEntry> chapter)
+    private ChapterLine[] MaskChapter(IReadOnlyList<CatalogEntry> chapter, bool story = true)
     {
         int serial = 0;
+        var terms = story ? ResolveChapterSpeakers(chapter) : null;
+        var namePattern = terms == null ? null : string.Join("|",terms.Keys.OrderByDescending(x=>x.Length).Select(Regex.Escape));
         return chapter.Select(e =>
         {
             var source = TextIdentity.Canonicalize(e.Text);
@@ -155,14 +160,44 @@ internal sealed partial class TranslationCoordinator
             // Escape only the literal delimiters left by the syntax protector.
             var pattern = Regex.Escape(p.PlaceholderPrefix) + @"[0-9]+__|\r\n?|\n";
             if (p.RpgMakerSyntax) pattern += @"|[\[\]{}]";
+            List<GameNameTerm>? names = null;
+            if (namePattern != null && e.Kind is "dialogue" or "menu")
+            {
+                // Placeholder underscores are delimiters, not part of a name.
+                var control = Regex.Escape(p.PlaceholderPrefix) + @"[0-9]+__";
+                pattern += @"|(?:(?<![\w'’-])|(?<=" + control + "))(?:" + namePattern +
+                    @")(?:(?![\w'’-])|(?=" + control + "))";
+            }
             var masked = Regex.Replace(p.Text, pattern, m =>
             {
                 var id = FormattableString.Invariant($"[V{++serial:D3}]");
-                tags.Add((id, m.Value));
+                if (terms != null && terms.TryGetValue(m.Value,out var display))
+                {
+                    tags.Add((id,display));
+                    (names ??= []).Add(new GameNameTerm(m.Value,display));
+                }
+                else tags.Add((id, m.Value));
                 return id;
             });
-            return new ChapterLine(e, source, p, masked, tags);
+            return new ChapterLine(e, source, p, masked, tags, names);
         }).ToArray();
+    }
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll",
+        CharSet = System.Runtime.InteropServices.CharSet.Unicode, ExactSpelling = true)]
+    private static extern int LCMapStringEx(string locale, uint flags, string input, int inputLength,
+        [System.Runtime.InteropServices.Out] char[] output, int outputLength,
+        IntPtr version, IntPtr reserved, IntPtr sortHandle);
+
+    private static string SimplifyDraft(string value)
+    {
+        // Windows LCMAP_SIMPLIFIED_CHINESE is available independently of
+        // installed language packs. If no mapping is available, keep the draft.
+        var buffer = new char[value.Length];
+        int length = LCMapStringEx("zh-CN", 0x02000000, value, value.Length, buffer, buffer.Length,
+            IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+        return length == value.Length && !value.AsSpan().SequenceEqual(buffer)
+            ? new string(buffer) : value;
     }
 
     private string RestoreChapterLine(ChapterLine row, string value, int line)
@@ -172,6 +207,13 @@ internal sealed partial class TranslationCoordinator
         if (string.IsNullOrWhiteSpace(value) || value.IndexOfAny(['\r','\n']) >= 0) throw BadLine();
         if (row.Protected.RpgMakerSyntax && ChapterTag.Replace(value, string.Empty).IndexOfAny(['[', ']', '{', '}']) >= 0)
             throw BadLine();
+        // HY can change script partway through a long chapter. Convert only
+        // new, local zh-CN output, while names and engine syntax are masked.
+        // Known rows, cache hits, manual edits and API translations bypass this.
+        if (CanReuseLocalRows && _settings.TargetLanguage == "zh-CN" && OperatingSystem.IsWindows())
+        {
+            value = SimplifyDraft(value);
+        }
         var unmasked = ChapterTag.Replace(value, match =>
         {
             if (pos >= row.Markers.Count || row.Markers[pos].Id != match.Value) throw BadLine();
@@ -218,7 +260,8 @@ internal sealed partial class TranslationCoordinator
     // Live and offline producers share this single writer. Recheck the entire
     // chapter after admission, so concurrent callers and resumed runs cost no
     // second model turn. A partial hit still contributes every line as context.
-    internal async Task<bool> EnsureChapterAsync(int number, CancellationToken token, bool live = false)
+    internal async Task<bool> EnsureChapterAsync(int number, CancellationToken token, bool live = false,
+        Action<OfflineChapterFailure>? chapterFailed = null)
     {
         while (true)
         {
@@ -263,7 +306,7 @@ internal sealed partial class TranslationCoordinator
             try
             {
                 if (!live) Volatile.Write(ref _runningChapter, new BackgroundChapter(number, slice));
-                return await SubmitChapterAsync(number, slice.Token).ConfigureAwait(false);
+                return await SubmitChapterAsync(number, slice.Token, chapterFailed).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (slice.IsCancellationRequested && !token.IsCancellationRequested)
             {
@@ -279,14 +322,19 @@ internal sealed partial class TranslationCoordinator
         }
     }
 
-    private async Task<bool> SubmitChapterAsync(int number, CancellationToken token)
+    private async Task<bool> SubmitChapterAsync(int number, CancellationToken token,
+        Action<OfflineChapterFailure>? chapterFailed)
     {
         var layer = NativeIdentityContext("dialogue");
         var began = false;
         try
         {
             var chapter = _chapters[number];
-            if (_failedChapters.TryGetValue((number, layer), out var retryAt) && Environment.TickCount64 < retryAt) return false;
+            if (_failedChapters.TryGetValue((number, layer), out var retryAt) && Environment.TickCount64 < retryAt)
+            {
+                chapterFailed?.Invoke(new(number, chapter.Count, "COOLDOWN"));
+                return false;
+            }
             _failedChapters.Remove((number, layer));
             var known = KnownLines(chapter, layer);
             if (known?.Count == chapter.Count) return true;
@@ -294,6 +342,11 @@ internal sealed partial class TranslationCoordinator
             // Give the completed ring a paint frame before the next resets it.
             var delay = CanGroupLocalWork ? 0 : 250 - (Environment.TickCount64 - _lastChapterFinished);
             if (delay > 0) await Task.Delay((int)delay, token).ConfigureAwait(false);
+            if (_speakerLabels.Count!=0 && CanGroupLocalWork)
+            {
+                await WarmLiveSpeakersAsync([number],layer,token).ConfigureAwait(false);
+                if (layer!=NativeIdentityContext("dialogue")) return false;
+            }
             var lines = MaskChapter(chapter);
             var total = lines.Length;
             began = true;
@@ -305,12 +358,13 @@ internal sealed partial class TranslationCoordinator
                     ChapterProgress.Write(_chapterDirectory, done, total);
             }
             var texts = lines.Select(l => l.Masked).ToArray();
-            var result = _localChapter != null
-                ? await _localChapter.TranslateChapterAsync(texts, "", _settings, Progress, token, known).ConfigureAwait(false)
+            var reuse = ReuseChapterRows(lines,known,layer);
+            var result = reuse?.Context.Count == total ? texts : _localChapter != null
+                ? await _localChapter.TranslateChapterAsync(texts, "", _settings, Progress, token, reuse?.Context ?? known).ConfigureAwait(false)
                 : await _submitChapter!(texts, CanGroupLocalWork ? "" : ChapterTerms(lines),
                     _settings, Progress, token).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
-            CommitChapter(lines, result, layer, token, known);
+            CommitChapter(lines, result, layer, token, known, reuse);
             _lastChapterFinished = Environment.TickCount64;
             ChapterProgress.Write(_chapterDirectory, total, total);
             began = false;
@@ -322,6 +376,8 @@ internal sealed partial class TranslationCoordinator
             token.ThrowIfCancellationRequested();
             _failedChapters[(number, layer)] = ex is TranslationProviderException { IsTransient: true }
                 ? Environment.TickCount64 + 10000 : long.MaxValue;
+            chapterFailed?.Invoke(new(number, _chapters[number].Count,
+                (ex as TranslationProviderException)?.ErrorCode ?? "CHAPTER_OUTPUT_REJECTED"));
             StatusChanged?.Invoke($"第 {number + 1} 章未完成，保留原文。{ex.Message}");
             return false;
         }
@@ -332,7 +388,7 @@ internal sealed partial class TranslationCoordinator
     }
 
     private void CommitChapter(ChapterLine[] lines, IReadOnlyList<string> result, string layer, CancellationToken token,
-        IReadOnlyList<int>? known)
+        IReadOnlyList<int>? known, ChapterReuse? reuse)
     {
         var total = lines.Length;
         if (result.Count != total) throw new InvalidDataException("行数不符，整章未写入。");
@@ -348,7 +404,9 @@ internal sealed partial class TranslationCoordinator
                 continue;
             }
             var row = lines[i];
-            var text = RestoreChapterLine(row, result[i], i + 1);
+            var text = reuse != null && reuse.Links.TryGetValue(i,out var link)
+                ? ResolveChapterLink(link,restored,row,i,result)
+                : RestoreChapterLine(row, result[i], i + 1);
             if (!_cache.CanPublishChapterLine(_settings.SourceLanguage, _settings.TargetLanguage,
                     row.Entry.Kind, layer, row.Source, text))
                 throw new InvalidDataException($"第 {i + 1} 行包含无效译文，整章未写入。");
@@ -358,6 +416,8 @@ internal sealed partial class TranslationCoordinator
         {
             token.ThrowIfCancellationRequested();
             if (layer != NativeIdentityContext("dialogue")) throw new InvalidDataException("当前游戏语言已切换。");
+            CheckChapterReuse(reuse,layer);
+            CheckChapterSpeakers(lines);
             if (known != null && known.Any(i => MissingLine(lines[i].Entry, layer)))
                 throw new InvalidDataException("章节缓存已失效，整章未写入。");
             for (int i = 0; i < total; i++)

@@ -415,7 +415,7 @@ class GameGroupTests(unittest.TestCase):
                 self.assertEqual(expected,worker.game_threads())
         for usage,device in [('game','cuda'),('game','cpu'),('browser','cpu'),('standalone','cpu')]:
             with patch.object(worker, 'CHILDREN', []), patch.object(worker.subprocess,'Popen') as start, \
-                    patch.object(worker.HyMt,'_http',return_value={'status':'ok'}), \
+                    patch.object(worker.HyMt,'_http',return_value={'status':'ok','default_generation_settings':{'n_ctx':32768}}), \
                     patch.object(worker.HyMt,'translate'),patch.object(worker,'game_threads',return_value=7), \
                     patch.object(worker.sys,'stderr',io.StringIO()):
                 start.return_value.stdout = io.BytesIO(b'offloaded 33/33 layers to GPU\n' if device=='cuda' else b'')

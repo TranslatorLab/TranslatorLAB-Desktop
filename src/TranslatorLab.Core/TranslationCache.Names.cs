@@ -55,7 +55,27 @@ internal sealed partial class TranslationCache
         if (match is { } found) Publish(source, target, kind, context, text, found.Text, found.Quality, false);
     }
 
-    private static bool SimpleLabel(string text)
+    // Unlike name-box lookup, a conflict in *any* spelling prevents using a
+    // name as a mandatory term in prose. Never scan unrelated games or languages.
+    internal CachedTranslation? UniformName(string source, string target, string layer, string text)
+    {
+        var group = NameGroup(Key(source,target,"name",layer,text));
+        if (group == null) return null;
+        lock (_gate)
+        {
+            if (!_characterNames.TryGetValue(group,out var keys)) return null;
+            CachedTranslation? found = null;
+            foreach (var key in keys)
+            {
+                if (!_entries.TryGetValue(key,out var value) || !SimpleLabel(value)
+                    || !IsSafeOwnedRenPyTranslation(key,value) || found is { } f && f.Text != value) return null;
+                found = new(value,QualityForKey(key));
+            }
+            return found;
+        }
+    }
+
+    internal static bool SimpleLabel(string text)
     {
         if (text.Length is 0 or > 96 || !text.Any(char.IsLetter)) return false;
         return text.EnumerateRunes().All(r => Rune.IsLetterOrDigit(r)

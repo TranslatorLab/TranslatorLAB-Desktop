@@ -251,7 +251,7 @@ public partial class MainWindow : Window
         };
         GamePathTextBox.Text = settings.GameExecutable;
         SelectByTag(OfflineDeviceComboBox, settings.OfflineTranslationDevice, "auto");
-        _dlss5Preference = settings.EnableDlss5;
+        _dlss5Preference = false; // Applied from the selected project after loading the list.
         _dlss5HardwareAccelerationPreference = settings.UseDlss5HardwareAcceleration;
         InitializeDlss5Hotkey(settings.Dlss5ToggleHotkey, ToggleDlss5DisplayRequested);
         SelectProjectLanguage(SourceLanguageComboBox, settings.SourceLanguage, "en");
@@ -271,7 +271,7 @@ public partial class MainWindow : Window
         SourceLanguage = SelectedTag(SourceLanguageComboBox, "en"),
         TargetLanguage = SelectedTag(TargetLanguageComboBox, "zh-CN"),
         OfflineTranslationDevice = SelectedTag(OfflineDeviceComboBox, "auto"),
-        EnableDlss5 = _dlss5Preference,
+        EnableDlss5 = _selectedProject?.EnableDlss5 == true,
         UseDlss5HardwareAcceleration = _dlss5HardwareAccelerationPreference,
         Dlss5ToggleHotkey = GetDlss5HotkeySetting(),
     };
@@ -434,6 +434,26 @@ public partial class MainWindow : Window
         }
     }
 
+    private void BindForegroundRuntime(TranslationRuntime attachedRuntime,long generation)
+    {
+        Action<string> statusSubscription = status =>
+            RuntimeStatusChanged(attachedRuntime, generation, status);
+        Action<string> debugSubscription = message =>
+            RuntimeDebugMessage(attachedRuntime, generation, message);
+        Action<TranslationRuntime> exitSubscription = source =>
+            RuntimeGameExited(source, generation);
+        attachedRuntime.StatusChanged += statusSubscription;
+        attachedRuntime.DebugMessage += debugSubscription;
+        attachedRuntime.GameExited += exitSubscription;
+        _runtimeStatusSubscription = statusSubscription;
+        _runtimeDebugSubscription = debugSubscription;
+        _runtimeExitSubscription = exitSubscription;
+        _runtime = attachedRuntime;
+        _uiState = RuntimeUiState.Running;
+        AttachChapterOverlay(attachedRuntime);
+        AttachDlss5Notifications(attachedRuntime, generation);
+    }
+
     private async Task StartSessionAsync(bool offline, TranslatorLab.Adapters.ITextAdapter? adapter=null)
     {
         if (_previewMode)
@@ -455,7 +475,7 @@ public partial class MainWindow : Window
                 UpdateStatus(UiText("该游戏正在导出语言包，请等待导出完成后再开始翻译。"));
                 return;
             }
-            if (AllOfflineActive || _removingProject || _uiState != RuntimeUiState.Idle
+            if (AllOfflineActive && (offline || adapter != null || _queuedProject?.Id == _selectedProject?.Id) || _removingProject || _uiState != RuntimeUiState.Idle
                 || _setupCancellation is not null
                 || _runtime is not null
                 || _startupTask is not null
@@ -495,6 +515,9 @@ public partial class MainWindow : Window
             var settings = ReadSettings();
 
             _settingsStore.Save(settings);
+            // Never start another full VRAM pool alongside an existing game.
+            // This affects only the second session, after preferences were saved.
+            if (Volatile.Read(ref _queueAcceleratorOwners) != 0) settings.OfflineTranslationDevice = "cpu";
             settings.SessionAdapter=adapter;
             _statusHistoryLines.Clear();
             _lastStatusPhaseKey = null;
@@ -573,22 +596,7 @@ public partial class MainWindow : Window
                     && !startupCancellation.IsCancellationRequested)
                 {
                     var attachedRuntime = candidateRuntime;
-                    Action<string> statusSubscription = status =>
-                        RuntimeStatusChanged(attachedRuntime, generation, status);
-                    Action<string> debugSubscription = message =>
-                        RuntimeDebugMessage(attachedRuntime, generation, message);
-                    Action<TranslationRuntime> exitSubscription = source =>
-                        RuntimeGameExited(source, generation);
-                    attachedRuntime.StatusChanged += statusSubscription;
-                    attachedRuntime.DebugMessage += debugSubscription;
-                    attachedRuntime.GameExited += exitSubscription;
-                    _runtimeStatusSubscription = statusSubscription;
-                    _runtimeDebugSubscription = debugSubscription;
-                    _runtimeExitSubscription = exitSubscription;
-                    _runtime = attachedRuntime;
-                    _uiState = RuntimeUiState.Running;
-                    AttachChapterOverlay(attachedRuntime);
-                    AttachDlss5Notifications(attachedRuntime, generation);
+                    BindForegroundRuntime(attachedRuntime,generation);
 
                     candidateRuntime = null;
                     attached = true;
@@ -670,6 +678,11 @@ public partial class MainWindow : Window
             return;
         }
 
+        if (AllOfflineActive && _runtime == null && _startupTask == null)
+        {
+            await StopAllOfflineAsync();
+            return;
+        }
         await StopRuntimeAsync(
             "后台翻译与文字桥已停止；已经运行的游戏不会被强制关闭，已载入译文仍可继续使用。");
     }
@@ -694,13 +707,15 @@ public partial class MainWindow : Window
             return;
         }
 
+        if (_queuedSession?.Runtime == runtime && runtime.SessionMode == TranslationSessionMode.OfflineOnly
+            && !runtime.HasTerminalGameExited)
+        {
+            ReturnForegroundToQueue(runtime);
+            return;
+        }
         if (runtime.SessionMode == TranslationSessionMode.OfflineOnly && !runtime.HasTerminalGameExited)
         {
-            _dlss5ToastWindow?.Hide();
-            UpdateDlss5HotkeyActivation(false, 0);
-            UpdateStatus(UiText(runtime.OfflineTranslationEnabled ? "游戏已退出，离线翻译继续进行。"
-                : "离线翻译已暂停；已有译文保留，可恢复或启动游戏。"));
-            return;
+            if (_liveAttachmentTask != null) return; // The attach continuation releases this lease.
         }
 
         await StopRuntimeAsync("游戏已退出，翻译会话已结束。");
@@ -708,7 +723,6 @@ public partial class MainWindow : Window
 
     private async Task StopRuntimeAsync(string finalStatus)
     {
-        if (AllOfflineActive) { await StopAllOfflineAsync(); return; }
         Task<string> stopTask;
         await _runtimeGate.WaitAsync();
         try
@@ -782,6 +796,11 @@ public partial class MainWindow : Window
         try
         {
             runtime = _runtime;
+            if (_queuedSession is { } shared && shared.Runtime == runtime)
+            {
+                shared.OwnerStopping = true;
+                _manuallyPaused = false;
+            }
             if (runtime is not null) RememberTranslationProgress(runtime);
             DetachChapterOverlay();
             DetachDlss5Notifications(runtime);

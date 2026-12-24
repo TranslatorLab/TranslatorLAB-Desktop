@@ -20,7 +20,7 @@ internal sealed partial class TranslationCoordinator
 
     private sealed record GroupJob(int Number, (CatalogEntry Entry, GameTranslationContext Context)[]? Ui = null);
     private sealed record PreparedJob(GroupJob Job, OfflineChapterInput Input, ChapterLine[] Lines,
-        OfflineUiPlan? Ui, int Bytes);
+        OfflineUiPlan? Ui, int Bytes, ChapterReuse? Reuse = null);
 
     // A visible waiter joins its own chapter, never the slowest chapter in the group.
     private sealed class ActiveGroup(CancellationTokenSource cancel, IReadOnlyList<PreparedJob> jobs,
@@ -185,14 +185,19 @@ internal sealed partial class TranslationCoordinator
         return !NativeLine(text) && !ChapterHit(e.Kind, layer, text, out _);
     }
 
-    private PreparedJob PrepareGroupJob(GroupJob job, IReadOnlyList<int>? known)
+    private PreparedJob PrepareGroupJob(GroupJob job, IReadOnlyList<int>? known, string layer)
     {
-        var lines = MaskChapter(job.Ui is null ? _chapters[job.Number] : job.Ui.Select(x => x.Entry).ToArray());
+        var lines = MaskChapter(job.Ui is null ? _chapters[job.Number] : job.Ui.Select(x => x.Entry).ToArray(), story:job.Ui == null);
         OfflineUiPlan? ui = null;
+        ChapterReuse? reuse = null;
         OfflineChapterInput input;
         if (job.Ui is null)
         {
+            reuse = ReuseChapterRows(lines,known,layer);
+            known = reuse?.Context ?? known;
             input = new OfflineChapterInput(lines.Select(row => row.Masked).ToArray(), "", Known:known);
+            if (reuse?.Context.Count == lines.Length)
+                return new PreparedJob(job,input,lines,null,0,reuse);
             OfflineTranslationProvider.ValidateChapter(input.Texts, input.Terms, known);
         }
         else
@@ -202,14 +207,15 @@ internal sealed partial class TranslationCoordinator
         }
         var size = input.Texts.Count == 0 ? 0 : OfflineWorkerClient.ChapterWireBytes(input);
         if (size > 255 * 1024) throw new InvalidDataException("单个请求超过本地传输容量。");
-        return new PreparedJob(job, input, lines, ui, size);
+        return new PreparedJob(job, input, lines, ui, size, reuse);
     }
 
     private void PublishGroupResult(PreparedJob item, IReadOnlyList<string> result, string layer, CancellationToken token)
     {
         if (item.Ui == null)
         {
-            CommitChapter(item.Lines, result, layer, token, item.Input.Known);
+            CommitChapter(item.Lines, item.Bytes == 0 ? item.Input.Texts : result, layer, token,
+                item.Reuse is { } plan ? plan.Original : item.Input.Known, item.Reuse);
             return;
         }
         var output = item.Ui.Restore(result);
@@ -240,17 +246,29 @@ internal sealed partial class TranslationCoordinator
         if (changes.Count > 0) ScheduleCacheSave();
     }
 
-    internal Task RunCatalogGroupsAsync(IEnumerable<int> chapters,
+    internal async Task RunCatalogGroupsAsync(IEnumerable<int> chapters,
         IEnumerable<(CatalogEntry Entry, GameTranslationContext Context)> other, bool live,
-        Action<int, IReadOnlyList<CatalogEntry>?> finished, CancellationToken token)
+        Action<int, IReadOnlyList<CatalogEntry>?> finished, CancellationToken token,
+        Action<OfflineChapterFailure>? chapterFailed = null)
     {
-        // Only non-story UI has a row cap. No prompt contains two chapters.
+        // Establish the game's own speaker spellings before translating the
+        // first story. Only non-story records have a row cap.
+        if (CanReuseLocalRows && _speakerLabels.Count != 0)
+        {
+            var inventory = other.ToList();
+            var names = inventory.Where(i => IsDeclaredSpeaker(i.Entry)).ToArray();
+            if (names.Length != 0)
+            {
+                await PrepareSpeakersAsync(names,live,finished,token).ConfigureAwait(false);
+                other = inventory.Where(i => !IsDeclaredSpeaker(i.Entry));
+            }
+        }
         var order = MixChapters(chapters, live, token);
         var window = !live && _submitRolling != null ? new OfflineChapterWindow() : null;
         if (window != null) order = window.Schedule(order, token);
         var jobs = order.Select(job => new GroupJob(job.Number))
             .Concat(other.Chunk(24).Select(rows => new GroupJob(-1, rows)));
-        return RunGroupsAsync(jobs, live, finished, token, window);
+        await RunGroupsAsync(jobs, live, finished, token, window, chapterFailed).ConfigureAwait(false);
     }
 
     // Estimate prompt and decode work separately. The worker owns the exact
@@ -309,7 +327,8 @@ internal sealed partial class TranslationCoordinator
     }
 
     private async Task RunGroupsAsync(IEnumerable<GroupJob> jobs, bool live,
-        Action<int, IReadOnlyList<CatalogEntry>?> finished, CancellationToken token, OfflineChapterWindow? window)
+        Action<int, IReadOnlyList<CatalogEntry>?> finished, CancellationToken token, OfflineChapterWindow? window,
+        Action<OfflineChapterFailure>? chapterFailed = null)
     {
         using var it = jobs.GetEnumerator();
         // Keep only jobs still outstanding, in submission order. A live
@@ -336,7 +355,7 @@ internal sealed partial class TranslationCoordinator
             var layer = NativeIdentityContext("dialogue");
             var slots = new Dictionary<int, PreparedJob>(ChapterSlots);
             var next = queue.First;
-            void Finish(GroupJob job, bool ok, string? error = null)
+            void Finish(GroupJob job, bool ok, string? error = null, string? code = null)
             {
                 if (!queue.Remove(job)) return;
                 if (job.Number >= 0)
@@ -345,6 +364,7 @@ internal sealed partial class TranslationCoordinator
                     if (!ok)
                     {
                         _failedChapters.TryAdd((job.Number, layer), Environment.TickCount64 + 30000);
+                        chapterFailed?.Invoke(new(job.Number, _chapters[job.Number].Count, code));
                         StatusChanged?.Invoke($"第 {job.Number+1} 章未完成，保留原文。{error}");
                     }
                     active?.Finish(job.Number, ok);
@@ -365,6 +385,10 @@ internal sealed partial class TranslationCoordinator
                         more = it.MoveNext();
                         if (!more) return null;
                         next = queue.AddLast(it.Current);
+                        // A refill callback runs inside the worker exchange. Leave
+                        // this chapter queued and drain before requesting names.
+                        if (live && _speakerLabels.Count!=0 && next.Value.Number>=0 &&
+                            MissingSpeakers([next.Value.Number],layer,slice.Token).Count!=0) return null;
                     }
                     var job = next.Value;
                     var current = next;
@@ -383,14 +407,14 @@ internal sealed partial class TranslationCoordinator
                             window.Update(ChapterWork(job.Number, layer, slice.Token));
                         if (_failedChapters.TryGetValue((job.Number,layer), out var until) && Environment.TickCount64 < until)
                         {
-                            Finish(job, false, "等待下次重试。");
+                            Finish(job, false, "等待下次重试。", "COOLDOWN");
                             continue;
                         }
                         _failedChapters.Remove((job.Number,layer));
                     }
                     try
                     {
-                        var entry = PrepareGroupJob(job, known);
+                        var entry = PrepareGroupJob(job, known, layer);
                         if (entry.Bytes == 0)
                         {
                             PublishGroupResult(entry, [], layer, slice.Token);
@@ -406,12 +430,21 @@ internal sealed partial class TranslationCoordinator
                     }
                     catch (Exception ex) when (ex is TranslationProviderException or InvalidDataException)
                     {
-                        Finish(job, false, ex.Message);
+                        Finish(job, false, ex.Message, (ex as TranslationProviderException)?.ErrorCode);
                     }
                 }
             }
             try
             {
+                if (live && _speakerLabels.Count!=0 && queue.FirstOrDefault(job=>job.Number>=0) is { } first)
+                {
+                    // A visible miss for another chapter can preempt the name
+                    // request before the main group has registered its waiters.
+                    Volatile.Write(ref _runningChapter, new BackgroundChapter(first.Number,slice));
+                    try { await WarmLiveSpeakersAsync(queue.Select(job=>job.Number),layer,slice.Token).ConfigureAwait(false); }
+                    finally { Volatile.Write(ref _runningChapter,null); }
+                    if (layer!=NativeIdentityContext("dialogue")) return;
+                }
                 var budget = 255 * 1024;
                 var ready = new List<PreparedJob>(ChapterSlots);
                 while (ready.Count < ChapterSlots && Take(budget, extend:false) is { } entry)
@@ -447,6 +480,7 @@ internal sealed partial class TranslationCoordinator
                     if (slice.IsCancellationRequested || layer != NativeIdentityContext("dialogue")) return;
                     var item = slots[index];
                     bool ok = false;
+                    var code = error;
                     try
                     {
                         if (result != null)
@@ -457,11 +491,12 @@ internal sealed partial class TranslationCoordinator
                     }
                     catch (Exception ex) when (ex is InvalidDataException or TranslationProviderException)
                     {
+                        code = (ex as TranslationProviderException)?.ErrorCode ?? "CHAPTER_OUTPUT_REJECTED";
                         error = ex.Message;
                     }
                     if (ok) Interlocked.Increment(ref _offlineGenerationVersion);
                     slots.Remove(index);
-                    Finish(item.Job, ok, error);
+                    Finish(item.Job, ok, error, code);
                 }
                 var inputs = ready.Select(e => e.Input).ToArray();
                 if (_submitRolling != null)
@@ -518,7 +553,7 @@ internal sealed partial class TranslationCoordinator
                 {
                     // Only the submitted jobs were rejected. The remainder may
                     // have been deferred solely by the current request's size.
-                    foreach (var item in slots.Values) Finish(item.Job, false, exception.Message);
+                    foreach (var item in slots.Values) Finish(item.Job, false, exception.Message, exception.ErrorCode);
                 }
                 else throw;
             }

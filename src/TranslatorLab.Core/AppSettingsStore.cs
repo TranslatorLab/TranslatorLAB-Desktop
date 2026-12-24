@@ -23,7 +23,7 @@ internal sealed class AppSettings
     public string PrimaryTranslationEngine { get; set; } = DefaultPrimaryTranslationEngine;
     public string OfflineTranslationModel { get; set; } = HyTranslationModel;
     public string OfflineTranslationDevice { get; set; } = "auto";
-    public bool EnableDlss5 { get; set; } = true;
+    public bool EnableDlss5 { get; set; }
     public bool UseDlss5HardwareAcceleration { get; set; } = true;
     public string Dlss5ToggleHotkey { get; set; } = "F10";
     // Only used by injected providers in isolated coordinator tests. HY uses

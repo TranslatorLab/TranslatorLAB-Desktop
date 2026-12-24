@@ -464,6 +464,26 @@ def watch_parent(pid):
     os._exit(0)
 
 
+def hy3_context_flags(slot):
+    # The bundled server caps a slot at yarn_orig_ctx * rope_scale even
+    # when the shared pool is much larger. Keep the original frequency
+    # correction thresholds by scaling both beta values with orig_ctx.
+    # Keep one calibration for the usual 8 GB range. Other GPU users
+    # can change free VRAM between launches without changing this model.
+    factor = 3 if 16384 < slot <= 49152 else max(1,(slot+16383)//16384)
+    return ['--rope-scaling','yarn','--rope-scale','2',
+            '--yarn-orig-ctx',str(8192*factor),
+            '--yarn-beta-fast',str(32*factor),'--yarn-beta-slow',str(factor)]
+
+
+def check_hy3_slot(props, expected):
+    actual = props.get('default_generation_settings',{}).get('n_ctx')
+    if type(actual) is not int or actual < expected:
+        # Do not admit chapters against capacity that was never allocated.
+        # Startup can fall back to a smaller pool and resize can roll back.
+        raise RuntimeError('KV_CONFIGURATION_REJECTED')
+
+
 class HyMt:
     def __init__(self, root, device, usage='game', weights=None, card=None, threads=None, deadline=None,
                  startup_stop=None, slot_limit=MAX_ROLLING_JOBS):
@@ -494,6 +514,7 @@ class HyMt:
                 self.chapter_window,self.slots,self.window_limit = card_plan(card[1],card[2],standard)
                 self.slots = min(self.slots,slot_limit)
                 self.chapter_window = min(self.chapter_window,max(16384,(self.slots*2//4)*4096))
+        self.compact_slots = usage=='game' and standard
         self.compute = 'GGUF' if weights else 'Q4_K_M'
         self.fallback = ''
         self.key = secrets.token_urlsafe(32)
@@ -544,7 +565,7 @@ class HyMt:
             command.extend(['--cache-ram','32','--cache-idle-slots','--kv-unified','--kv-unified-per-slot',str(min(65536,self.chapter_window)),
                             '--cont-batching','--threads-http',str(self.slots+4)])
         if self.usage=='game' and self.weights.name=='Hy-MT3-1.8B-Q4_K_M.gguf':
-            command.extend(['--rope-scaling','yarn','--rope-scale','2','--yarn-orig-ctx','8192'])
+            command.extend(hy3_context_flags(min(65536,self.chapter_window)))
         env = None
         if self.card:
             env = dict(os.environ,CUDA_VISIBLE_DEVICES=self.card[0])
@@ -589,6 +610,8 @@ class HyMt:
                     continue
                 if self.usage == 'game':
                     self._http('/tokenize', {'content':'Ready', 'add_special':False})
+                    if self.compact_slots and self.chapter_window > 16384:
+                        check_hy3_slot(self._http('/props'), min(65536,self.chapter_window))
                 else:
                     self.translate(['Hello.'], threading.Event())
                 if self.device == 'cuda' and not self.gpu_offloaded:
@@ -875,7 +898,7 @@ def chapter_grammar(texts, bounded=False, refs=None, chinese=False):
             if chinese and _ACTION_START.match(src):
                 pieces.extend(('onset',span(src)))
             elif chinese and (chapter_prose(src) or
-                    len(src)>19 and re.match(r'(?i)^([a-z])-\1[a-z]',src) and len(src.split())>=5):
+                    len(src)>19 and re.match(r'(?i)^([a-z])-\1[a-z]',src) and len(src.split())>=4):
                 # Avoid ending a long sentence at a lone initial (e.g. "P-please").
                 # A stammer often becomes fluent Chinese without the Latin initial.
                 stutter=re.match(r'(?i)^([a-z])-\1[a-z]',src)
@@ -986,7 +1009,7 @@ def collapsed_output(texts,values):
 def lost_dialogue(source,body):
     if len(source)<16 or re.search(r'[\u3400-\u9fff]',body):return False
     visible=_CHAPTER_TAG.sub(' ',source).strip()
-    if re.match(r'(?i)^([a-z])-\1[a-z]',visible) and len(visible.split())>=5:
+    if re.match(r'(?i)^([a-z])-\1[a-z]',visible) and len(visible.split())>=4:
         if re.fullmatch(r'(?i)[a-z][-–—.…]{0,6}',body.strip()):return True
     if len(visible)<20 or not (re.search(
             r"(?i)\b(?:ca|wo|would|should|could|do|did|does|is|are)n['’]t\s+(?:you|he|we|she|i|it|they)\b",visible) or re.search(
@@ -1021,6 +1044,25 @@ def carried_quantity(originals,indices,values):
     return suspect
 
 
+def invented_row_list(source, answer):
+    # Multiple extra ID-prefixed sentences on one short line. Do not reject
+    # dialogue that actually contains numbers or a marker with an ID.
+    if len(source)>120 or len(answer)<12 or not re.search('[0-9０-９]',answer):
+        return False
+    if re.search(r'\d',_CHAPTER_TAG.sub('',source)):
+        return False
+    return len(re.findall(r'(?<![0-9０-９])[0-9０-９]{3,6}\s*[-—－]\s*[\u3400-\u9fff]',answer))>=2
+
+
+def empty_slot_sentence(src, body):
+    if '[V' not in src or any(c.isalnum() for c in body):
+        return False
+    # A slot plus punctuation is valid for a callout or a name. It cannot
+    # replace an entire clause around that name.
+    words=re.findall('[A-Za-z]+',_CHAPTER_TAG.sub(' ',src))
+    return len(words)>=3 and sum(map(len,words))>=10
+
+
 def chapter_rows(raw, texts, target):
     rows = raw.strip().splitlines()
     if len(rows)!=len(texts):
@@ -1032,9 +1074,12 @@ def chapter_rows(raw, texts, target):
             raise ValueError('CHAPTER_ALIGNMENT')
         value=m[2].strip()
         body=_CHAPTER_TAG.sub('',value)
+        if target in ('zh-CN','zh-TW') and invented_row_list(src,body):
+            raise ValueError('CHAPTER_ALIGNMENT')
         if (_CHAPTER_TAG.findall(value)!=_CHAPTER_TAG.findall(src) or _CHAPTER_CONTROL.search(value)
                 or re.search(r'[0-9]{3,6}[|｜]',body)
                 or any(c in body for c in '[]{}') or not body.strip() and _CHAPTER_TAG.sub('',src).strip()
+                or target in ('zh-CN','zh-TW') and empty_slot_sentence(src,body)
                 or target in ('zh-CN','zh-TW') and len(re.sub(r'[\W_]+','',body))<3 and chapter_prose(_CHAPTER_TAG.sub('',src))
                 or '[V' in src and re.search(r'(?<![a-zA-Z0-9])[VＶ][0-9０-９]{3,7}(?![a-zA-Z0-9])',body)
                     and not re.search(r'(?<![a-zA-Z0-9])[VＶ][0-9０-９]{3,7}(?![a-zA-Z0-9])',_CHAPTER_TAG.sub('',src))
@@ -1205,7 +1250,13 @@ def chapter_http(backend, prompt, count, event, report, available, sent=None, sc
             {'Authorization':'Bearer '+backend.key,'Content-Type':'application/json'})
         if sent:sent()
         response=conn.getresponse()
-        if response.status!=200:raise ValueError('INFERENCE_FAILED')
+        if response.status!=200:
+            # Retry only a grammar-specific client error with the ordinary
+            # representation. Do not retry cancellation or a failed device.
+            if (response.status==400 and getattr(prompt,'short_slots',False)
+                    and b'grammar' in response.read(4096).lower()):
+                raise ValueError('CHAPTER_ALIGNMENT')
+            raise ValueError('INFERENCE_FAILED')
         echoes=0;previous=-1
         for line in response:
             if event.is_set():raise TranslationCancelled()
@@ -1236,6 +1287,7 @@ def chapter_http(backend, prompt, count, event, report, available, sent=None, sc
                 if getattr(prompt,'guard_echo',False):
                     src=prompt.sources[complete]
                     if src!='#':
+                        if invented_row_list(src,match[2]):raise ValueError('CHAPTER_ALIGNMENT')
                         if complete-previous>3:echoes=0
                         previous=complete
                         echoes=echoes+1 if copied_sentence(src,match[2]) else 0
@@ -1255,6 +1307,55 @@ def chapter_http(backend, prompt, count, event, report, available, sent=None, sc
         conn.close()
         if watcher:watcher.join(timeout=.25)
 
+class ChapterSlots:
+    """Short model-side symbols. The caller and the cache keep full row-local IDs."""
+    alphabet='◆◇●○■□▲△'
+
+    @classmethod
+    def create(cls, texts):
+        # A symbol always refers to one slot position WITHIN a numbered row.
+        # It must not occur in any source (including cached context).
+        if not any('[V' in t for t in texts):
+            return None
+        available=[c for c in cls.alphabet if all(c not in t for t in texts)]
+        mapping={}
+        for text in texts:
+            for i,tag in enumerate(_CHAPTER_TAG.findall(text)):
+                if i>=len(available) or tag in mapping:
+                    return None
+                mapping[tag]=available[i]
+        if not mapping:return None
+        obj=cls()
+        obj.mapping=mapping
+        obj.symbols=''.join(dict.fromkeys(mapping.values()))
+        obj.reserved=''.join(available)
+        obj.pattern=re.compile('['+obj.reserved+']')
+        obj.variation=re.compile('['+obj.reserved+'][\ufe00-\ufe0f]')
+        return obj
+
+    def encode(self, text):
+        return _CHAPTER_TAG.sub(lambda m:self.mapping[m[0]],text)
+
+    def grammar(self, grammar):
+        # Every free span must exclude the reserved symbols. Their number
+        # and order are fixed by the same literals as in the original grammar.
+        return self.encode(grammar).replace('|｜','|｜'+self.reserved)
+
+    def restore(self, raw, sources):
+        lines=raw.strip().splitlines()
+        if len(lines)!=len(sources):
+            raise ValueError('CHAPTER_ALIGNMENT')
+        result=[]
+        for line,source in zip(lines,sources):
+            tags=_CHAPTER_TAG.findall(source)
+            if (not line.startswith('%03d|'%(len(result)+1)) or _CHAPTER_TAG.search(line)
+                    or self.variation.search(line) or self.pattern.findall(line)!=[self.mapping[t] for t in tags]):
+                raise ValueError('CHAPTER_ALIGNMENT')
+            it=iter(tags)
+            result.append(self.pattern.sub(lambda m:next(it),line))
+        return '\n'.join(result)
+
+
 def translate_chapter(backend,texts,target,terms,event,report,stream=None,known=None):
     # At most one retry. Even the retry keeps all lines in the same request.
     if event.is_set():raise TranslationCancelled()
@@ -1268,7 +1369,12 @@ def translate_chapter(backend,texts,target,terms,event,report,stream=None,known=
     # those lines can move answers across the holes. If cached rows dominate,
     # generating their placeholders can prime a repetitive response instead.
     # Keep the full context in both forms. Prefer one copy for long inputs.
-    compact=target in ('zh-CN','zh-TW') and (
+    # A nearly complete chapter should not teach the model to emit hundreds
+    # of '#' placeholders before the last line. Supply every original in the
+    # context field and require only the few absent rows in the same turn.
+    sparse = (len(skip) >= 4*len(indices) and len(indices)<=16
+              and sum(map(len,missing)) <= 2048)
+    compact=target in ('zh-CN','zh-TW') and not sparse and (
         len(source)>24200 or len(missing)>210 or
         0<len(skip)<=len(missing) and len(missing)>=12)
     kept=skip if compact else set()
@@ -1285,6 +1391,9 @@ def translate_chapter(backend,texts,target,terms,event,report,stream=None,known=
             report(done if kept else len(skip)+done)
     def parse_chapter(encoded):
         values,bad=chapter_rows(encoded,missing,target)
+        if any((i in kept and v!='#') or (i not in kept and v=='#' and '#' not in missing[i])
+               for i,v in enumerate(values)):
+            raise ValueError('CHAPTER_ALIGNMENT')
         if skip and target in ('zh-CN','zh-TW'):
             output=(v for j,v in enumerate(values) if j not in kept)
             suspect=set(carried_quantity(texts,indices,output))
@@ -1308,7 +1417,15 @@ def translate_chapter(backend,texts,target,terms,event,report,stream=None,known=
             text=lines[0]+'\n'+'\n'.join('%03d|%s'%(key,row.split('|',1)[1]) for key,row in zip(ids,lines[1:]))
             keys=iter(ids)
             wire_grammar=re.sub(r'[0-9]{3,6}\|',lambda m:'%03d|'%next(keys),grammar)
-        prompt=ChapterPrompt(text,wire_grammar,output_source)
+        # If the compressed generation is rejected, the second attempt uses
+        # the original full tags and still includes every source row.
+        slots=(ChapterSlots.create(texts) if not attempt and target in ('zh-CN','zh-TW')
+               and getattr(backend,'compact_slots',False) else None)
+        if slots:
+            text=slots.encode(text)
+            wire_grammar=slots.grammar(wire_grammar)
+        prompt=ChapterPrompt(text,wire_grammar,slots.encode(output_source) if slots and output_source else output_source)
+        prompt.short_slots=slots is not None
         prompt.ids=ids
         prompt.retry=bool(attempt)
         prompt.sources=missing
@@ -1321,6 +1438,7 @@ def translate_chapter(backend,texts,target,terms,event,report,stream=None,known=
                 if len(decoded)!=len(ids) or any(not line.startswith('%03d|'%key) for key,line in zip(ids,decoded)):
                     raise ValueError('CHAPTER_ALIGNMENT')
                 raw='\n'.join('%03d|%s'%(i,line.split('|',1)[1]) for i,line in enumerate(decoded,1))
+            if slots:raw=slots.restore(raw,missing)
             values,bad=parse_chapter(raw)
             if (collapsed_output(missing,values) or
                     target in ('zh-CN','zh-TW') and shifted_chapter(missing,values)):

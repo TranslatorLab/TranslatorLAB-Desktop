@@ -2,7 +2,7 @@
 
 ## [⬇ 下载 Windows 版 · Download for Windows](https://github.com/TranslatorLab/TranslatorLAB-Desktop/releases/latest/download/TranslatorLAB-Windows-x64.zip)
 
-**免费 · Windows 10 / 11 x64 · ZIP 810 MB · v1.4.148**　[备用下载页 · Releases](https://github.com/TranslatorLab/TranslatorLAB-Desktop/releases/latest)
+**免费 · Windows 10 / 11 x64 · ZIP 810 MB · v1.4.149**　[备用下载页 · Releases](https://github.com/TranslatorLab/TranslatorLAB-Desktop/releases/latest)
 
 **游戏没有中文？选项看不懂，不知道下一步该选什么？** 用 TranslatorLAB 边玩边翻译剧情对白、分支选项和部分菜单。支持 F95Zone（F95）和 Steam 上常见的 Ren’Py、RPG Maker MV/MZ 等引擎。下载本地模型后即可离线翻译。
 
@@ -59,7 +59,11 @@ Extract the ZIP, open **`TranslatorLAB/TranslatorLAB.exe`** and choose your lang
 
 ## 可选的画面增强 · Optional DLSS5 visual enhancement
 
-**[1.4.148 更新说明 · Release notes](RELEASE_NOTES_v1.4.148.md)**
+**[1.4.149 更新说明 · Release notes](RELEASE_NOTES_v1.4.149.md)**
+
+**离线翻译时也能玩游戏。** 可以启动正在翻译的游戏或另一款游戏。右键点击左侧游戏名即可打开游戏目录、将游戏排到当前任务之后，或单独启用默认关闭的 DLSS5。
+
+**Play while translating offline.** Launch the same game or a different one. Right-click its name to open the folder, move it next in the queue or enable DLSS5 for that game. DLSS5 is off by default.
 
 在没有运行翻译任务时，点击 **编辑 → DLSS5 画面增强 → 安装 DLSS5**。软件会从 [Merserk 的 v7.0 发布页](https://github.com/Merserk/dlss5-visual-enhancer/releases/tag/v7.0) 下载约 543 MB，核对文件后安装，再测试显卡。请预留至少 1.5 GB 空间。兼容的 RTX 显卡和部分 Ren’Py 游戏可用。只需翻译可以跳过这一步。
 
@@ -69,7 +73,7 @@ When translation is stopped, open **Edit → DLSS5 visual enhancement → Instal
 
 **旧版用户**　如果旧版无法自动更新，请将完整 ZIP 解压到新文件夹，保留原来的目录和资料库。If automatic updates are unavailable, extract the ZIP to a new folder and keep your existing installation and library.
 
-**检查后续更新** 打开「帮助 → 检查更新」。Getting an update? Open **Help → Check for updates**. [更新内容 · What's new](RELEASE_NOTES_v1.4.148.md)
+**检查后续更新** 打开「帮助 → 检查更新」。Getting an update? Open **Help → Check for updates**. [更新内容 · What's new](RELEASE_NOTES_v1.4.149.md)
 
 从 1.4.140 起，「帮助 → 检查更新」还能修复损坏的程序文件。下载中断后可以续传。 [Update and recovery guide](tools/RECOVERY.md)
 

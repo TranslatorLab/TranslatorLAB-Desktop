@@ -62,6 +62,7 @@ internal sealed class TranslationRuntime : IAsyncDisposable
     private readonly TranslationCache _cache;
     private readonly AppSettings _settings;
     internal bool UsesApi=>_settings.SessionAdapter!=null;
+    internal bool CpuOnly => string.Equals(_settings.OfflineTranslationDevice, "cpu", StringComparison.OrdinalIgnoreCase);
     private readonly CancellationTokenSource _runtimeMissMonitorCancellation = new();
     private readonly CancellationTokenSource _catalogPretranslationCancellation = new();
     private readonly ConcurrentQueue<RuntimeDirectProgressEntry> _directRuntimeProgress = new();
@@ -198,6 +199,7 @@ internal sealed class TranslationRuntime : IAsyncDisposable
                 IsFinished = finished,
                 HasError = finished && activity.HasError,
                 FailedLines = activity.Failed,
+                Failure = finished ? activity.Failure : null,
                 // A preceding run may still be retiring after an immediate
                 // resume. Its cancellation does not pause the new owner.
                 WasCancelled = activity.WasCancelled && (!enabled || Volatile.Read(ref _catalogRunCancellation) is null),
@@ -687,7 +689,7 @@ internal sealed class TranslationRuntime : IAsyncDisposable
     };
 
     public async Task AttachLiveGameAsync(IProgress<string>? progress = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default, bool? enableDlss5 = null)
     {
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _runtimeMissMonitorCancellation.Token);
         await _liveAttachGate.WaitAsync(linked.Token).ConfigureAwait(false);
@@ -717,7 +719,7 @@ internal sealed class TranslationRuntime : IAsyncDisposable
                 if (_bridgePort == 0) _server.ConfigurePort(session.BridgePort);
             }
             attachmentStarted = true;
-            await AttachLiveCoreAsync(existing, progress, linked.Token).ConfigureAwait(false);
+            await AttachLiveCoreAsync(existing, progress, linked.Token, enableDlss5).ConfigureAwait(false);
             existing = null;
         }
         catch
@@ -745,15 +747,16 @@ internal sealed class TranslationRuntime : IAsyncDisposable
     }
 
     private async Task AttachLiveCoreAsync(Process? existingGameProcess, IProgress<string>? progress,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, bool? enableDlss5 = null)
     {
         await _dlss5DetachCleanup.WaitAsync(cancellationToken).ConfigureAwait(false);
         var dlssAttachmentRevision = Interlocked.Increment(ref _dlss5AttachmentRevision);
-        if (_settings.EnableDlss5)
-        {
-            _dlss5Startup.PrepareForAttach();
-            _dlss5Display.PrepareForAttach();
-        }
+        // An offline session may predate a change to this game's launch preference.
+        // Keep the original stores and their notification subscriptions for the session.
+        var useDlss5 = enableDlss5 ?? _settings.EnableDlss5;
+        Volatile.Write(ref _dlss5Status, useDlss5 ? "DLSS 5：正在验证渲染支持…" : "DLSS 5：已关闭。");
+        _dlss5Startup.PrepareForAttach(useDlss5);
+        _dlss5Display.PrepareForAttach(useDlss5);
         Volatile.Write(ref _liveAttachmentRequested, 1);
         if (OfflineTranslationEnabled)
         {
@@ -794,7 +797,7 @@ internal sealed class TranslationRuntime : IAsyncDisposable
             this._bridgePort = port;
             CompleteStartupStage();
 
-            if (_settings.EnableDlss5)
+            if (useDlss5)
             {
                 void ReportDlss5(string text)
                 {
@@ -961,6 +964,7 @@ internal sealed class TranslationRuntime : IAsyncDisposable
         bool restrictToPreferredSourceSuffix,
         CancellationToken cancellationToken)
     {
+        OfflineFailureSummary? failure = null;
         var progress = new InlineProgress(ForwardStatus, value =>
         {
             Volatile.Write(ref _catalogActivity, value);
@@ -978,7 +982,11 @@ internal sealed class TranslationRuntime : IAsyncDisposable
                 var missing = Math.Max(0, activity.Total - activity.Translated - activity.Cached);
                 var failed = faulted || activity.Total == 0 || missing != 0
                     || _coordinator.RequiredResultQuality < _coordinator.ConfiguredResultQuality;
-                var terminal = activity with { Processed = true, Failed = missing, HasError = failed };
+                var terminal = activity with
+                {
+                    Processed = true, Failed = missing, HasError = failed,
+                    Failure = missing > 0 && !faulted ? failure : null
+                };
                 Volatile.Write(ref _offlineScanning, 0);
                 Volatile.Write(ref _offlineTerminal, terminal);
                 Volatile.Write(ref _catalogActivity, terminal);
@@ -991,7 +999,8 @@ internal sealed class TranslationRuntime : IAsyncDisposable
         try
         {
             await PretranslateProjectAsync(entries, _coordinator, _cache, _settings, progress, cancellationToken,
-                    preferredAnchor, restrictToPreferredSourceSuffix, SessionMode == TranslationSessionMode.LiveAttached)
+                    preferredAnchor, restrictToPreferredSourceSuffix, SessionMode == TranslationSessionMode.LiveAttached,
+                    reportFailure: summary => failure = summary)
                 .ConfigureAwait(false);
             saveStarted = true;
             await _cache.SavePendingAsync(cancellationToken).ConfigureAwait(false);
@@ -1034,7 +1043,8 @@ internal sealed class TranslationRuntime : IAsyncDisposable
     internal static async Task PretranslateProjectAsync(IReadOnlyList<CatalogEntry> entries,
         TranslationCoordinator coordinator, TranslationCache cache, AppSettings settings,
         IProgress<string>? progress, CancellationToken cancellationToken, CatalogSourceAnchor? preferredAnchor = null,
-        bool restrictToPreferredSourceSuffix = false, bool liveSession = false)
+        bool restrictToPreferredSourceSuffix = false, bool liveSession = false,
+        Action<OfflineFailureSummary>? reportFailure = null)
     {
         var index = new CatalogSourceBatchIndex(entries);
         var ordered = new List<(CatalogEntry Entry, GameTranslationContext Context)>();
@@ -1127,6 +1137,11 @@ internal sealed class TranslationRuntime : IAsyncDisposable
         coordinator.MarkProgressCatalogInitialized();
         var translated = 0;
         var failed = 0;
+        // Per-pass only. A cancelled/retired producer cannot publish into a
+        // new session. Keep the chapter's raw row count separate from the
+        // unique project deficit computed by the final cache verification.
+        var failures = new Dictionary<int, OfflineChapterFailure>();
+        void ChapterFailed(OfflineChapterFailure issue) => failures[issue.Chapter - 1] = issue;
         ReportCatalogProgress(progress, ordered.Count, translated, cached, failed);
         void VerifyCompletedPass()
         {
@@ -1135,6 +1150,7 @@ internal sealed class TranslationRuntime : IAsyncDisposable
             // chapter can satisfy an earlier miss after its callback ran.
             // Conversely, receiving a result does not guarantee publication.
             int satisfied = 0;
+            var unresolved = new SortedDictionary<int, OfflineChapterFailure>();
             foreach (var (entry, _) in ordered)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -1144,7 +1160,13 @@ internal sealed class TranslationRuntime : IAsyncDisposable
                     || CacheSatisfiesProvider(cache, coordinator.ConfiguredResultQuality, settings.SourceLanguage,
                         settings.TargetLanguage, entry.Kind, coordinator.NativeIdentityContext(entry.Kind), entry.Text))
                     satisfied++;
+                else if (failures.Count > 0 && failures.TryGetValue(coordinator.ChapterNumber(entry), out var issue))
+                    unresolved[issue.Chapter] = issue;
             }
+            // Bound the queue report even if many chapters fail. Never blame
+            // a chapter whose remaining keys were supplied by a later sibling.
+            if (satisfied < ordered.Count)
+                reportFailure?.Invoke(new(ordered.Count - satisfied, unresolved.Count, unresolved.Values.Take(3).ToArray()));
             if (satisfied == cached + translated && failed == ordered.Count - satisfied) return;
             int previous = Math.Min(cached, satisfied);
             ReportCatalogProgress(progress, ordered.Count, satisfied - previous, previous, ordered.Count - satisfied);
@@ -1169,14 +1191,14 @@ internal sealed class TranslationRuntime : IAsyncDisposable
             }
             await coordinator.RunCatalogGroupsAsync(groups.Select(g => g.Key),
                 pending.Where(item => coordinator.ChapterNumber(item.Entry) < 0), liveSession,
-                Finished, cancellationToken).ConfigureAwait(false);
+                Finished, cancellationToken, ChapterFailed).ConfigureAwait(false);
             VerifyCompletedPass();
             return;
         }
         foreach (var group in groups)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            await coordinator.EnsureChapterAsync(group.Key, cancellationToken).ConfigureAwait(false);
+            await coordinator.EnsureChapterAsync(group.Key, cancellationToken, chapterFailed: ChapterFailed).ConfigureAwait(false);
             foreach (var item in group)
             {
                 var entry = item.Entry;

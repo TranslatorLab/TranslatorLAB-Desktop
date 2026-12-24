@@ -12,6 +12,9 @@ internal sealed record GameProject
     public string SourceLanguage { get; init; } = string.Empty;
     public string TargetLanguage { get; init; } = string.Empty;
     public DateTimeOffset LastOpened { get; init; }
+    // Absent in v1 projects. Never inherit another game's last global preference.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool EnableDlss5 { get; init; }
 }
 
 internal sealed record GameProjectLoadResult(IReadOnlyList<GameProject> Projects, string? Error);

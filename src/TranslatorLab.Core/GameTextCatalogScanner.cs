@@ -2269,7 +2269,8 @@ internal sealed class GameTextCatalogScanner
                 lastLine = number;
                 AddCandidate(entries, kind, text, context, source, $"line:{lineOffset + number}",
                     storyChapter: story ? chapter : 0, storySequence: story ? sequence : 0);
-            }, enterLabel: line => chapter = lineOffset + line);
+            }, enterLabel: line => chapter = lineOffset + line,
+            includeCharacterNames: !IsRenPyTranslationOutput(source[(source.LastIndexOf('!') + 1)..]));
     }
 
     private void ScanRenPyArchive(
@@ -2454,7 +2455,17 @@ internal sealed class GameTextCatalogScanner
                     {
                         List<(string Name,string Body,int Line)>? chats = slot == 1 && pickle.Length <= 512 * 1024
                             && RenPyCompiledChat.IsCandidate(source) ? [] : null;
-                        var rows = RenPyCompiledDialogue.ReadVisible(pickle, cancellationToken, chatDefinitions:chats);
+                        var visible = RenPyCompiledDialogue.ReadVisible(pickle, cancellationToken, chatDefinitions:chats,
+                            includeCharacters: !IsRenPyTranslationOutput(source[(source.LastIndexOf('!') + 1)..]));
+                        // A slot containing only definitions must not hide the actual
+                        // dialogue AST or a compiled chat in a later payload.
+                        foreach (var actor in visible.Where(r => r.Kind == "name"))
+                        {
+                            var node = actor.Line > 0 ? $"line:{actor.Line}" : $"pickle@0x{actor.Offset:X}";
+                            AddCandidate(entries,"name",actor.Text,"character",source,node);
+                        }
+                        IReadOnlyList<RenPyCompiledDialogue.Visible> rows = visible.Any(r => r.Kind == "name")
+                            ? visible.Where(r => r.Kind != "name").ToArray() : visible;
                         if (rows.Count == 0 && chats is [var definition] &&
                             RenPyCompiledChat.Read(source, definition, cancellationToken) is { Count: > 0 } messages)
                         {

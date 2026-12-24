@@ -226,6 +226,8 @@ public partial class MainWindow
         {
             var changedProject = _selectedProject?.Id != project?.Id;
             _selectedProject = project;
+            if (!_previewMode) _dlss5Preference = project?.EnableDlss5 == true;
+            RefreshDlss5Ui();
             GamePathTextBox.Text = project?.ExecutablePath ?? string.Empty;
             if (project is not null)
             {

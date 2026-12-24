@@ -66,7 +66,7 @@ class GpuPoolTests(unittest.TestCase):
             return child
         with patch.object(w,'discover_cards',return_value=cards),patch.object(w,'host_slots',return_value=4096), \
                 patch.object(w,'CHILDREN',children),patch.object(w.subprocess,'Popen',side_effect=spawn), \
-                patch.object(w.HyMt,'_http',return_value={'status':'ok'}),patch.object(w.sys,'stderr',io.StringIO()):
+                patch.object(w.HyMt,'_http',return_value={'status':'ok','default_generation_settings':{'n_ctx':147456}}),patch.object(w.sys,'stderr',io.StringIO()):
             main=w.start_backend(args())
             self.assertEqual(896,w.chapter_slots(main))
             self.assertCountEqual([c[0] for c in cards],[c for _,c in launches])

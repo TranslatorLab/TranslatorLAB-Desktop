@@ -93,7 +93,8 @@
                         <TextBlock Text="最近" Style="{StaticResource Description}" />
                         </StackPanel>
                     </StackPanel>
-                    <ListView x:Name="ProjectList" Grid.Row="3" ItemTemplate="{StaticResource ProjectTemplate}" SelectionChanged="ProjectSelectionChanged" SelectionMode="Single" HorizontalContentAlignment="Stretch" ScrollViewer.HorizontalScrollBarVisibility="Disabled" AutomationProperties.Name="游戏项目列表">
+                    <ListView x:Name="ProjectList" Grid.Row="3" ItemTemplate="{StaticResource ProjectTemplate}" SelectionChanged="ProjectSelectionChanged"
+                              ContextRequested="ProjectContextRequested" SelectionMode="Single" HorizontalContentAlignment="Stretch" ScrollViewer.HorizontalScrollBarVisibility="Disabled" AutomationProperties.Name="游戏项目列表">
                         <ListView.ItemContainerStyle><Style TargetType="ListViewItem">
     <Setter Property="Padding" Value="0" /><Setter Property="Margin" Value="0,2" /><Setter Property="MinHeight" Value="34" /><Setter Property="HorizontalContentAlignment" Value="Stretch" /><Setter Property="CornerRadius" Value="9" /><Setter Property="UseSystemFocusVisuals" Value="True" />
     <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ListViewItem"><Border x:Name="ProjectItemBackground" CornerRadius="9" Background="Transparent" BorderBrush="Transparent" BorderThickness="1">

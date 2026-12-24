@@ -6,20 +6,20 @@ namespace TranslatorLab.App.Tests;
 public sealed class Dlss5SettingsTests
 {
     [Fact]
-    public void NewAndLegacySettingsEnableDlss5ByDefault()
+    public void NewAndLegacySettingsDisableDlss5ByDefault()
     {
         using var directory = new TestDirectory();
         var store = new AppSettingsStore(directory.Path);
-        Assert.True(new AppSettings().EnableDlss5);
+        Assert.False(new AppSettings().EnableDlss5);
         Assert.Equal("F10", new AppSettings().Dlss5ToggleHotkey);
-        Assert.True(store.Load().EnableDlss5);
+        Assert.False(store.Load().EnableDlss5);
 
         File.WriteAllText(directory.Path, """
             { "settingsVersion": 7, "primaryTranslationEngine": "google",
               "refinementEngine": "gemini", "geminiModel": "user-model" }
             """);
         var settings = store.Load();
-        Assert.True(settings.EnableDlss5);
+        Assert.False(settings.EnableDlss5);
         Assert.Equal("F10", settings.Dlss5ToggleHotkey);
         Assert.Equal("offline", settings.PrimaryTranslationEngine);
 
@@ -28,7 +28,7 @@ public sealed class Dlss5SettingsTests
             { "game_executable_path": "D:\\Games\\Legacy.exe", "source_language": "ja" }
             """);
         var legacy = store.Load();
-        Assert.True(legacy.EnableDlss5);
+        Assert.False(legacy.EnableDlss5);
         Assert.Equal("F10", legacy.Dlss5ToggleHotkey);
         Assert.Equal(@"D:\Games\Legacy.exe", legacy.GameExecutable);
         Assert.Equal("ja", legacy.SourceLanguage);

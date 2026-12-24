@@ -7,7 +7,7 @@ public partial class MainWindow
 {
     // The saved preference is independent of the availability-gated checkbox.
     // A missing runtime or an unfinished probe must never persist a false choice.
-    private bool _dlss5Preference = true;
+    private bool _dlss5Preference;
     private bool _dlss5HardwareAccelerationPreference = true;
     private bool _dlss5Checking = true;
     private bool _applyingDlss5Ui;
@@ -95,6 +95,38 @@ public partial class MainWindow
         && _uiState == RuntimeUiState.Idle && !_closingRequested && !_windowClosed
         && _setupCancellation is null;
 
+    private bool CanSetProjectDlss5(GameProject project) => _ready && !_previewMode && !_closingRequested
+        && !_windowClosed && !_projectStoreBlocked && _gameProjectStore != null && !_removingProject
+        && _projects.Any(p => p.Id == project.Id);
+
+    private bool TrySetProjectDlss5(GameProject project, bool enabled)
+    {
+        if (!CanSetProjectDlss5(project)) return false;
+        int index = _projects.FindIndex(p => p.Id == project.Id);
+        var previous = _projects[index];
+        if (previous.EnableDlss5 == enabled) return true;
+        // Save before updating the selection, so a failed write never changes
+        // the next launch. Do not reorder the list on a context-menu action.
+        var updated = previous with { EnableDlss5 = enabled };
+        var wasDirty = _projectsDirty;
+        _projects[index] = updated;
+        _projectsDirty = true;
+        if (!TrySaveProjects())
+        {
+            _projects[index] = previous;
+            _projectsDirty = wasDirty;
+            return false;
+        }
+        GetProjectViewItem(updated);
+        if (_selectedProject?.Id == project.Id)
+        {
+            _selectedProject = updated;
+            _dlss5Preference = enabled;
+            RefreshDlss5Ui();
+        }
+        return true;
+    }
+
     private void Dlss5PreferenceChanged(object sender, RoutedEventArgs args)
     {
         if (!_componentsReady || _applyingDlss5Ui) return;
@@ -104,9 +136,8 @@ public partial class MainWindow
             return;
         }
 
-        _dlss5Preference = EnableDlss5CheckBox.IsChecked == true;
-        RefreshDlss5Ui();
-        SettingsChanged(sender, args);
+        if (_selectedProject is not { } project
+            || !TrySetProjectDlss5(project,EnableDlss5CheckBox.IsChecked == true)) RefreshDlss5Ui();
     }
 
     private void RefreshDlss5Ui()
@@ -116,7 +147,7 @@ public partial class MainWindow
         _applyingDlss5Ui = true;
         try
         {
-            EnableDlss5CheckBox.IsEnabled = CanEditDlss5Preference;
+            EnableDlss5CheckBox.IsEnabled = CanEditDlss5Preference && _selectedProject != null;
             EnableDlss5CheckBox.IsChecked = supported && _dlss5Preference;
             Dlss5HardwareAccelerationCheckBox.IsEnabled = CanEditDlss5Preference && _dlss5Preference;
             Dlss5HardwareAccelerationCheckBox.IsChecked = supported && _dlss5HardwareAccelerationPreference;

@@ -115,7 +115,7 @@ internal static partial class RenPySourceReader
 
     internal static int Scan(Func<string?> readLine,string context,CancellationToken token,
         Action<string,string,string,int> emit,Action<string,int>? emitSystemButton=null,
-        Action<int>? enterLabel=null)
+        Action<int>? enterLabel=null, bool includeCharacterNames=false)
     {
         int skipped=0;
         int block=-1,screen=-1;
@@ -141,6 +141,8 @@ internal static partial class RenPySourceReader
             if(line.StartsWith("init ",StringComparison.Ordinal) && InitScreen.Match(line) is {Success:true} init)
                 line=init.Groups["header"].Value;
             python=PythonBlock.IsMatch(line);
+            if (includeCharacterNames && line.StartsWith("define ", StringComparison.Ordinal)
+                && ReadCharacterDefinition(statement, emit)) continue;
             if(line.StartsWith('$') || line.StartsWith("define ",StringComparison.Ordinal) ||
                 line.StartsWith("default ",StringComparison.Ordinal))
                 ReadCalls();
@@ -284,7 +286,7 @@ internal static partial class RenPySourceReader
         }
     }
 
-    private sealed record SourceString(int Offset, string Body, bool Raw, bool Triple, int Number);
+    private sealed record SourceString(int Offset, string Body, bool Raw, bool Triple, int Number, char Quote);
     private sealed record LogicalLine(int Number, int Indent, string Code, List<SourceString> Strings);
 
     // Project only the statement shape for the grammar. Bodies are kept separately
@@ -296,6 +298,9 @@ internal static partial class RenPySourceReader
         {
             token.ThrowIfCancellationRequested();
             int start = ++number;
+            // A catalog sliced on LF can retain the CR of a Windows line
+            // ending. Normalize that delimiter just like TextReader.ReadLine.
+            if (raw.EndsWith('\r')) raw = raw[..^1];
             var line = raw.TrimStart();
             if (line.Length == 0 || line[0] == '#') continue;
             int indent = raw.Length - line.Length;
@@ -322,7 +327,7 @@ internal static partial class RenPySourceReader
                             if (strings.Count >= 16384) oversized = true;
                             if (!oversized)
                             {
-                                strings.Add(new(code.Length, body.ToString(), literal, triple, quoteLine));
+                                strings.Add(new(code.Length, body.ToString(), literal, triple, quoteLine, quote));
                                 code.Append("\"\"");
                             }
                             if (triple) i += 2;
@@ -359,7 +364,7 @@ internal static partial class RenPySourceReader
                 if (quote == '\0' && depth == 0 && !continued) break;
                 if (readLine() is not { } next) { oversized = true; break; }
                 number++;
-                line = next;
+                line = next.EndsWith('\r') ? next[..^1] : next;
                 if (oversized) continue;
                 if (quote != '\0') body.Append('\n');
                 else code.Append(' ');

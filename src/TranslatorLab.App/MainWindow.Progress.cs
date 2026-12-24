@@ -8,7 +8,8 @@ namespace TranslatorLab.App;
 
 public partial class MainWindow
 {
-    private sealed record ProgressPanelMemory(TranslationProgressSnapshot Progress);
+    private sealed record ProgressPanelMemory(TranslationProgressSnapshot Progress,
+        OfflineFailureSummary? Failure = null, bool Retried = false);
     private readonly Dictionary<string, ProgressPanelMemory> _progressHistory = new(StringComparer.Ordinal);
     private readonly UISettings _progressUiSettings = new();
     private string? _progressOwnerKey;
@@ -27,7 +28,8 @@ public partial class MainWindow
     private void RememberTranslationProgress(TranslationRuntime runtime)
     {
         if (_progressOwnerKey is null) return;
-        _progressHistory[_progressOwnerKey] = new(runtime.ProgressSnapshot);
+        _progressHistory[_progressOwnerKey] = new(runtime.ProgressSnapshot,
+            runtime.SessionMode == TranslationSessionMode.OfflineOnly ? runtime.OfflineProgressSnapshot.Failure : null);
         while (_progressHistory.Count > 16)
             _progressHistory.Remove(_progressHistory.Keys.First(key => key != _progressOwnerKey));
     }
@@ -35,6 +37,14 @@ public partial class MainWindow
     private void UpdateTranslationProgress(TranslationRuntimeActivitySnapshot? activity)
     {
         if (!_componentsReady || _windowClosed || PrimaryProgressLane is null || _previewMode) return;
+        if (_runtime == null && _queuedSession is { OwnerStopping: false } session)
+        {
+            var state = session.Progress;
+            RenderTranslationProgress(session.Runtime.ProgressSnapshot,session.Runtime.ActivitySnapshot,
+                RuntimeUiState.Running,new(state.Enabled,state.IsScanning,state.PrioritizingLiveText,
+                    state.RemainingLines,true), state.Failure, _queuedRetry);
+            return;
+        }
         if (_runtime is { } runtime) RememberTranslationProgress(runtime);
         var key = _runningProjectId is not null ? _progressOwnerKey : SelectedProgressKey();
         var remembered = key is not null && _progressHistory.TryGetValue(key, out var found) ? found : null;
@@ -43,11 +53,26 @@ public partial class MainWindow
         RenderTranslationProgress(remembered?.Progress, activity, _uiState,
             offline is null ? _startingOffline ? new(true, true, false, 0, true) : null
                 : new(offline.Enabled, offline.IsScanning, offline.PrioritizingLiveText,
-                    offline.RemainingLines, _runtime!.SessionMode == TranslationSessionMode.OfflineOnly));
+                    offline.RemainingLines, _runtime!.SessionMode == TranslationSessionMode.OfflineOnly),
+            remembered?.Failure, remembered?.Retried == true);
+    }
+
+    private string DescribeOfflineFailure(OfflineFailureSummary failure)
+    {
+        var details = new List<string> { UiText("项目仍有 {0:N0} 行未译", failure.RemainingLines) };
+        foreach (var issue in failure.Chapters)
+        {
+            var reason = UiText(UiStrings.ChapterFailureReason(issue.Code));
+            details.Add(UiText("第 {0} 章共 {1:N0} 行，{2}", issue.Chapter, issue.ChapterRows, reason));
+        }
+        if (failure.FailedChapters > failure.Chapters.Count)
+            details.Add(UiText("另有 {0:N0} 章未完成", failure.FailedChapters - failure.Chapters.Count));
+        return string.Join(" · ", details);
     }
 
     private void RenderTranslationProgress(TranslationProgressSnapshot? progress, TranslationRuntimeActivitySnapshot? activity,
-        RuntimeUiState state, OfflineProgressPresentation? offline = null)
+        RuntimeUiState state, OfflineProgressPresentation? offline = null, OfflineFailureSummary? failure = null,
+        bool retried = false)
     {
         var known = progress?.IsCatalogInitialized == true;
         var total = progress?.TotalKnownLines ?? 0;
@@ -75,19 +100,18 @@ public partial class MainWindow
             var percent = PrimaryPercentValue;
             var speed = PrimarySpeedValue;
             var bar = PrimaryProgressBar;
-            var terminalFailure = running && offline?.OfflineOnly == true
+            var terminalFailure = failure != null || running && offline?.OfflineOnly == true
                 && activity?.Catalog is { Processed: true, HasError: true };
             var allDone = !terminalFailure && known && total > 0 && completed >= total;
             var laneHealth = health.FirstOrDefault();
             var waiting = running && !terminalFailure && !allDone && (laneHealth?.State == TranslationProviderAvailability.CoolingDown
                 || providers.Count > 0 && providers.All(p => p.ActiveRequests == 0 && p.WaitingRequests > 0));
             // A disabled/cooling primary provider must not also mark healthy refinement failed.
-            var failed = running && !allDone && (terminalFailure
-                || laneHealth?.State == TranslationProviderAvailability.RequiresAction
+            var failed = terminalFailure || running && !allDone && (laneHealth?.State == TranslationProviderAvailability.RequiresAction
                 || health.Length == 0 && activity?.IsProviderCircuitOpen == true);
             var probing = running && !allDone && laneHealth?.State == TranslationProviderAvailability.Probing;
             var scanning = starting || running && (!known || offline?.IsScanning == true);
-            var stopped = !allDone && (stopping || !running && !starting && history);
+            var stopped = !terminalFailure && !allDone && (stopping || !running && !starting && history);
             var busy = !languagePaused && !offlinePaused && !allDone && !waiting && !failed && !stopped && (!known || total > 0) && (running || starting);
             var phaseText = languagePaused ? "等待文字桥更新" : stopped ? "已停止" : allDone ? "已完成" : failed ? "需要处理"
                 : waiting ? "等待服务" : probing ? "正在确认恢复" : scanning ? "扫描中"
@@ -118,6 +142,13 @@ public partial class MainWindow
         }
         RenderLane(translated, primarySpeed, primaryProviders);
 
+        if (failure != null && !languagePaused)
+        {
+            SessionHintTextBlock.Text = (retried ? UiText("队列已重试一次") + " · " : "") + DescribeOfflineFailure(failure);
+            ToolTipService.SetToolTip(SessionHintTextBlock, SessionHintTextBlock.Text);
+            return;
+        }
+
         var normalHint = starting ? UiText("正在发现可翻译文本，已有译文会优先载入。")
             : !history ? UiText("开始后显示翻译进度与平均速度。")
             : UiText("已译含缓存 · 本次新增 {0:N0} 行 · 已运行 {1}", progress!.SessionNewlyTranslatedLines,
@@ -125,7 +156,7 @@ public partial class MainWindow
         // The composer always belongs to the running project, even while another project's logs are selected.
         // Replace this bounded current status every timer tick; never append countdowns to observation logs.
         var healthSummary = ProviderHealthPresentation.Summary(health, DateTimeOffset.UtcNow, _effectiveUiLanguage);
-        var offlineHint = AllOfflineActive ? UiText("如需启动游戏或单独翻译，请先停止全部。")
+        var offlineHint = AllOfflineActive && _runtime == null ? _allOfflineLabel
             : offline is not null && (offline.Enabled || offline.OfflineOnly)
             ? UiText(offline.Hint, Math.Max(0, offline.RemainingLines)) : null;
         SessionHintTextBlock.Text = languagePaused

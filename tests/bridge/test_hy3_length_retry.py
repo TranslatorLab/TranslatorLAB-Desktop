@@ -32,6 +32,21 @@ def reply(prompt):
 
 
 class LengthRecoveryTests(unittest.TestCase):
+    def test_yarn_never_silently_reduces_an_admitted_slot_to_16k(self):
+        for slot in (4096,8192,16384,20480,32768,49152,65536):
+            args=w.hy3_context_flags(slot)
+            opts=dict(zip(args[::2],args[1::2]))
+            origin=int(opts['--yarn-orig-ctx'])
+            self.assertGreaterEqual(origin*int(opts['--rope-scale']),slot)
+            self.assertEqual(origin/int(opts['--yarn-beta-fast']),256)
+            self.assertEqual(origin/int(opts['--yarn-beta-slow']),8192)
+
+    def test_actual_16k_server_cannot_claim_a_49k_slot(self):
+        for bad in (None,True,'49152',16384):
+            with self.assertRaisesRegex(RuntimeError,'KV_CONFIGURATION_REJECTED'):
+                w.check_hy3_slot({'default_generation_settings':{'n_ctx':bad}},49152)
+        w.check_hy3_slot({'default_generation_settings':{'n_ctx':49152}},49152)
+
     def run_group(self,model,job,send):
         request=dict(id='g',type='translate',prompt_profile='game-offline-v1',
                      source_language='en',target_language='zh-CN',chapters=[job])

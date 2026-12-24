@@ -953,12 +953,23 @@ internal sealed partial class TranslationCache
 
     private static CacheDocument Load(string path) => Load(path, out _);
 
+    // A linked installation can read this snapshot while the owner atomically
+    // replaces its cache. Keep the opened version stable without blocking the swap.
+    internal static FileStream OpenSnapshotForRead(string path) =>
+        new(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+
     private static CacheDocument Load(string path, out byte[]? originalBytes)
     {
         originalBytes = null;
         try
         {
-            originalBytes = File.ReadAllBytes(path);
+            using (var input = OpenSnapshotForRead(path))
+            {
+                var length = input.Length;
+                if (length > Array.MaxLength) throw new IOException("译文缓存过大，无法完整读取。");
+                originalBytes = new byte[(int)length];
+                input.ReadExactly(originalBytes);
+            }
             using var reader = new StreamReader(new MemoryStream(originalBytes), Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
             var document = JsonSerializer.Deserialize<CacheDocument>(reader.ReadToEnd(), JsonOptions);
             if (document?.Entries is null)

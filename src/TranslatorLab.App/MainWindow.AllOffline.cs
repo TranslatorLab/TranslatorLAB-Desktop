@@ -10,7 +10,17 @@ public partial class MainWindow
     private Task? _allOfflineTask;
     private bool AllOfflineActive => _allOfflineCancellation != null;
     private readonly List<OfflineProjectResult> _allOfflineResults = [];
-    private int _allOfflineTotal;
+    private readonly HashSet<string> _queueIds = new(StringComparer.OrdinalIgnoreCase);
+    private OfflineProjectQueue? _offlineQueue;
+    private GameProject? _queuedProject;
+    private QueuedSession? _queuedSession;
+    private bool _queuedRetry;
+    private OfflineQueueReport? _queueReport;
+    private bool _manualQueue;
+    private bool _manuallyPaused;
+    // Keep the device reserved through disposal, including late startup and
+    // the timeout path where the queue has already advanced to the next game.
+    private int _queueAcceleratorOwners;
     private string _allOfflineLabel = "";
 
     private void SyncAllOfflineButton()
@@ -34,7 +44,10 @@ public partial class MainWindow
             return;
         }
         if (AllOfflineActive) { await StopAllOfflineAsync(); return; }
-        if (!CanUpdate || _uiState != RuntimeUiState.Idle || _preparingHy || _projectStoreBlocked
+        bool canShare = _uiState == RuntimeUiState.Running && !_windowClosed && !_closingRequested
+            && _runtime is { UsesApi: false, SessionMode: TranslationSessionMode.LiveAttached }
+            && _liveAttachmentTask == null && _setupCancellation == null && !_filePickerOpen;
+        if (!(canShare || CanUpdate && _uiState == RuntimeUiState.Idle) || _preparingHy || _projectStoreBlocked
             || _exportingLanguagePack || _removingProject || _runtimeGate.CurrentCount == 0)
         {
             UpdateStatus(UiText("请先结束当前会话或等待正在进行的操作完成，再开始全部离线翻译。"));
@@ -45,10 +58,18 @@ public partial class MainWindow
         // Snapshot all registered projects, independent of filtering and list selection.
         var projects = _projects.OrderByDescending(p => p.LastOpened)
             .ThenBy(p => p.DisplayName, StringComparer.OrdinalIgnoreCase).ToArray();
+        await StartQueueAsync(projects,manual:false);
+    }
+
+    private async Task StartQueueAsync(GameProject[] projects, bool manual)
+    {
+        if (AllOfflineActive || _closingRequested || _windowClosed) return;
+        _manualQueue = manual;
+        _manuallyPaused = false;
         _allOfflineResults.Clear();
-        _allOfflineTotal = projects.Length;
+        _queueIds.Clear();
+        foreach (var p in projects) _queueIds.Add(p.Id);
         _allOfflineCancellation = new();
-        _uiState = RuntimeUiState.Starting;
         _allOfflineTask = RunAllOfflineAsync(projects, _allOfflineCancellation);
         await _allOfflineTask;
     }
@@ -62,7 +83,7 @@ public partial class MainWindow
                 TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
             _allOfflineLabel = UiText("正在停止…");
             AllOfflineSummary.Text = _allOfflineLabel;
-            SetStoppingState(_allOfflineLabel);
+            SyncCommandBarSettings();
         }
         await task;
     }
@@ -71,11 +92,20 @@ public partial class MainWindow
     {
         await Task.Yield(); // Publish the stop owner before opening any project.
         string? failure = null;
-        var report = new OfflineQueueReport(System.IO.Path.Combine(TestUserDataProfile.LocalRoot, "diagnostics"), projects.Length);
+        var report = _queueReport = new OfflineQueueReport(System.IO.Path.Combine(TestUserDataProfile.LocalRoot, "diagnostics"), projects.Length);
         try
         {
             RefreshRemovalButtons();
-            await new OfflineProjectQueue { OnProgress = report.Progress }.RunAsync(projects, OpenQueuedProjectAsync,
+            _offlineQueue = new OfflineProjectQueue
+            {
+                PausedByUser = () => _manuallyPaused,
+                OnProgress = progress =>
+                {
+                    report.Progress(progress);
+                    if (_runtime == null) UpdateTranslationProgress(null);
+                }
+            };
+            await _offlineQueue.RunAsync(projects, OpenQueuedProjectAsync,
                 (project, retry, number, total) =>
                 {
                     report.Start(project, retry);
@@ -91,10 +121,11 @@ public partial class MainWindow
             _allOfflineCancellation = null;
             _allOfflineTask = null;
             stop.Dispose();
-            _startingOffline = false;
-            _uiState = _closingRequested ? RuntimeUiState.Closing : RuntimeUiState.Idle;
-            ClearPendingRuntimeUi();
-            ClearRunningProject();
+            _offlineQueue = null;
+            _queueReport = null;
+            _queuedProject = null;
+            _queuedSession = null;
+            _manuallyPaused = false;
             RefreshRemovalButtons();
             if (!_closingRequested)
             {
@@ -104,84 +135,133 @@ public partial class MainWindow
                 var unresolved = final.Count(r => r.NeedsRetry);
                 _allOfflineLabel = UiText(stopped || failure != null ? "已停止" : "队列已结束") + " · "
                     + UiText("完成 {0}，已译跳过 {1}，未完成 {2}，未处理 {3}", done, cached, unresolved,
-                        _allOfflineTotal - done - cached - unresolved);
+                        _queueIds.Count - done - cached - unresolved);
+                if (final.Any(r => r.Retry && r.Failure != null))
+                    _allOfflineLabel += " · " + UiText("队列已重试一次");
                 if (failure != null) _allOfflineLabel += " · " + failure;
                 AllOfflineSummary.Text = _allOfflineLabel;
                 AllOfflineDetails.Visibility = Visibility.Visible;
-                StopButton.Content = UiText("停止");
-                SetRunningState(false, _allOfflineLabel);
+                if (_runtime == null && _uiState == RuntimeUiState.Idle)
+                {
+                    UpdateStatus(_allOfflineLabel);
+                    UpdateTranslationProgress(null);
+                }
+                UpdateShellSummary();
             }
         }
     }
 
     private void BeginQueuedProject(GameProject project, bool retry, int number, int total)
     {
-        _lifecycleGeneration++;
-        ClearPendingRuntimeUi();
-        _uiState = RuntimeUiState.Starting;
-        _startingOffline = true;
-        _runningProjectId = project.Id;
-        _runningProjectName = project.DisplayName;
-        _runningLanguageSummary = project.SourceLanguage + " → " + project.TargetLanguage;
-        _progressOwnerKey = project.Id + "|" + project.SourceLanguage + "|" + project.TargetLanguage;
-        _progressHistory.Remove(_progressOwnerKey);
+        _queuedProject = project;
+        _queuedRetry = retry;
+        _manuallyPaused = false;
+        SetProjectIndicator(project.Id,ProjectIndicatorState.Translating);
         _allOfflineLabel = UiText(retry ? "重试 {0}/{1} · {2}" : "离线 {0}/{1} · {2}", number, total, project.DisplayName);
         AllOfflineDetails.Visibility = Visibility.Visible;
         AllOfflineSummary.Text = _allOfflineLabel;
-        SetRunningState(true, _allOfflineLabel);
+        UpdateShellSummary();
     }
 
     private async Task<IOfflineProjectSession> OpenQueuedProjectAsync(GameProject project, CancellationToken token)
     {
+        // Detect foreground startup BEFORE acquiring the library writer lease.
+        while (_preparingHy || _runningProjectId == project.Id && _uiState is RuntimeUiState.Starting or RuntimeUiState.Stopping)
+            await Task.Delay(100,token);
+        token.ThrowIfCancellationRequested();
+        if (_runningProjectId == project.Id && _runtime is { } foreground)
+        {
+            if (foreground.UsesApi) throw new InvalidOperationException(UiText("需要处理"));
+            return new QueuedSession(this,project,foreground,shared:true);
+        }
         var settings = ReadSettings();
         settings.GameExecutable = project.ExecutablePath;
+        settings.EnableDlss5 = _projects.FirstOrDefault(p=>p.Id==project.Id)?.EnableDlss5 ?? project.EnableDlss5;
         settings.SourceLanguage = project.SourceLanguage;
         settings.TargetLanguage = project.TargetLanguage;
         settings.UseHyTranslation();
-        var generation = _lifecycleGeneration;
-        var progress = new StartupUiProgress(this, generation);
-        // Offline preflight checks installed files. Never open setup, download, or start a game here.
-        var runtime = await Task.Run(() => TranslationRuntime.StartOfflineAsync(settings, progress, token), token);
-        // A delayed startup may outlive the caller. Only the queue's Attach path
-        // is allowed to publish a runtime on the UI thread.
-        return new QueuedSession(this, project, runtime);
+        if (_runtime is { CpuOnly: false } || _uiState is RuntimeUiState.Starting or RuntimeUiState.Stopping
+            || _stopTask != null || Volatile.Read(ref _queueAcceleratorOwners) != 0)
+            settings.OfflineTranslationDevice = "cpu";
+        var progress = new Progress<string>(text =>
+        {
+            if (_queuedProject?.Id == project.Id && _runtime == null && !_closingRequested)
+                SessionHintTextBlock.Text = text;
+        });
+        bool reserve = !string.Equals(settings.OfflineTranslationDevice, "cpu", StringComparison.OrdinalIgnoreCase);
+        if (reserve) Interlocked.Increment(ref _queueAcceleratorOwners);
+        try
+        {
+            if (_manualQueue) await PrepareHyModelAsync(((IProgress<string>)progress).Report,token,HyModels.Read(HyRoot));
+            var runtime = await Task.Run(() => TranslationRuntime.StartOfflineAsync(settings, progress, token), token);
+            return new QueuedSession(this,project,runtime,reserved:reserve);
+        }
+        catch
+        {
+            if (reserve) Interlocked.Decrement(ref _queueAcceleratorOwners);
+            throw;
+        }
     }
 
-    private sealed class QueuedSession(MainWindow owner, GameProject project, TranslationRuntime runtime)
-        : IOfflineProjectSession
+    private sealed class QueuedSession(MainWindow owner, GameProject project, TranslationRuntime runtime,
+        bool shared = false, bool reserved = false) : IOfflineProjectSession
     {
+        internal TranslationRuntime Runtime => runtime;
+        internal bool Foreground { get; set; } = shared;
+        public bool OwnerStopping { get; set; }
+        private bool _attached;
         public OfflineTranslationSnapshot Progress => runtime.OfflineProgressSnapshot;
         public int CachedLines => runtime.ActivitySnapshot.Catalog.Cached;
         public void Attach()
         {
-            owner._runtime = runtime;
-            owner._startingOffline = false;
-            owner._uiState = RuntimeUiState.Running;
-            if (!runtime.TryStartBackgroundWork()) throw new InvalidOperationException(owner.UiText("需要处理"));
+            if (Foreground) runtime.SetOfflineTranslationEnabled(true);
+            else if (!runtime.TryStartBackgroundWork()) throw new InvalidOperationException(owner.UiText("需要处理"));
+            owner._queuedSession = this;
+            _attached = true;
             if (owner._selectedProject?.Id == project.Id)
                 _ = owner.OpenSelectedProjectActivityAsync(project, owner._projectSelectionGeneration);
             owner.UpdateShellSummary();
         }
         public void Detach()
         {
-            if (!ReferenceEquals(owner._runtime, runtime)) return;
-            owner._runtime = null;
-            owner._lifecycleGeneration++;
-            owner.ClearPendingRuntimeUi();
-            owner.RememberTranslationProgress(runtime);
+            if (!ReferenceEquals(owner._queuedSession,this)) return;
+            owner._queuedSession = null;
+            owner._manuallyPaused = false;
+            if (OwnerStopping) return;
+            var key = project.Id+"|"+project.SourceLanguage+"|"+project.TargetLanguage;
+            owner._progressHistory[key] = new(runtime.ProgressSnapshot, Progress.Failure, owner._queuedRetry);
+            while (owner._progressHistory.Count > 16)
+                owner._progressHistory.Remove(owner._progressHistory.Keys.First(k=>k!=key && k!=owner._progressOwnerKey));
         }
-        public async ValueTask DisposeAsync() => await runtime.DisposeAsync();
+        public async ValueTask DisposeAsync()
+        {
+            // A foreground lease survives the end of the queue. Releasing its
+            // offline producer must not disconnect the active game or bridge.
+            try
+            {
+                if (OwnerStopping) return;
+                if (!Foreground) await runtime.DisposeAsync();
+                else if (_attached)
+                {
+                    try { runtime.SetOfflineTranslationEnabled(false); }
+                    catch (ObjectDisposedException) { }
+                }
+            }
+            finally
+            {
+                if (reserved) Interlocked.Decrement(ref owner._queueAcceleratorOwners);
+            }
+        }
     }
 
     private void EndQueuedProject(OfflineProjectResult result)
     {
-        _lifecycleGeneration++;
-        ClearPendingRuntimeUi();
+        _queuedProject = null;
         _allOfflineResults.Add(result);
-        _runningProjectId = null;
-        SetProjectIndicator(result.Project.Id, result.NeedsRetry ? ProjectIndicatorState.Failed
-            : result.Outcome == OfflineProjectOutcome.Stopped ? ProjectIndicatorState.Stopped
-            : ProjectIndicatorState.Completed);
+        if (_runningProjectId != result.Project.Id)
+            SetProjectIndicator(result.Project.Id, result.NeedsRetry ? ProjectIndicatorState.Failed
+                : result.Outcome == OfflineProjectOutcome.Stopped ? ProjectIndicatorState.Stopped
+                : ProjectIndicatorState.Completed);
     }
 
     private string DescribeOfflineResult(OfflineProjectResult result)
@@ -198,7 +278,8 @@ public partial class MainWindow
             OfflineProjectOutcome.Incomplete => "仍有未译文本",
             _ => "需要处理"
         });
-        return (result.Retry ? UiText("重试") + " · " : "") + result.Project.DisplayName + " · " + reason
+        return (result.Retry ? UiText("队列已重试一次") + " · " : "") + result.Project.DisplayName + " · " + reason
+            + (result.Failure is { } failure ? " · " + DescribeOfflineFailure(failure) : "")
             + (string.IsNullOrWhiteSpace(result.Detail) ? "" : " · " + ActivityRow.Clip(result.Detail, 250));
     }
 

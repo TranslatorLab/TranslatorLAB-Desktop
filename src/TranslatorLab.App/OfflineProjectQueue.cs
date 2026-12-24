@@ -5,6 +5,7 @@ internal enum OfflineProjectOutcome { Completed, Cached, Empty, Incomplete, Fail
 internal sealed record OfflineProjectResult(GameProject Project, bool Retry, OfflineProjectOutcome Outcome,
     string? Detail = null)
 {
+    public OfflineFailureSummary? Failure { get; init; }
     public bool NeedsRetry => Outcome is not (OfflineProjectOutcome.Completed or OfflineProjectOutcome.Cached
         or OfflineProjectOutcome.Stopped);
 }
@@ -16,12 +17,14 @@ internal interface IOfflineProjectSession : IAsyncDisposable
     void Detach() { }
     OfflineTranslationSnapshot Progress { get; }
     int CachedLines { get; }
+    bool OwnerStopping => false;
 }
 
 // One owner at a time, including startup, cancellation and durable cache disposal.
 // No dispatcher or provider dependency. Tests can advance a synthetic monotonic clock.
 internal sealed class OfflineProjectQueue
 {
+    internal Func<bool>? PausedByUser { get; init; }
     internal Action<OfflineTranslationSnapshot>? OnProgress { get; init; }
     internal TimeSpan IdleLimit { get; init; } = TimeSpan.FromMinutes(5);
     internal TimeSpan ReleaseLimit { get; init; } = TimeSpan.FromSeconds(30);
@@ -29,20 +32,86 @@ internal sealed class OfflineProjectQueue
     internal Func<long> Timestamp { get; init; } = () => Environment.TickCount64;
     internal Func<CancellationToken, Task> Poll { get; init; } = ct => Task.Delay(500, ct);
 
+    private readonly object _gate = new();
+    private RunState? _run;
+    private readonly record struct Attempt(GameProject Project, bool Retry);
+
+    private sealed class RunState(CancellationToken stop)
+    {
+        internal readonly LinkedList<Attempt> Pending = new();
+        internal readonly Dictionary<string, LinkedListNode<Attempt>> ById = new(StringComparer.OrdinalIgnoreCase);
+        internal readonly CancellationToken Stop = stop;
+        internal string? ActiveId;
+        internal bool Closed;
+        internal int FirstTotal, RetryTotal, FirstStarted, RetryStarted;
+
+        internal void Add(GameProject project, bool retry, bool first = false)
+        {
+            var item = new Attempt(project, retry);
+            ById.Add(project.Id, first ? Pending.AddFirst(item) : Pending.AddLast(item));
+            if (retry) RetryTotal++;
+            else FirstTotal++;
+        }
+    }
+
+    // Promotion moves the existing attempt, including its retry status. Only a
+    // new or explicitly revisited project gets a fresh first attempt.
+    internal bool Prioritize(GameProject project)
+    {
+        lock (_gate)
+        {
+            if (_run is not { Closed: false } run || run.Stop.IsCancellationRequested ||
+                string.IsNullOrWhiteSpace(project.Id) ||
+                string.Equals(run.ActiveId, project.Id, StringComparison.OrdinalIgnoreCase)) return false;
+            if (run.ById.TryGetValue(project.Id, out var node))
+            {
+                // Preserve ID spelling and retry status, refresh saved options.
+                node.Value = new Attempt(project with { Id = node.Value.Project.Id }, node.Value.Retry);
+                run.Pending.Remove(node);
+                run.Pending.AddFirst(node);
+            }
+            else run.Add(project, retry: false, first: true);
+            return true;
+        }
+    }
+
     internal async Task RunAsync(IReadOnlyList<GameProject> projects,
         Func<GameProject, CancellationToken, Task<IOfflineProjectSession>> start,
         Action<GameProject, bool, int, int> starting, Action<OfflineProjectResult> finished,
         CancellationToken stop)
     {
-        var pending = projects.DistinctBy(p => p.Id, StringComparer.OrdinalIgnoreCase).ToList();
-        for (var pass = 0; pass < 2 && pending.Count > 0; pass++)
+        var run = new RunState(stop);
+        foreach (var project in projects.DistinctBy(p => p.Id, StringComparer.OrdinalIgnoreCase))
+            run.Add(project, retry: false);
+        lock (_gate)
         {
-            var retry = new List<GameProject>();
-            for (int i = 0; i < pending.Count; i++)
+            if (_run != null) throw new InvalidOperationException("An offline queue is already running.");
+            _run = run;
+        }
+        try
+        {
+            while (true)
             {
-                if (stop.IsCancellationRequested) return;
-                var project = pending[i];
-                starting(project, pass != 0, i + 1, pending.Count);
+                GameProject project;
+                bool retry;
+                int number, total;
+                lock (_gate)
+                {
+                    // Close admission together with observing an empty queue.
+                    // No successful click can land between this check and exit.
+                    if (stop.IsCancellationRequested || run.Pending.First is not { } head)
+                    {
+                        run.Closed = true;
+                        return;
+                    }
+                    (project, retry) = head.Value;
+                    run.Pending.RemoveFirst();
+                    run.ById.Remove(project.Id);
+                    run.ActiveId = project.Id;
+                    number = retry ? ++run.RetryStarted : ++run.FirstStarted;
+                    total = retry ? run.RetryTotal : run.FirstTotal;
+                }
+                starting(project, retry, number, total);
                 OfflineProjectResult result;
                 try
                 {
@@ -62,8 +131,7 @@ internal sealed class OfflineProjectQueue
                         opening.CancelAfter(Timeout.InfiniteTimeSpan);
                         opening.Token.ThrowIfCancellationRequested();
                         session.Attach();
-                        var outcome = await MonitorAsync(session, stop);
-                        result = new(project, pass != 0, outcome);
+                        result = await MonitorAsync(session, project, retry, stop);
                     }
                     finally
                     {
@@ -73,22 +141,30 @@ internal sealed class OfflineProjectQueue
                 }
                 catch (OperationCanceledException)
                 {
-                    result = new(project, pass != 0, stop.IsCancellationRequested
+                    result = new(project, retry, stop.IsCancellationRequested
                         ? OfflineProjectOutcome.Stopped : OfflineProjectOutcome.Stalled);
                 }
                 catch (TimeoutException)
                 {
-                    result = new(project, pass != 0, OfflineProjectOutcome.ReleaseTimeout);
+                    result = new(project, retry, OfflineProjectOutcome.ReleaseTimeout);
                 }
                 catch (Exception error)
                 {
-                    result = new(project, pass != 0, OfflineProjectOutcome.Failed, error.Message);
+                    result = new(project, retry, OfflineProjectOutcome.Failed, error.Message);
+                }
+                lock (_gate)
+                {
+                    // Keep the current ID occupied until detach and durable release.
+                    run.ActiveId = null;
+                    if (!retry && result.NeedsRetry && !stop.IsCancellationRequested)
+                        run.Add(project, retry: true);
                 }
                 finished(result);
-                if (stop.IsCancellationRequested) return;
-                if (result.NeedsRetry) retry.Add(project);
             }
-            pending = retry;
+        }
+        finally
+        {
+            lock (_gate) _run = null;
         }
     }
 
@@ -117,24 +193,33 @@ internal sealed class OfflineProjectQueue
         }
     }
 
-    private async Task<OfflineProjectOutcome> MonitorAsync(IOfflineProjectSession session, CancellationToken stop)
+    private async Task<OfflineProjectResult> MonitorAsync(IOfflineProjectSession session, GameProject project,
+        bool retry, CancellationToken stop)
     {
         long lastChange = Timestamp(), version = -1;
         int completed = -1;
         while (true)
         {
             stop.ThrowIfCancellationRequested();
+            if (session.OwnerStopping) return new(project, retry, OfflineProjectOutcome.Paused);
             var p = session.Progress;
             OnProgress?.Invoke(p);
-            if (p.WasCancelled || !p.Enabled && !p.IsFinished) return OfflineProjectOutcome.Paused;
-            if (p.IsFinished && p.TotalLines <= 0) return OfflineProjectOutcome.Empty;
-            if (p.HasError) return OfflineProjectOutcome.Failed;
+            if (PausedByUser?.Invoke() == true && !p.IsFinished && !p.HasError)
+            {
+                lastChange = Timestamp();
+                await Poll(stop);
+                continue;
+            }
+            if (p.WasCancelled || !p.Enabled && !p.IsFinished) return new(project, retry, OfflineProjectOutcome.Paused);
+            if (p.IsFinished && p.TotalLines <= 0) return new(project, retry, OfflineProjectOutcome.Empty);
+            // Preserve the exact terminal snapshot before detaching or switching projects.
+            if (p.HasError) return new(project, retry, OfflineProjectOutcome.Failed) { Failure = p.Failure };
             if (p.IsFinished)
             {
                 if (p.FailedLines > 0 || p.RemainingLines > 0 || p.CompletedLines < p.TotalLines)
-                    return OfflineProjectOutcome.Incomplete;
-                return session.CachedLines >= p.TotalLines
-                    ? OfflineProjectOutcome.Cached : OfflineProjectOutcome.Completed;
+                    return new(project, retry, OfflineProjectOutcome.Incomplete) { Failure = p.Failure };
+                return new(project, retry, session.CachedLines >= p.TotalLines
+                    ? OfflineProjectOutcome.Cached : OfflineProjectOutcome.Completed);
             }
             // Activity logs, polling and changing ETA are not forward progress.
             if (p.ProgressVersion > version || p.CompletedLines > completed)
@@ -144,7 +229,7 @@ internal sealed class OfflineProjectQueue
                 lastChange = Timestamp();
             }
             else if (Timestamp() - lastChange >= IdleLimit.TotalMilliseconds)
-                return OfflineProjectOutcome.Stalled;
+                return new(project, retry, OfflineProjectOutcome.Stalled);
             await Poll(stop);
         }
     }
@@ -154,6 +239,7 @@ internal sealed class OfflineProjectQueue
 // provider responses, script text or translations. Never used to infer a hit.
 internal sealed class OfflineQueueReport(string directory, int total)
 {
+    internal int Total { get; set; } = total;
     private readonly DateTimeOffset _start = DateTimeOffset.UtcNow;
     private readonly List<object> _attempts = [];
     private long _updated;
@@ -196,7 +282,7 @@ internal sealed class OfflineQueueReport(string directory, int total)
             var path = Path.Combine(directory, "offline-queue.json");
             var bytes = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new
             {
-                started = _start, updated = DateTimeOffset.UtcNow, total, state,
+                started = _start, updated = DateTimeOffset.UtcNow, total = Total, state,
                 current = _current, retry = _retry, progress = _progress, attempts = _attempts
             });
             temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";

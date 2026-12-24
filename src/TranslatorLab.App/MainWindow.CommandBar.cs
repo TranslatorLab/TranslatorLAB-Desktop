@@ -19,6 +19,8 @@ public partial class MainWindow
         {
             var editable = _uiState == RuntimeUiState.Idle && !_closingRequested && _setupCancellation is null;
             MirrorCommandBarCombo(OfflineDeviceComboBox, QuickDeviceComboBox, editable);
+            editable &= !AllOfflineActive || _selectedProject == null || !_queueIds.Contains(_selectedProject.Id);
+            SourceLanguageComboBox.IsEnabled = TargetLanguageComboBox.IsEnabled = editable;
             MirrorCommandBarCombo(SourceLanguageComboBox, QuickSourceLanguageComboBox, editable);
             MirrorCommandBarCombo(TargetLanguageComboBox, QuickTargetLanguageComboBox, editable);
             QuickLanguageButton.IsEnabled = !_closingRequested && !_windowClosed;
@@ -68,18 +70,30 @@ public partial class MainWindow
             ToolTipService.SetToolTip(StopButton, stopName);
 
             SyncAllOfflineButton();
-            if (AllOfflineActive)
+            if (AllOfflineActive && _selectedProject is { } chosen)
             {
-                var name = UiText("停止全部离线翻译，保留已有译文。");
-                LaunchButton.Visibility = Visibility.Collapsed;
-                StopButton.Visibility = Visibility.Visible;
-                StopButton.IsEnabled = _allOfflineCancellation?.IsCancellationRequested == false;
-                OfflineTranslationButton.IsEnabled = false;
-                OfflineTranslationLabel.Text = UiText("全部离线翻译");
-                ToolTipService.SetToolTip(OfflineTranslationButton, UiText("如需启动游戏或单独翻译，请先停止全部。"));
-                AutomationProperties.SetName(OfflineTranslationButton, OfflineTranslationLabel.Text);
-                AutomationProperties.SetName(StopButton, name);
-                ToolTipService.SetToolTip(StopButton, name);
+                bool current = _queuedProject?.Id == chosen.Id;
+                bool starting = current && _queuedSession == null;
+                LaunchButton.IsEnabled = CanRequestProject(chosen,offline:false);
+                OfflineTranslationButton.IsEnabled = CanRequestProject(chosen,offline:true) && !starting;
+                OfflineTranslationLabel.Text = UiText(current ? (_manuallyPaused ? "恢复离线" : "暂停离线") : "优先离线翻译");
+                OfflineTranslationIcon.Glyph = current && !_manuallyPaused ? "\uE769" : "\uE8B7";
+                ToolTipService.SetToolTip(OfflineTranslationButton,OfflineTranslationLabel.Text);
+                AutomationProperties.SetName(OfflineTranslationButton,OfflineTranslationLabel.Text);
+                if (_uiState == RuntimeUiState.Idle)
+                {
+                    StopButton.Visibility = Visibility.Visible;
+                    StopButton.IsEnabled = _allOfflineCancellation?.IsCancellationRequested == false;
+                    var name = UiText("停止全部离线翻译，保留已有译文。");
+                    AutomationProperties.SetName(StopButton,name);
+                    ToolTipService.SetToolTip(StopButton,name);
+                }
+            }
+            else if (_uiState == RuntimeUiState.Running && _selectedProject is { } project
+                && _runningProjectId != project.Id && CanRequestProject(project,offline:true))
+            {
+                OfflineTranslationButton.IsEnabled = true;
+                OfflineTranslationLabel.Text = UiText("离线翻译");
             }
             var compact = CommandBarContainer.ActualWidth > 0 && CommandBarContainer.ActualWidth < 680;
             QuickServiceLabel.MaxWidth = compact ? 90 : 200;

@@ -26,6 +26,18 @@ internal static class UiStrings
     }
 
     internal static bool Contains(string source) => Entries.ContainsKey(source);
+    internal static string ChapterFailureReason(string code) => code switch
+    {
+        "OUTPUT_LIMIT" => "模型输出达到长度上限",
+        "CHAPTER_LIMIT" or "INPUT_LIMIT" => "整章超出模型容量上限",
+        "CHAPTER_ALIGNMENT" => "译文行与原文未对齐",
+        "CHAPTER_MARKERS" => "变量或控制符未通过校验",
+        "CHAPTER_OUTPUT_REJECTED" or "INVALID_OUTPUT" or "TARGET_LANGUAGE" or "LANGUAGE_INVALID" => "译文未通过校验",
+        "COOLDOWN" => "仍在等待重试",
+        "INFERENCE_FAILED" => "模型生成失败",
+        _ => "整章翻译未完成"
+    };
+
     internal static string Translate(string source, string language) =>
         Entries.TryGetValue(source, out var value) ? language switch
         {
@@ -242,6 +254,18 @@ internal static class UiStrings
         ["五分钟无进度，已跳过"] = ("五分鐘無進度，已跳過", "Skipped after five minutes without progress"),
         ["未找到可离线翻译的文本"] = ("未找到可離線翻譯的文字", "No text available for offline translation"),
         ["仍有未译文本"] = ("仍有未譯文字", "Untranslated text remains"),
+        ["队列已重试一次"] = ("佇列已重試一次", "The queue retried once"),
+        ["项目仍有 {0:N0} 行未译"] = ("專案仍有 {0:N0} 行未譯", "Untranslated lines in the project: {0:N0}"),
+        ["第 {0} 章共 {1:N0} 行，{2}"] = ("第 {0} 章共 {1:N0} 行，{2}", "Chapter {0} ({1:N0} lines total) · {2}"),
+        ["另有 {0:N0} 章未完成"] = ("另有 {0:N0} 章未完成", "Other unfinished chapters: {0:N0}"),
+        ["模型输出达到长度上限"] = ("模型輸出達到長度上限", "Model output reached the length limit"),
+        ["整章超出模型容量上限"] = ("整章超出模型容量上限", "The chapter exceeds the model’s capacity"),
+        ["译文行与原文未对齐"] = ("譯文行與原文未對齊", "Translated lines did not align with the source"),
+        ["变量或控制符未通过校验"] = ("變數或控制碼未通過驗證", "Variable or control code validation failed"),
+        ["译文未通过校验"] = ("譯文未通過驗證", "Translation validation failed"),
+        ["仍在等待重试"] = ("仍在等待重試", "Waiting for the retry interval"),
+        ["模型生成失败"] = ("模型生成失敗", "Model generation failed"),
+        ["整章翻译未完成"] = ("整章翻譯未完成", "Chapter translation did not finish"),
         ["关闭"] = ("關閉", "Close"),
         ["请先停止全部离线翻译。"] = ("請先停止全部離線翻譯。", "Stop the offline queue first."),
         ["如需启动游戏或单独翻译，请先停止全部。"] = ("如需啟動遊戲或單獨翻譯，請先停止全部。", "Select Stop all before launching a game or translating one project."),
@@ -796,6 +820,12 @@ internal static class UiStrings
         ["视图"] = ("檢視", "View"),
         ["帮助"] = ("說明", "Help"),
         ["游戏资料库"] = ("遊戲資料庫", "Game library"),
+        ["启动游戏"] = ("啟動遊戲", "Start game"),
+        ["优先离线翻译"] = ("優先離線翻譯", "Prioritize offline translation"),
+        ["打开游戏目录"] = ("開啟遊戲資料夾", "Open game folder"),
+        ["为此游戏启用 DLSS5"] = ("為此遊戲啟用 DLSS5", "Enable DLSS5 for this game"),
+        ["无法打开游戏目录，请检查路径。"] = ("無法開啟遊戲資料夾，請檢查路徑。", "Could not open the game folder. Check its path."),
+        ["游戏项目操作失败：{0}"] = ("遊戲專案操作失敗：{0}", "Game project action failed: {0}"),
         ["关联游戏新版本…"] = ("關聯遊戲新版本…", "Link a new game version…"),
         ["选择新版本的游戏程序"] = ("選擇新版本的遊戲程式", "Select the updated game executable"),
         ["关联新版本"] = ("關聯新版本", "Link new version"),
