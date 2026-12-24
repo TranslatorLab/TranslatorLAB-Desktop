@@ -32,6 +32,17 @@ internal static class RenPyCompiledDialogue
     private static readonly Regex CharacterVariable=CreatorRenPy.Pattern(CreatorRenPy.Id);
     private static readonly object PythonNone=new();
 
+    // The two serialization forms of a screen expression are a REDUCE
+    // projected string and a protocol-2 NEWOBJ node. Read the latter only
+    // in the same PyExpr namespaces as REDUCE. Never coerce arbitrary nodes.
+    private static string? ScreenExpression(object? value) => value switch
+    {
+        string text => text,
+        Node {Type:{Module:"renpy.ast" or "renpy.python" or "renpy.astsupport",Name:"PyExpr"},
+            Expression:string expression} => expression,
+        _ => null
+    };
+
     internal readonly record struct Visible(string Text,string Kind,int Line,int Offset)
     {
         public int StoryChapter { get; init; }
@@ -198,7 +209,7 @@ internal static class RenPyCompiledDialogue
                     // Protocol 2 commonly represents PyExpr via NEWOBJ and a
                     // later BUILD, not REDUCE. Keep its inert constructor text
                     // on the node only, never treat an arbitrary object as a string.
-                    if (includeCharacters && instance.Type is
+                    if (instance.Type is
                         {Module:"renpy.ast" or "renpy.python" or "renpy.astsupport",Name:"PyExpr"})
                         instance.Expression = args?.First as string;
                     stack.Add(instance);
@@ -236,7 +247,8 @@ internal static class RenPyCompiledDialogue
                     if(type is {Module:"renpy.sl2.slast",Name:"SLDisplayable"} &&
                         fields.Display is ({Module:"renpy.ui",Name:"_textbutton" or "_text" or "_label"} or
                             {Module:"renpy.text.text",Name:"Text"}) &&
-                        fields.Positional is [string {Length:<=8192} expression,..])
+                        fields.Positional is [var firstArgument,..] &&
+                        ScreenExpression(firstArgument) is {Length:<=8192} expression)
                     {
                         // SL2 stores keyword arguments as (name, PyExpr) pairs.
                         // Native language names must stay readable across locales.
@@ -246,8 +258,11 @@ internal static class RenPyCompiledDialogue
                             foreach(var item in keywords)
                             {
                                 if(++operations>4000000)throw Bad();
-                                if(item is not TupleValue { First:"action", Second:string action })continue;
-                                if(action.Length>16384 || !action.Contains("Language",StringComparison.Ordinal))continue;
+                                if(item is not TupleValue { First:"action" } pair)continue;
+                                // An unrecognized action cannot be proved to
+                                // leave the player's language unchanged.
+                                if(ScreenExpression(pair.Second) is not {Length:<=16384} action){language=true;break;}
+                                if(!action.Contains("Language",StringComparison.Ordinal))continue;
                                 if((inspected+=action.Length)>16*1024*1024)throw Bad();
                                 using var reader=new StringReader("action "+action);
                                 if(RenPySourceReader.HasLanguageAction(reader.ReadLine,token)){language=true;break;}
@@ -256,9 +271,13 @@ internal static class RenPyCompiledDialogue
                         }
                         var literal=expression.Trim();
                         if(literal.StartsWith("_(",StringComparison.Ordinal) && literal.EndsWith(')'))literal=literal[2..^1];
-                        if(GameTextCatalogScanner.TryReadWholeRenPyStringLiteral(literal,out var visible))
+                        if(GameTextCatalogScanner.TryReadWholeRenPyStringLiteral(literal,out var visible,
+                            screenDisplay:includeCharacters && fields.Display.Name != "_textbutton"))
                             Add(visible,fields.Display.Name=="_textbutton"?"menu":"ui",fields.ScreenLine,
                                 screenButton:fields.Display.Name=="_textbutton");
+                        else if (includeCharacters && fields.Display.Name != "_textbutton" &&
+                                 RenPySourceReader.CompiledStatFormat(expression,token) is { } stat)
+                            Add(stat,"ui",fields.ScreenLine);
                     }
                     if(type.Module!="renpy.ast")break;
                     if (includeCharacters && type.Name=="Python" && characterScope != null &&

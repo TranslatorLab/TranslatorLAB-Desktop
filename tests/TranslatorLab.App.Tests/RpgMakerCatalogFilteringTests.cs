@@ -6,6 +6,49 @@ namespace TranslatorLab.App.Tests;
 public sealed class RpgMakerCatalogFilteringTests
 {
     [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public void SystemAttributesAndNestedTermsKeepTheBridgesUiKind(bool nestedWww, bool mz)
+    {
+        using var fixture = new FixtureDirectory();
+        var prefix = nestedWww ? "www/data/" : "data/";
+        fixture.Write(prefix + "System.json", """
+            {
+              "terms":{
+                "params":["Max Health","Magic Defense"],
+                "basic":["Health Points"],
+                "commands":["Use Magic"],
+                "messages":{"actorDamage":"%1 lost %2 points.","saveMessage":"Choose a save slot."}
+              },
+              "armorTypes":["","Light Armor"],
+              "elements":["","Fire"],
+              "equipTypes":["","Accessory"],
+              "skillTypes":["","Healing Arts"],
+              "weaponTypes":["","Short Sword"],
+              "variables":["Internal counter"],
+              "switches":["Private switch"]
+            }
+            """);
+        fixture.Write(prefix + "Actors.json", """[null,{"name":"Morgan","profile":"A quiet traveler."}]""");
+        fixture.Write(prefix + "Map001.json", Map("We leave at sunrise."));
+
+        var entries = new GameTextCatalogScanner().ScanDirectory(fixture.Path, Engine(mz));
+        var system = entries.Where(e => e.Source == prefix + "System.json").ToArray();
+        Assert.Equal(11, system.Length);
+        Assert.All(system, entry =>
+        {
+            Assert.Equal("ui", entry.Kind);
+            Assert.Equal("ui", CatalogSchedule.Role(entry));
+        });
+        Assert.Contains(system, e => e.Node == "$.terms.params[1]" && e.Text == "Magic Defense");
+        Assert.Contains(system, e => e.Node == "$.terms.messages.actorDamage" && e.Text == "%1 lost %2 points.");
+        Assert.DoesNotContain(entries, e => e.Text is "Private switch" or "Internal counter");
+        Assert.Contains(entries, e => e.Kind == "name" && e.Text == "Morgan");
+        Assert.Contains(entries, e => e.Kind == "description" && e.Text == "A quiet traveler.");
+        Assert.Contains(entries, e => e.Kind == "dialogue" && e.Text == "We leave at sunrise.");
+    }
+
+    [Theory]
     [InlineData(false, false)]
     [InlineData(false, true)]
     [InlineData(true, false)]

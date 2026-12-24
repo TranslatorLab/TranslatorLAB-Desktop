@@ -142,6 +142,8 @@ internal static partial class RenPySourceReader
                 {
                     if (initPythonIndent == 0) initPythonIndent = indent;
                     if (initPythonIndent == indent) ReadInitCharacter(statement,emit);
+                    if (initPythonIndent > 0 && characterScope != null && line.Contains("dayname",StringComparison.Ordinal))
+                        TrackWeekdayAssignment(statement,characterScope,python:true,topLevel:initPythonIndent == indent);
                     ReadCalls();
                 }
                 else if(imageBlock && line.StartsWith("Text(",StringComparison.Ordinal))ReadCalls(true);
@@ -159,6 +161,8 @@ internal static partial class RenPySourceReader
             {
                 bool plain = indent == 0 || initIndent > 0 && indent == initIndent;
                 bool define = line.StartsWith("define ",StringComparison.Ordinal);
+                if (characterScope != null && line.Contains("dayname",StringComparison.Ordinal))
+                    TrackWeekdayAssignment(statement,characterScope,python:false,topLevel:plain);
                 var declaration = statement with
                 {
                     Indent = plain || story && screen < 0 ? 0 : indent,
@@ -274,7 +278,13 @@ internal static partial class RenPySourceReader
                 tail=tail.TrimStart()[1..];
             }
             // An expression such as text "score: " + str(points) is not an exact display key.
-            if(m.Groups["screen"].Success && !ScreenTail(tail))continue;
+            if(m.Groups["screen"].Success && !ScreenTail(tail))
+            {
+                if (includeCharacterNames && screen >= 0 && m.Groups["screen"].Value is "text" or "label" &&
+                    ScreenStatFormat(statement,tail) is { } stat)
+                    emit(stat,"ui",context,n);
+                continue;
+            }
             // A transition may directly follow the closing quote.
             if(tail.StartsWith("with ",StringComparison.Ordinal))tail=" "+tail;
             bool choice=false;

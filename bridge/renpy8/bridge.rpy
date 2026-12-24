@@ -3642,6 +3642,7 @@ init 999 python hide:
                     self.ui_skipped_generations[widget_id] = generation
                     return None
             binding = {
+                "kind": "ui",
                 "ref": reference,
                 "generation": generation,
                 "source": source,
@@ -3707,11 +3708,20 @@ init 999 python hide:
             else:
                 parameter = self._ui_current_parameter(widget)
                 candidates = []
+                reserved = False
                 for metadata in self.menu_sources.values():
-                    if not metadata.get("screen_caption"):
-                        continue
                     caption = metadata.get("visible_caption")
+                    if not isinstance(caption, _lt_text_types):
+                        continue
                     if parameter != caption and actual != self._expand_translation(caption):
+                        if parameter == metadata.get("source") or actual == metadata.get("source"):
+                            reserved = True
+                        continue
+                    # A raw menu may have no matching screen widget. Keep
+                    # its caption out of the UI cache, including during a
+                    # redraw after its action or screen has been replaced.
+                    reserved = True
+                    if not metadata.get("screen_caption"):
                         continue
                     candidate = {"menu_metadata": metadata}
                     if self._screen_menu_binding_active(candidate):
@@ -3719,6 +3729,11 @@ init 999 python hide:
                 # Duplicate captions with different contextual meanings are
                 # ambiguous; do not guess which action a rendered widget owns.
                 if not candidates:
+                    if reserved and self.menu_depth:
+                        try:
+                            return not getattr(renpy.context(), "_menu", False)
+                        except Exception:
+                            return True
                     return False
                 identities = _lt_python_set((m["source"], m.get("context")) for m in candidates)
                 if len(identities) != 1:
@@ -3855,13 +3870,9 @@ init 999 python hide:
                     return
             if not self.directory_mode:
                 return
-            if self.menu_depth:
-                # A system menu can be stacked above a pending choice.
-                try:
-                    if not getattr(renpy.context(), "_menu", False):
-                        return
-                except Exception:
-                    return
+            # A story choice spans the whole interaction. The HUD is still
+            # visible and Ren'Py may have just rebuilt its Text widgets.
+            # Only actual choice captions belong to the menu handling above.
             actual = self._ui_snapshot(widget)
             if actual is None:
                 return

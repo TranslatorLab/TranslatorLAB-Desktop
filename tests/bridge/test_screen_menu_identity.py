@@ -73,6 +73,69 @@ class ScreenMenuIdentityTests(unittest.TestCase):
         bridge._make_show_screen_wrapper(lambda name, **kw: received.append(kw["items"]))("choice", items=items)
         return received[0]
 
+    def test_choice_keeps_rebuilt_status_controls_in_the_ui_layer(self):
+        for numeric in (False, True):
+            with self.subTest(numeric=numeric):
+                bridge, renpy, Widget, _ = self.setup_bridge(True)
+                renpy.context = lambda: types.SimpleNamespace(_menu=False)
+                sources = []
+                for amount, color in ((42,"09c600"),(79,"FFFFFF"),(131,"de0000")):
+                    original = ("{b}{size=-13}{alpha=1}{color=7ff3ff}Reputation{/color}: "
+                                "{color=" + color + "}" + str(amount) + "{/color}{/alpha}{/size}{/b}")
+                    translated = original.replace("Reputation", "声望")
+                    sources.append((original,translated))
+                    def key(text):
+                        return (text.replace("{","{{").replace("}","}}").replace("}"+str(amount)+"{", "}{0}{")
+                                if numeric else text)
+                    bridge.cache[bridge._cache_key("ui",key(original))] = key(translated)
+                bridge.cache_by_text = bridge._build_cache_by_text(bridge.cache)
+                bridge._store_cached("menu","Travel","出发")
+                bridge._store_cached("ui","Travel","旅行界面")
+                choice = self.entry("Travel")
+                action = choice.action
+                def choose():
+                    self.show(bridge,[choice])
+                    self.assertEqual("出发",Widget("Travel").render())
+                    status = Widget(sources[0][0])
+                    for source,expected in sources:
+                        status.set_text(source)
+                        self.assertEqual(expected,status.render())
+                        self.assertEqual("ui",bridge.ui_bindings[id(status)]["kind"])
+                        self.assertEqual([source],status.text_parameter)
+                        self.assertEqual(expected,Widget(source).render())
+                    self.assertEqual("Travel",choice.caption)
+                    self.assertIs(action,choice.action)
+                    return status
+                self.assertEqual(sources[0][1],Widget(sources[0][0]).render())
+                retained = bridge._make_menu_wrapper(choose)()
+                self.assertEqual(sources[-1][1],retained.render())
+                self.assertEqual(sources[-1][1],Widget(sources[-1][0]).render())
+
+    def test_choice_ui_cache_miss_can_be_filled_before_answering(self):
+        bridge, renpy, Widget, _ = self.setup_bridge(True)
+        renpy.context = lambda: types.SimpleNamespace(_menu=False)
+        def choose():
+            self.show(bridge,[self.entry("Continue")])
+            stat = Widget("Stamina: 25")
+            self.assertEqual("Stamina: 25",stat.render())
+            self.assertEqual("ui",bridge.ui_bindings[id(stat)]["kind"])
+            bridge._store_cached("ui","Stamina: 25","精力：25")
+            bridge._apply_ui_cache_reload()
+            self.assertEqual("精力：25",stat.render())
+        bridge._make_menu_wrapper(choose)()
+
+    def test_raw_choice_caption_does_not_borrow_status_translation(self):
+        bridge, renpy, Widget, _ = self.setup_bridge(True)
+        renpy.context = lambda: types.SimpleNamespace(_menu=False)
+        bridge._store_cached("ui","Wait","等待时间")
+        bridge._store_cached("ui","Energy: 10","精力：10")
+        def choose():
+            entry = self.entry("Wait")
+            bridge._prepare_menu([entry])
+            self.assertEqual("Wait",Widget("Wait").render())
+            self.assertEqual("精力：10",Widget("Energy: 10").render())
+        bridge._make_menu_wrapper(choose)()
+
     def test_image_controls_preserve_exact_identity_without_visible_text_requests(self):
         for directory in (False, True):
             with self.subTest(directory=directory):

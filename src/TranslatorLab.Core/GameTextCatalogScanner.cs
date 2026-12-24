@@ -1625,7 +1625,12 @@ internal sealed class GameTextCatalogScanner
                             source,
                             entries,
                             parseNestedJsonStrings: false,
-                            depth: 0);
+                            depth: 0,
+                            // Match the RPG Maker bridge's scanSystemValue.
+                            // A field path such as terms.messages.actorDamage
+                            // denotes a UI label, not a line of story dialogue.
+                            fixedKind: jsonPath == "$" && RpgVisibleArrayProperties.Contains(property.Name)
+                                ? "ui" : null);
                     }
                     else
                     {
@@ -1941,7 +1946,8 @@ internal sealed class GameTextCatalogScanner
         string source,
         ICollection<CatalogEntry> entries,
         bool parseNestedJsonStrings,
-        int depth)
+        int depth,
+        string? fixedKind = null)
     {
         if (depth > 32)
         {
@@ -1964,14 +1970,15 @@ internal sealed class GameTextCatalogScanner
                             source,
                             entries,
                             parseNestedJsonStrings: true,
-                            depth + 1);
+                            depth + 1,
+                            fixedKind);
                     }
                 }
                 else
                 {
                     AddCandidate(
                         entries,
-                        InferKind(jsonPath, text, kind),
+                        fixedKind ?? InferKind(jsonPath, text, kind),
                         text,
                         context,
                         source,
@@ -1991,7 +1998,8 @@ internal sealed class GameTextCatalogScanner
                         source,
                         entries,
                         parseNestedJsonStrings,
-                        depth + 1);
+                        depth + 1,
+                        fixedKind);
                 }
 
                 break;
@@ -2001,12 +2009,13 @@ internal sealed class GameTextCatalogScanner
                     AddJsonStringLeaves(
                         property.Value,
                         JsonPropertyPath(jsonPath, property.Name),
-                        InferKind(property.Name, string.Empty, kind),
+                        fixedKind ?? InferKind(property.Name, string.Empty, kind),
                         context,
                         source,
                         entries,
                         parseNestedJsonStrings,
-                        depth + 1);
+                        depth + 1,
+                        fixedKind);
                 }
 
                 break;
@@ -2926,7 +2935,7 @@ internal sealed class GameTextCatalogScanner
         return BareIdentifierRegex.IsMatch(field) ? field : string.Empty;
     }
 
-    internal static bool TryReadWholeRenPyStringLiteral(string text, out string value)
+    internal static bool TryReadWholeRenPyStringLiteral(string text, out string value, bool screenDisplay = false)
     {
         value = string.Empty;
         var trimmed = text.Trim();
@@ -2947,7 +2956,9 @@ internal sealed class GameTextCatalogScanner
         }
 
         value = quoted[0].Text;
-        return IsPlayerVisibleCandidate(NormalizeText(value));
+        var normalized = NormalizeText(value);
+        return IsPlayerVisibleCandidate(normalized) || screenDisplay && IsStructurallyValidText(normalized) &&
+            RenPySourceReader.VisibleDisplayException("ui",normalized);
     }
 
     private IEnumerable<(uint? Slot, byte[] Payload)> ReadRpc2Payloads(

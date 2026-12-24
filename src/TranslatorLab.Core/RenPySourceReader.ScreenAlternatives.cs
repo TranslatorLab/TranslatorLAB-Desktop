@@ -13,9 +13,14 @@ internal static partial class RenPySourceReader
         @"(?:b|i|s|u|(?:color|outlinecolor)=#?(?:[a-fA-F0-9]{3,4}|[a-fA-F0-9]{6}|[a-fA-F0-9]{8})|size=[+-]?[0-9]{1,3}|alpha=1(?:\.0{1,3})?)");
     private static readonly Regex SayInterjection = Pattern(@"--\p{L}{1,20}[!?]?-- +\p{L}.+");
 
+    // A fraction after a stat value is visible UI, not an asset path.
+    private static readonly Regex CounterFraction = Pattern(
+        @"[\p{L}][\p{L}\p{M} \-]{0,63} *[:：] *\[" + Id + @"(?:\(\))?\] */ *[0-9]{1,8}");
+
     internal static bool VisibleDisplayException(string kind,string text)
     {
         if (kind is not ("ui" or "menu" or "dialogue") || text.Length > 8192) return false;
+        if (kind == "ui" && text.Length <= 256 && CounterFraction.IsMatch(text)) return true;
         if (kind == "dialogue" && text.StartsWith("--",StringComparison.Ordinal))
             return SayInterjection.IsMatch(text) && text.AsSpan().IndexOfAny("/\\{}<>=") < 0;
         if (!text.Contains("{/",StringComparison.Ordinal) || PlainDisplay(text) is not { } visible) return false;
@@ -68,6 +73,7 @@ internal static partial class RenPySourceReader
         var code = statement.Code;
         if (screen)
         {
+            TrackWeekdayDisplay(statement,scope,file,offset);
             if (statement.Strings is not [var value] || value.Raw || value.Triple || value.Body.Length > 512
                 || !code.StartsWith("text ",StringComparison.Ordinal)
                 || SubstituteScreen.Match(code) is not { Success:true } display
@@ -139,6 +145,7 @@ internal static partial class RenPySourceReader
 
         internal void ResolveScreenAlternatives(Action<string,string,int> emit,CancellationToken token)
         {
+            ResolveWeekdayDisplays(emit,token);
             foreach (var option in _screenOptions)
             {
                 token.ThrowIfCancellationRequested();
