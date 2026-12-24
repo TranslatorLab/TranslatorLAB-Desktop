@@ -15,7 +15,7 @@ internal sealed record RenPySourceString(string Original, string Translation, st
 /// Selects one existing human-authored Ren'Py language layer without executing any
 /// game script or loading persistent data. Never treats all tl folders as input.
 /// </summary>
-internal sealed class RenPySourceLanguageLayer
+internal sealed partial class RenPySourceLanguageLayer
 {
     private const long MaximumLayerBytes = 128L * 1024 * 1024;
     private const int MaximumFileBytes = 64 * 1024 * 1024;
@@ -126,7 +126,11 @@ internal sealed class RenPySourceLanguageLayer
         return layer;
     }
 
-    private void Parse(CancellationToken cancellationToken)
+    private static readonly Regex CatalogHeader = new(
+        @"^translate\s+([A-Za-z_][A-Za-z0-9_]*)\s+([\p{L}_][\p{L}\p{M}\p{Nd}_.]*)\s*:\s*(?:#.*)?$",
+        RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
+
+    private void Parse(CancellationToken cancellationToken, bool catalogOnly=false)
     {
         var blocks = new List<RenPySourceDialogueBlock>();
         var strings = new List<RenPySourceString>();
@@ -154,7 +158,17 @@ internal sealed class RenPySourceLanguageLayer
                     index++;
                     continue;
                 }
-                var match = Header.Match(text);
+                var match = (catalogOnly ? CatalogHeader : Header).Match(text);
+                if (catalogOnly && (char.IsWhiteSpace(lines[index][0]) || !match.Success
+                    || match.Groups[1].Value!=LanguageName || match.Groups[2].Value is "style" or "python"))
+                {
+                    // Index only literal text. Never export or execute content
+                    // from a layer that did not pass the strict loader.
+                    originalSource=null;
+                    originalLine=null;
+                    index++;
+                    continue;
+                }
                 if (char.IsWhiteSpace(lines[index][0]) || !match.Success
                     || match.Groups[1].Value != LanguageName)
                     throw Error("来源语言脚本含无法安全继承的语句或其他语言块", file.Source, index + 1);
@@ -170,11 +184,22 @@ internal sealed class RenPySourceLanguageLayer
                 var end = index;
                 while (end > start && (string.IsNullOrWhiteSpace(lines[end - 1]) || lines[end - 1].TrimStart().StartsWith('#'))) end--;
                 var body = lines[start..end];
-                if (identifier == "strings") ParseStrings(file.Source, body, start, strings, entries, stringValues);
+                if (identifier == "strings")
+                {
+                    try { ParseStrings(file.Source,body,start,strings,entries,stringValues); }
+                    catch (InvalidDataException) when (catalogOnly)
+                    {
+                        // A malformed string table should not erase unrelated dialogue.
+                        // Drop the whole table, including any partial old/new pair.
+                        strings.Clear();
+                        entries.RemoveAll(entry=>entry.Context=="translate:strings");
+                        stringValues.Clear();
+                    }
+                }
                 else
                 {
-                    if (!identifiers.Add(identifier)) throw Error("来源语言层存在重复的对白标识", file.Source, headerLine);
-                    if (body.All(line => string.IsNullOrWhiteSpace(line) || line.TrimStart().StartsWith('#')))
+                    if (!catalogOnly && !identifiers.Add(identifier)) throw Error("来源语言层存在重复的对白标识", file.Source, headerLine);
+                    if (!catalogOnly && body.All(line => string.IsNullOrWhiteSpace(line) || line.TrimStart().StartsWith('#')))
                         throw Error("来源语言对白块为空", file.Source, headerLine);
                     blocks.Add(new(identifier, body, file.Source, headerLine, originalSource, originalLine));
                     if (originalSource is not null && originalLine is not null)
@@ -264,10 +289,10 @@ internal sealed class RenPySourceLanguageLayer
         var normalized = code.Replace('_', '-').ToLowerInvariant();
         var values = normalized switch
         {
-            "en" or "en-us" or "en-gb" => new[] { "english", "en" },
-            "zh" or "zh-cn" or "zh-hans" => ["schinese", "simplified_chinese", "simplifiedchinese", "zh_cn", "zh_hans", "chs", "simpch", "chinese", "zh", "cn", "chinae", "chinacl"],
-            "zh-tw" or "zh-hk" or "zh-hant" => ["tchinese", "traditional_chinese", "traditionalchinese", "zh_tw", "zh_hant", "cht", "tradch"],
-            "ja" or "ja-jp" => ["japanese", "ja"],
+            "en" or "en-us" or "en-gb" => new[] { "english", "en", "eng", "en_us", "en_gb" },
+            "zh" or "zh-cn" or "zh-hans" => ["schinese", "zhcn", "chinese_simplified", "simplified_chinese", "simplifiedchinese", "zh_cn", "zh_hans", "chs", "simpch", "chinese", "zh", "cn", "chinae", "chinacl"],
+            "zh-tw" or "zh-hk" or "zh-hant" => ["tchinese", "zhtw", "chinese_traditional", "traditional_chinese", "traditionalchinese", "zh_tw", "zh_hant", "cht", "tradch"],
+            "ja" or "ja-jp" => ["japanese", "ja", "jp", "jpn", "ja_jp"],
             "ko" or "ko-kr" => ["korean", "ko"],
             "ru" or "ru-ru" => ["russian", "ru"],
             "de" or "de-de" => ["german", "de"],

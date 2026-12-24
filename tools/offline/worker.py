@@ -1033,7 +1033,7 @@ def lost_dialogue(source,body):
     if re.match(r'(?i)^([a-z])-\1[a-z]',visible) and len(visible.split())>=4:
         if re.fullmatch(r'(?i)[a-z][-–—.…]{0,6}',body.strip()):return True
     if len(visible)<20 or not (re.search(
-            r"(?i)\b(?:ca|wo|would|should|could|do|did|does|is|are)n['’]t\s+(?:you|he|we|she|i|it|they)\b",visible) or re.search(
+            r"(?i)\b(?:(?:did|do|does|could|would|should|are|is|have|has|were|was)(?:n['’]t)?|can|will|(?:ca|wo)n['’]t)\s+(?:i|you|we|she|he|it|they)\b",visible) or re.search(
             r"(?i)\b(i|we|you|they|he|she|it)(?:['’](?:ll|ve|m|re|d|s)|\s+(?:think|say|said|know|mean|want|can|might|did|have|are|were|am|feel|should|was|will))\b",visible)):
         return False
     # Sentence initials in a paragraph are not additional proper names.
@@ -1431,10 +1431,16 @@ def translate_chapter(backend,texts,target,terms,event,report,stream=None,known=
             # Only change the instruction and language label. Keep all original
             # lines, including context that happens to contain a language label.
             header, body = source.rsplit(LANGUAGES[target]+'：\n',1)
-            text=_STORY_HINT+header[len(_story_hint(target)):]+'→ '+target+'\n'+body
+            language=LANGUAGES[target]
+            if target in ('zh-CN','zh-TW'):
+                text=('请将下列游戏对白逐行翻译成'+language+'。只输出'+language+
+                      '译文，保留每行编号和占位符，不要重复原文。'+_STORY_HINT+
+                      header[len(_story_hint(target)):]+language+'：\n'+body)
+            else:
+                text=header+'→ '+target+'\n'+body
         wire_grammar=grammar
         ids=None
-        if compact:
+        if compact or (attempt and target in ('zh-CN','zh-TW') and not skip and len(missing)>=64):
             # Distinct row keys give attention a stable anchor when two branches
             # start with a run of nearly identical lines.
             step=619 if not attempt else 379

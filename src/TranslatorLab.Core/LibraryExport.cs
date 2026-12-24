@@ -9,7 +9,10 @@ internal static class LibraryExport
             throw new InvalidOperationException("请将独立语言包导出到原游戏目录以外的位置。");
         var folder = Path.Combine(GameLibrary.Root, "Exports", Guid.NewGuid().ToString("N"));
         GameLibrary.Guard(folder);
-        var layer = RenPyLaunchLanguagePlan.Inspect(game.DataDirectory, source, token).Layer;
+        var layer = RenPyLaunchLanguagePlan.Inspect(game.DataDirectory, source, token, target).Layer;
+        // A tolerant AUTO catalog is useful for reading; it cannot establish
+        // that a dialogue script is safe to include in a standalone package.
+        if (source=="auto" && layer!=null) layer=layer.TextOnlyForExport();
         try
         {
             TranslationCache snapshot;

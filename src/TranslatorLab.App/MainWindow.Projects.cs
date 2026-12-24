@@ -36,6 +36,7 @@ public partial class MainWindow
         SettingsOverlay.TabFocusNavigation = KeyboardNavigationMode.Cycle;
         Closed += (_, _) =>
         {
+            _ = _projectLanguages.SelectAsync(null);
             WorkspaceArea.SizeChanged -= WorkspaceAreaSizeChanged;
             RootGrid.KeyDown -= WorkspaceKeyDown;
         };
@@ -241,7 +242,9 @@ public partial class MainWindow
             DetectionTextBlock.Text = _previewMode
                 ? "示例项目，仅用于界面展示；未检测、读取或启动游戏。"
                 : project is null ? "尚未选择游戏项目。" : "尚未检测当前项目的游戏引擎。";
+            _projectEngineLabel = null;
             GameEngineBadgeTextBlock.Text = UiText(_previewMode ? "示例项目" : "已有译文优先载入");
+            CheckProjectLanguage();
             if (changedProject && !_previewMode && _uiState == RuntimeUiState.Idle)
             {
                 StatusTextBlock.Text = project is null ? "先添加一个游戏项目。" : "确认语言后开始，已有译文会优先载入。";
@@ -325,7 +328,7 @@ public partial class MainWindow
             var previousProjectIds = _projects.Select(project => project.Id).ToHashSet(StringComparer.Ordinal);
             var project = _gameProjectStore.GetOrAdd(
                 _projects, path,
-                defaults?.SourceLanguage ?? SelectedTag(SourceLanguageComboBox, "en"),
+                ProjectLanguageProbe.NewSource(defaults),
                 defaults?.TargetLanguage ?? SelectedTag(TargetLanguageComboBox, "zh-CN"));
             _projectsDirty = true;
             ProjectSearchTextBox.Text = string.Empty;

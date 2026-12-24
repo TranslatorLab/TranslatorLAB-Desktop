@@ -451,14 +451,14 @@ internal sealed partial class TranslationRuntime : IAsyncDisposable
         {
         var languagePlan = game.Engine == GameEngineKind.RenPy
             ? await Task.Run(() => RenPyLaunchLanguagePlan.Inspect(game.DataDirectory,
-                settings.SourceLanguage, cancellationToken), cancellationToken).ConfigureAwait(false)
+                settings.SourceLanguage, cancellationToken,settings.TargetLanguage), cancellationToken).ConfigureAwait(false)
             : null;
         if (offline && languagePlan?.RuntimeOnly == true)
             throw new InvalidOperationException("此项目的所选语言只能在游戏运行时读取，无法安全进行离线脚本预翻译。请使用开始游戏翻译。");
         var sourceLayer = languagePlan?.Layer;
-        var bundledTargetHint = languagePlan?.Languages.Any(item => !item.Managed
-            && RenPySourceLanguageLayer.LanguageAliases(settings.TargetLanguage).Contains(item.Name)
-            && (item.ChineseSourceFiles > 0 || item.CompiledFiles > 0)) == true;
+        var bundledTargetHint = languagePlan?.Selection?.TargetName != null;
+        if (settings.SourceLanguage=="auto" && languagePlan?.Selection is { Source:"en" or "ja" } selected)
+            progress?.Report($"自动识别来源语言为{(selected.Source=="en" ? "英文" : "日文")}，使用{selected.SourceName ?? "游戏原文"}。");
         if (!bundledTargetHint) ValidateTranslationProviderPreflight(settings);
         Directory.CreateDirectory(dataDirectory);
         startupWriterLease = AcquireWriterLease(dataDirectory);
@@ -594,7 +594,7 @@ internal sealed partial class TranslationRuntime : IAsyncDisposable
                         Counts: counts));
             }, settings.SourceLanguage, sourceLayer, dataDirectory,
                 RenPyNameSources.ForSession(offline && game.Engine==GameEngineKind.RenPy,
-                    settings.SessionAdapter==null && provider is ResilientTranslationProvider,library.Launch.DataDirectory));
+                    settings.SessionAdapter==null && provider is ResilientTranslationProvider,library.Launch.DataDirectory)) { AutoLanguageResolved = true };
             progress?.Report(offline ? "正在读取游戏目录、封包与程序集；无需启动游戏…" : "正在快速扫描游戏目录、封包与程序集；扫描完成即启动游戏，不等待全量翻译…");
             IReadOnlyList<CatalogEntry> catalogEntries = [];
             if (adapter is not null)
@@ -618,6 +618,13 @@ internal sealed partial class TranslationRuntime : IAsyncDisposable
                 ["skippedItems"] = scanner.SkippedItemCount,
             });
 
+            if (languagePlan?.Selection?.TargetName is { } nativeTarget && catalogEntries.Count>0)
+            {
+                var count = await Task.Run(()=>RenPyBundledTarget.Import(game.DataDirectory,settings.SourceLanguage,
+                    settings.TargetLanguage,nativeTarget,sourceLayer,catalogEntries,cache,
+                    coordinator.NativeIdentityContext("dialogue"),cancellationToken),cancellationToken).ConfigureAwait(false);
+                progress?.Report($"检测到自带语言 {nativeTarget}，本次复用 {count} 条，未覆盖的内容继续翻译。");
+            }
             var recalled = cache.RecallCatalog(catalogEntries, settings.SourceLanguage, settings.TargetLanguage, cancellationToken);
             await cache.SavePendingAsync(cancellationToken).ConfigureAwait(false);
             if (cache.MemoryCount != 0) progress?.Report($"资料库中有 {cache.MemoryCount} 条候选译文，本次按原文和语境恢复 {recalled} 条。");
@@ -893,7 +900,7 @@ internal sealed partial class TranslationRuntime : IAsyncDisposable
                 process = new GameLauncher().Launch(library.Launch, port, _settings, _cache.Path,
                     null,
                     _launchLanguagePlan?.RuntimeSourceLanguage,
-                    this._dlss5Session?.LaunchConfiguration, library.Source);
+                    this._dlss5Session?.LaunchConfiguration, library.Source, _launchLanguagePlan?.Selection);
             }
             CompleteStartupStage();
             this.AttachedToExistingGame = existingGameProcess is not null;
@@ -4719,9 +4726,11 @@ internal sealed partial class TranslationRuntime : IAsyncDisposable
         {
             Volatile.Write(ref _nativeLanguageState, state);
             Volatile.Write(ref _nativeLanguagePaused, state.Active ? 0 : 1);
-            _coordinator.SetNativeSourceLanguageHint(state.Version == 2
-                ? NativeTextPolicy.NativeLanguageHint(state.Language, state.ExpectedLanguage, _settings.TargetLanguage) : "",
-                state.Version == 2 ? state.Language : null);
+            var hint = state.Version == 2
+                ? NativeTextPolicy.NativeLanguageHint(state.Language, state.ExpectedLanguage, _settings.TargetLanguage) : "";
+            if (state.Version==2 && state.Language.Length==0 && _settings.SourceLanguage=="auto"
+                && _launchLanguagePlan?.Selection is {Source:"ja", SourceName:null}) hint="ja";
+            _coordinator.SetNativeSourceLanguageHint(hint,state.Version == 2 ? state.Language : null);
         }
         if (!changed) PublishNativeContext();
         if (changed)
@@ -4798,7 +4807,9 @@ internal sealed partial class TranslationRuntime : IAsyncDisposable
     {
         if (_game.Engine != GameEngineKind.RenPy || _launchLanguagePlan?.RuntimeOnly == true) return;
         var language = _launchLanguagePlan?.Layer?.LanguageName ?? "";
-        _coordinator.SetNativeSourceLanguageHint(NativeTextPolicy.NativeLanguageHint(language, "configured_target", _settings.TargetLanguage), language);
+        var hint = _settings.SourceLanguage=="auto" && _launchLanguagePlan?.Selection?.Source=="ja"
+            ? "ja" : NativeTextPolicy.NativeLanguageHint(language, "configured_target", _settings.TargetLanguage);
+        _coordinator.SetNativeSourceLanguageHint(hint, language);
     }
     private bool AcceptsNativeProgress(RuntimeProgressEntry entry)
     {
@@ -4819,6 +4830,7 @@ internal sealed partial class TranslationRuntime : IAsyncDisposable
     private bool IsExpectedNativeLanguageTarget(string expected)
     {
         if (expected == _settings.TargetLanguage || expected == _cache.NativeStore?.LanguageName
+            || expected == _launchLanguagePlan?.Selection?.TargetName
             || _launchLanguagePlan is { RuntimeOnly: true } runtime && expected == runtime.RuntimeSourceLanguage) return true;
         var aliases = RenPySourceLanguageLayer.LanguageAliases(_settings.TargetLanguage);
         var chineseTarget = _settings.TargetLanguage.StartsWith("zh", StringComparison.OrdinalIgnoreCase);

@@ -81,6 +81,8 @@ init 999 python hide:
             self._dialogue_destination = os.environ.pop("EN_CN_LT_DIALOGUE_TAB_UTF8", "")
             self._dialogue_job = None
             self.source_language = os.environ.get("EN_CN_LT_SOURCE_LANGUAGE", "en")
+            self.auto_source = os.environ.get("EN_CN_LT_AUTO_SOURCE", "")
+            self.planned_target = os.environ.get("EN_CN_LT_BUNDLED_TARGET")
             self.target_language = os.environ.get("EN_CN_LT_TARGET_LANGUAGE", "zh-CN")
             self.native_language = os.environ.get("EN_CN_LT_NATIVE_LANGUAGE", "")
             self.language_session_id = hashlib.sha256(os.urandom(32)).hexdigest()[:32]
@@ -1181,6 +1183,7 @@ init 999 python hide:
                 return
             self._register_live_font_bridge()
             self._configure_native_chinese()
+            self._select_auto_base()
             self._install_hooks()
             callbacks = getattr(renpy.config, "periodic_callbacks", None)
             if callbacks is None or not hasattr(callbacks, "append"):
@@ -1561,19 +1564,42 @@ init 999 python hide:
             self.native_interpolation_audit = result
             return result
 
+        def _select_auto_base(self):
+            # Ren'Py uses a saved preference when RENPY_LANGUAGE is absent.
+            # Select the authored base once at start, never on interact/load.
+            if (getattr(self, "auto_source", "") not in ("en", "ja")
+                    or getattr(self, "source_renpy_language", "") or getattr(self, "native_language", "")):
+                return
+            callbacks = getattr(renpy.config, "start_callbacks", None)
+            if callbacks is None or not hasattr(callbacks, "append"):
+                return
+            def select_base():
+                try:
+                    if select_base in callbacks:
+                        callbacks.remove(select_base)
+                    if self._native_source_layer() and not getattr(self, "native_language", ""):
+                        renpy.change_language(None)
+                except Exception:
+                    return
+            callbacks.append(select_base)
+
         def _configure_native_chinese(self):
             if not self.target_language.lower().startswith("zh"):
                 return
             # Engine TL dictionaries cover source and compiled/archive-only packs.
             # Only inspect data already loaded by the game, never run TL callbacks.
             traditional = self.target_language.lower().replace("_", "-") in ("zh-tw", "zh-hk", "zh-hant")
-            aliases = (("tchinese", "traditional_chinese", "traditionalchinese", "zh_tw", "zh_hant", "cht", "tradch") if traditional else
-                       ("schinese", "simplified_chinese", "simplifiedchinese", "zh_cn", "zh_hans", "chs", "simpch", "chinese", "zh", "cn", "chinae", "chinacl"))
+            aliases = (("tchinese", "zhtw", "chinese_traditional", "traditional_chinese", "traditionalchinese", "zh_tw", "zh_hant", "cht", "tradch") if traditional else
+                       ("schinese", "zhcn", "chinese_simplified", "simplified_chinese", "simplifiedchinese", "zh_cn", "zh_hans", "chs", "simpch", "chinese", "zh", "cn", "chinae", "chinacl"))
             try:
                 translator = renpy.game.script.translator
                 available = _lt_python_set(getattr(translator, "strings", {}).keys())
                 available.update(key[1] for key in getattr(translator, "language_translates", {}))
-                names = sorted(name for name in available if isinstance(name, _lt_text_types) and name.lower() in aliases)
+                planned = getattr(self, "planned_target", None)
+                if planned is not None and planned.lower() in ("zh", "cn", "chinese"):
+                    aliases = aliases + (planned.lower(),)
+                names = sorted(name for name in available if isinstance(name, _lt_text_types)
+                               and name.lower() in aliases and (planned is None or name == planned))
                 if not names:
                     return
                 scores = _lt_python_dict((name, 0) for name in names)
@@ -1773,6 +1799,9 @@ init 999 python hide:
                 self._observed_native_language = current
                 self._native_language_observed = True
                 if observed:
+                    if current not in (getattr(self, "source_renpy_language", ""),
+                                       getattr(self, "bundled_native_language", "")):
+                        self._auto_language_switched = True
                     self._retire_language_bindings()
                 self.cache_by_text = self._build_cache_by_text(self.cache)
             expected = getattr(self, "native_language", "") or self.target_language
@@ -2322,7 +2351,9 @@ init 999 python hide:
 
         def _source_layer_menu_text(self, text):
             language = getattr(self, "source_renpy_language", "")
-            if self.source_language.lower() == "auto":
+            if (self.source_language.lower() == "auto"
+                    and (getattr(self, "auto_source", "") not in ("en", "ja")
+                         or getattr(self, "_auto_language_switched", False))):
                 preferences = getattr(getattr(renpy, "game", None), "preferences", None)
                 language = getattr(preferences, "language", None) if preferences is not None else None
             bundled = getattr(self, "bundled_native_language", "")
@@ -2343,17 +2374,20 @@ init 999 python hide:
             return self._source_layer_visible_text(text)
 
         def _source_layer_visible_text(self, text):
-            # Some incomplete native Chinese packs fall back to Russian UI even
-            # though the game has an English string for that exact label. Use
-            # only the selected source table; never switch the game language or
-            # evaluate a screen expression to obtain a translation.
+            # Partial native packs can expose a base-language UI string. Use
+            # exact native table matches only, with the original controls intact.
             source = getattr(self, "source_renpy_language", "")
+            if getattr(self, "_auto_language_switched", False) and not self._native_target_layer_active():
+                return text
+            resolved = getattr(self, "auto_source", "") or self.source_language.lower()
+            japanese = resolved == "ja"
             if (not source or (getattr(self, "native_language", "")
                                and not self._native_target_layer_active())
-                    or not self.source_language.lower().startswith("en")
+                    or not (resolved.startswith("en") or japanese)
                     or not isinstance(text, _lt_text_types) or not text.strip()
-                    or re.search(u"[\u0400-\u052f]", text) is None
-                    or self._already_chinese(text)):
+                    or (not getattr(self, "auto_source", "") and not japanese
+                        and re.search(u"[\u0400-\u052f]", text) is None)
+                    or (self._already_chinese(text) and not re.search(u"[\u3040-\u30ff]", text))):
                 return text
             try:
                 translate = getattr(getattr(renpy, "translation", None), "translate_string", None)
@@ -2365,8 +2399,9 @@ init 999 python hide:
                     value = translate(plain, language=source)
                 if (not isinstance(value, _lt_text_types) or not value.strip()
                         or len(value) > 50000 or "\x00" in value
-                        or re.search(u"[A-Za-z]", value) is None
-                        or re.search(u"[\u0400-\u052f\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]", value)
+                        or (japanese and not re.search(u"[\u3040-\u30ff\u3400-\u9fff]", value))
+                        or (not japanese and (re.search(u"[A-Za-z]", value) is None
+                            or re.search(u"[\u0400-\u052f\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]", value)))
                         or self._ui_tag_signature(plain) is None
                         or self._ui_tag_signature(plain) != self._ui_tag_signature(value)
                         or sorted(re.findall(r"\[[^\[\]\r\n]+\]", plain))
@@ -4488,10 +4523,10 @@ init 999 python hide:
             normalized = language.lower().replace("_", "-")
             if normalized in ("ja", "ja-jp", "jp", "japanese", "jpn"):
                 return "ja"
-            if normalized in ("tchinese", "traditional-chinese", "traditionalchinese", "zh-tw",
+            if normalized in ("tchinese", "zhtw", "chinese-traditional", "traditional-chinese", "traditionalchinese", "zh-tw",
                               "zh-hant", "zh-hk", "cht", "tradch"):
                 return "zh-TW"
-            if normalized in ("schinese", "simplified-chinese", "simplifiedchinese", "zh-cn",
+            if normalized in ("schinese", "zhcn", "chinese-simplified", "simplified-chinese", "simplifiedchinese", "zh-cn",
                               "zh-hans", "chs", "simpch", "chinese", "zh", "cn", "chinae", "chinacl"):
                 return "zh-CN"
             return ""
@@ -4505,6 +4540,10 @@ init 999 python hide:
             preferences = getattr(getattr(globals().get("renpy"), "game", None), "preferences", None)
             language = getattr(preferences, "language", None) if preferences is not None else None
             hint = self._native_language_hint(language)
+            if not language and getattr(self, "auto_source", "") == "ja":
+                hint = "ja"
+            if language and language == getattr(self, "planned_target", None) and self._native_target_layer_active():
+                hint = self.target_language
             if hint == "ja":
                 # Japanese can contain only Han characters (for example 設定).
                 # A reliable native layer name is stronger than script alone.

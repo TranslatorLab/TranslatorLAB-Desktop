@@ -200,6 +200,7 @@ internal sealed class GameTextCatalogScanner
     private readonly HashSet<string> _reportedDiagnostics = new(StringComparer.Ordinal);
     private readonly Action<CatalogScanDiagnostic>? _diagnosticSink;
     private readonly string? _sourceLanguage;
+    internal bool AutoLanguageResolved { get; init; }
     private readonly RenPySourceLanguageLayer? _sourceLayer;
     private readonly string? _runtimeData;
     private readonly RenPyNameSources? _nameSources;
@@ -2180,7 +2181,9 @@ internal sealed class GameTextCatalogScanner
             return;
         }
 
-        var layer = _sourceLayer ?? (string.IsNullOrWhiteSpace(_sourceLanguage) ? null
+        var layer = _sourceLayer ?? (_sourceLanguage=="auto"
+            ? AutoLanguageResolved ? null : RenPyAutoLanguage.Inspect(dataDirectory,"auto","",cancellationToken).Layer
+            : string.IsNullOrWhiteSpace(_sourceLanguage) ? null
             : RenPySourceLanguageLayer.Load(dataDirectory, _sourceLanguage, cancellationToken));
         var baseEntries = new List<CatalogEntry>();
         var characterScope = new RenPySourceReader.CharacterDefinitions();
@@ -2217,10 +2220,28 @@ internal sealed class GameTextCatalogScanner
         }
         CollectScreenAlternatives(characterScope,baseEntries,cancellationToken);
         RemovePairedOccurrences(baseEntries);
+        // A translated old/new string may belong to a menu or a character.
+        // Keep its base location and role so the selected layer participates
+        // in the same choice groups, rather than creating an extra UI key.
+        var mapped = layer!=null && _sourceLanguage=="auto"
+            ? layer.Strings.Where(s=>!string.IsNullOrWhiteSpace(s.Translation)
+                && RenPySourceLanguageLayer.IsCompatibleSourceText(s.Translation,layer.SourceLanguage)
+                && RenPyTextProtector.HasSameRenPyControls(s.Original,s.Translation))
+                .ToDictionary(s=>s.Original,s=>s.Translation,StringComparer.Ordinal) : null;
+        var replaced=new HashSet<string>(StringComparer.Ordinal);
         foreach (var entry in baseEntries)
-            if (layer is null || layer.ShouldKeepBaseEntry(entry)) entries.Add(entry);
+        {
+            if (mapped!=null && entry.Kind is "menu" or "name" or "ui" &&
+                mapped.TryGetValue(entry.Text,out var translated))
+            {
+                entries.Add(entry with {Text=translated});
+                replaced.Add(translated);
+            }
+            else if (layer is null || layer.ShouldKeepBaseEntry(entry)) entries.Add(entry);
+        }
         if (layer is not null)
-            foreach (var entry in layer.CatalogEntries) entries.Add(entry);
+            foreach (var entry in layer.CatalogEntries)
+                if (entry.Context!="translate:strings" || !replaced.Contains(entry.Text)) entries.Add(entry);
     }
 
     // Loose bytecode can accompany archived source (and vice versa). Prefer
@@ -2459,6 +2480,20 @@ internal sealed class GameTextCatalogScanner
                 "rpyc",
                 ClassifyCatalogFailure(exception));
         }
+    }
+
+    internal IReadOnlyList<RenPyCompiledDialogue.Visible> CompiledLanguageRows(
+        byte[] bytes,string source,string name,CancellationToken token)
+    {
+        foreach (var (slot,payload) in ReadRpc2Payloads(bytes,source))
+        {
+            if (slot is not (1 or null or 2)) continue;
+            token.ThrowIfCancellationRequested();
+            using var stream=new MemoryStream(payload,false);
+            var rows=RenPyCompiledDialogue.ReadVisible(ReadZlib(stream,MaximumTextFileBytes),token,translationLanguage:name);
+            if(rows.Count>0) return rows;
+        }
+        return [];
     }
 
     internal IReadOnlyList<string> CreatorDialogue(byte[] bytes, string source, CancellationToken token)

@@ -11,6 +11,8 @@ internal static class RenPyCompiledDialogue
     private sealed class Node(Symbol? type,int offset)
     {
         public string? Expression;
+        public string? Dialogue;
+        public int DialogueLine;
         public Symbol? Type { get; }=type;
         public int Offset { get; }=offset;
     }
@@ -25,7 +27,9 @@ internal static class RenPyCompiledDialogue
         public List<object?>? Positional,Keywords;
         public int Line,ScreenLine;
         public string? Say, Speaker;
+        public string? Old, New, Language, Id;
         public List<object?>? Choices;
+        public List<object?>? TranslationBody;
     }
     private sealed record TupleValue(object? First, object? Second, bool IsCaption);
     private static readonly UTF8Encoding Utf8=new(false,true);
@@ -47,6 +51,8 @@ internal static class RenPyCompiledDialogue
     {
         public int StoryChapter { get; init; }
         public bool DisplayOnly { get; init; }
+        public string? Original { get; init; }
+        public string? TranslationId { get; init; }
     }
 
     internal static IReadOnlyList<string> Read(byte[] data,CancellationToken token) =>
@@ -56,7 +62,7 @@ internal static class RenPyCompiledDialogue
     // Return structured rows only after validating the entire graph.
     internal static IReadOnlyList<Visible> ReadVisible(byte[] data,CancellationToken token,bool includeMarkers=false,
         List<(string Name,string Body,int Line)>? chatDefinitions=null,bool includeCharacters=false,
-        RenPySourceReader.CharacterDefinitions? characterScope=null,string characterSource="")
+        RenPySourceReader.CharacterDefinitions? characterScope=null,string characterSource="",string? translationLanguage=null)
     {
         var stack=new List<object?>();
         var marks=new Stack<int>();
@@ -152,6 +158,14 @@ internal static class RenPyCompiledDialogue
                         || key=="index" && !ReferenceEquals(stack[j+1],PythonNone)))
                         fields.NonPlainDefinition=true;
                     if(key=="what")fields.Say=stack[j+1] as string;
+                    if (translationLanguage != null)
+                    {
+                        if (key=="old") fields.Old=stack[j+1] as string;
+                        if (key=="new") fields.New=stack[j+1] as string;
+                        if (key=="language") fields.Language=stack[j+1] as string;
+                        if (key=="identifier") fields.Id=stack[j+1] as string;
+                        if (key=="block") fields.TranslationBody=stack[j+1] as List<object?>;
+                    }
                     if(includeCharacters && key=="who")
                         fields.Speaker = stack[j+1] switch
                         {
@@ -332,6 +346,36 @@ internal static class RenPyCompiledDialogue
                     {
                         if(labels.Count>=250000)throw Bad();
                         labels.Add((fields.Line,((Node)stack[^1]!).Offset));
+                    }
+                    if (translationLanguage!=null && type.Name=="Say" && stack[^1] is Node speech)
+                    {
+                        speech.Dialogue=fields.Say;
+                        speech.DialogueLine=fields.Line;
+                        break;
+                    }
+                    if (translationLanguage!=null && type.Name=="Translate" && fields.Language==translationLanguage
+                        && fields.TranslationBody is { } statements)
+                    {
+                        foreach(var statement in statements)
+                        {
+                            if (++operations>4000000) throw Bad();
+                            if(statement is not Node { Dialogue:{ } text } spoken) continue;
+                            var beforeCount=result.Count;
+                            Add(text,"dialogue",spoken.DialogueLine);
+                            if(result.Count!=beforeCount) result[^1]=result[^1] with {TranslationId=fields.Id};
+                        }
+                        break;
+                    }
+                    if (translationLanguage != null && type.Name is "TranslateString" or "TranslateSay")
+                    {
+                        if (translationLanguage != fields.Language) break;
+                        int before = result.Count;
+                        if (type.Name == "TranslateString" && fields.Old is {Length:>0 and <=8192})
+                            Add(fields.New,"ui",fields.Line);
+                        if (type.Name == "TranslateSay") Add(fields.Say,"dialogue",fields.Line);
+                        if (result.Count > before)
+                            result[^1] = result[^1] with { Original=fields.Old, TranslationId=fields.Id };
+                        break;
                     }
                     if(type.Name is "Say" or "TranslateSay")
                     {

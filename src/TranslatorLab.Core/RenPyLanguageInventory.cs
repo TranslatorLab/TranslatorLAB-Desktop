@@ -14,6 +14,7 @@ internal static class RenPyLanguageInventory
         var paths = new Dictionary<string, byte[]?>(StringComparer.OrdinalIgnoreCase);
         bool Include(string name)
         {
+            if(name.StartsWith("game/",StringComparison.OrdinalIgnoreCase)) name=name[5..];
             var parts = name.Replace('\\', '/').Split('/');
             return parts.Length >= 3 && parts[0].Equals("tl", StringComparison.OrdinalIgnoreCase)
                 && Regex.IsMatch(parts[1], @"\A[A-Za-z_][A-Za-z0-9_]*\z")
@@ -21,7 +22,10 @@ internal static class RenPyLanguageInventory
         }
         foreach (var archive in Directory.EnumerateFiles(gameDirectory, "*.rpa").Order(StringComparer.Ordinal))
             foreach (var file in GameTextCatalogScanner.ReadRenPySourceArchiveFiles(archive, Include, cancellationToken))
-                paths[file.Key.Replace('\\', '/')] = file.Value;
+            {
+                var name=file.Key.Replace('\\','/');
+                paths[name.StartsWith("game/",StringComparison.OrdinalIgnoreCase) ? name[5..] : name] = file.Value;
+            }
         var tl = Path.Combine(gameDirectory, "tl");
         if (Directory.Exists(tl))
             foreach (var path in GameTextCatalogScanner.EnumerateFiles(tl, cancellationToken))

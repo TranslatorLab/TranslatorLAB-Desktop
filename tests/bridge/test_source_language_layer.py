@@ -5,6 +5,33 @@ from test_bridge_static import load_bridge_class
 
 
 class SourceLanguageTraversalTests(unittest.TestCase):
+    def test_auto_plan_wins_at_start_until_the_player_changes_the_layer(self):
+        bridge, prefs, _, _, _, env = self.bridge([], language="russian")
+        bridge.source_language = "auto"
+        bridge.auto_source = "en"
+        bridge.source_renpy_language = "english"
+        env["renpy"].translation = types.SimpleNamespace(translate_string=lambda text,language=None:
+            {"english":"Go home", "japanese":"家に帰る", "russian":"Домой"}.get(language,text))
+        self.assertEqual("Go home", bridge._source_layer_menu_text("Домой"))
+        bridge._native_language_active()
+        prefs.language = "japanese"
+        bridge._native_language_active()
+        self.assertEqual("家に帰る",bridge._source_layer_menu_text("Домой"))
+
+    def test_auto_base_language_is_selected_at_most_once(self):
+        bridge, prefs, _, _, _, env = self.bridge([], language="russian")
+        bridge.auto_source = "en"
+        bridge.native_language = bridge.source_renpy_language = ""
+        calls = []
+        engine = env["renpy"]
+        engine.config.start_callbacks = []
+        engine.change_language = calls.append
+        bridge._select_auto_base()
+        for callback in list(engine.config.start_callbacks):
+            callback()
+        self.assertEqual([None],calls)
+        self.assertEqual([],engine.config.start_callbacks)
+
     def test_auto_menu_resolves_the_actual_selected_layer_after_every_switch(self):
         menu = self.node("Menu", items=[("Исходный выбор", "True", [])])
         bridge, preferences, _, _, _, namespace = self.bridge([menu], language=None)

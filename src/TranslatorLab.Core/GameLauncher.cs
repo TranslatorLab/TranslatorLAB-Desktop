@@ -6,10 +6,10 @@ namespace TranslatorLab.App;
 internal sealed class GameLauncher
 {
     public Process Launch(GameInfo game, int port, AppSettings settings, string cachePath, string? nativeLanguage = null,
-        string? sourceRenPyLanguage = null, Dlss5LaunchConfiguration? dlss5 = null, GameInfo? original = null)
+        string? sourceRenPyLanguage = null, Dlss5LaunchConfiguration? dlss5 = null, GameInfo? original = null, RenPyAutoLanguageInfo? selection = null)
     {
         GameLaunchPreflight.Validate(game);
-        var startInfo = CreateStartInfo(game, port, settings, cachePath, nativeLanguage, sourceRenPyLanguage, dlss5);
+        var startInfo = CreateStartInfo(game, port, settings, cachePath, nativeLanguage, sourceRenPyLanguage, dlss5, selection:selection);
         RenPyDialogueCapture.Configure(startInfo,original ?? game);
         try
         {
@@ -23,7 +23,7 @@ internal sealed class GameLauncher
 
     internal ProcessStartInfo CreateStartInfo(GameInfo game, int port, AppSettings settings, string cachePath,
         string? nativeLanguage = null, string? sourceRenPyLanguage = null, Dlss5LaunchConfiguration? dlss5 = null,
-        bool install = true, string? diagnosticBridgeDirectory = null)
+        bool install = true, string? diagnosticBridgeDirectory = null, RenPyAutoLanguageInfo? selection = null)
     {
         var startInfo = new ProcessStartInfo
         {
@@ -123,6 +123,8 @@ internal sealed class GameLauncher
         startInfo.Environment["EN_CN_LT_PORT"] = port.ToString(System.Globalization.CultureInfo.InvariantCulture);
         startInfo.Environment["EN_CN_LT_SOURCE_LANGUAGE"] = settings.SourceLanguage;
         startInfo.Environment["EN_CN_LT_TARGET_LANGUAGE"] = settings.TargetLanguage;
+        startInfo.Environment["EN_CN_LT_AUTO_SOURCE"] = settings.SourceLanguage=="auto" ? selection?.Source ?? "" : "";
+        startInfo.Environment["EN_CN_LT_BUNDLED_TARGET"] = selection?.TargetName ?? "";
         startInfo.Environment["EN_CN_LT_SOURCE_RENPY_LANGUAGE"] = sourceRenPyLanguage ?? string.Empty;
         startInfo.Environment["EN_CN_LT_CACHE_PATH"] = cachePath;
         startInfo.Environment["EN_CN_LT_DISCOVERY_MODE"] = "directory";

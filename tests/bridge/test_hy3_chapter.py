@@ -45,6 +45,21 @@ class ChapterTransportTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 worker.game_batch_rows(response,rows,ctx,'zh-CN')
 
+    def test_whole_retry_preserves_every_row_and_changes_long_echo_keys(self):
+        rows=['Will you wait for the next train?']*102
+        self.assertTrue(worker.lost_dialogue(rows[0],rows[0]))
+        def emit(backend,prompt,count,event,progress):
+            self.assertEqual(102,count)
+            self.assertEqual(rows,[line.split('|',1)[1] for line in prompt.splitlines()[1:]])
+            if not prompt.retry:
+                raise ValueError('CHAPTER_ALIGNMENT')
+            self.assertIn('逐行翻译成简体中文',prompt)
+            self.assertEqual(count,len(set(prompt.ids)))
+            return '\n'.join('%03d|你会等下一班火车吗？'%key for key in prompt.ids)
+        with patch.object(worker,'chapter_stream',side_effect=emit):
+            self.assertEqual(['你会等下一班火车吗？']*102,
+                worker.translate_chapter(None,rows,'zh-CN','',self.event,None))
+
     def test_english_echo_is_not_a_chinese_translation(self):
         with patch.object(worker, 'chapter_stream', return_value='001|Wait for the signal.'):
             with self.assertRaises(ValueError):
@@ -66,7 +81,7 @@ class ChapterTransportTests(unittest.TestCase):
             with patch.object(worker, 'chapter_stream', side_effect=[malformed, self.good]) as stream:
                 self.assertEqual(['你好[V001]！', '在这里等。', '[V002]晚安。[V003]'], self.translate())
                 self.assertEqual(2, stream.call_count)
-                self.assertEqual(worker._STORY_HINT+'→ zh-CN',stream.call_args_list[1].args[1].splitlines()[0])
+                self.assertIn('逐行翻译成简体中文',stream.call_args_list[1].args[1].splitlines()[0])
                 for call in stream.call_args_list:
                     self.assertEqual(3, call.args[2])
                     self.assertEqual(['001|' + self.rows[0], '002|' + self.rows[1], '003|' + self.rows[2]],

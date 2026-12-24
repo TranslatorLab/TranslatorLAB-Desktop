@@ -29,7 +29,7 @@ namespace TranslatorLab.UnityPlugin
         }
     }
 
-    [BepInPlugin("com.encn.livetranslator.unity", "TranslatorLAB Unity Bridge", "1.4.154")]
+    [BepInPlugin("com.encn.livetranslator.unity", "TranslatorLAB Unity Bridge", "1.4.155")]
     public sealed class UnityTranslatorLabPlugin : BaseUnityPlugin
     {
         private NetworkBridge _network;

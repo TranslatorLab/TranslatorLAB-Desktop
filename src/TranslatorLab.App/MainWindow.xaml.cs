@@ -289,6 +289,8 @@ public partial class MainWindow : Window
     private void SettingsChanged(object sender, object eventArgs)
     {
         if (!_ready || _applyingProjectSelection || _localizationApplying) return;
+        if (ReferenceEquals(sender, SourceLanguageComboBox) || ReferenceEquals(sender, TargetLanguageComboBox))
+            CheckProjectLanguage();
         UpdateTranslationEngineUi();
         UpdateShellSummary();
         if (_previewMode || _closingRequested) return;
@@ -415,22 +417,26 @@ public partial class MainWindow : Window
                 _ => "未知引擎",
             };
             DetectionTextBlock.Text = UiText($"已识别 {engine} {game.Version}；数据目录：{game.DataDirectory}");
-            GameEngineBadgeTextBlock.Text = engine;
+            _projectEngineLabel = engine;
+            RenderProjectLanguage();
             UpdateShellSummary();
             return true;
         }
         catch (Exception exception)
         {
+            _ = _projectLanguages.SelectAsync(null);
             if(exception is InvalidOperationException && CaptionRoute.Find(GamePathTextBox.Text) is {} source)
             {
                 captions=source;
                 DetectionTextBlock.Text=UiText("没有匹配的文字桥。可自行打开游戏，再选择游戏窗口使用区域字幕。");
-                GameEngineBadgeTextBlock.Text=source.Label+" · OCR";
+                _projectEngineLabel = source.Label + " · OCR";
+                RenderProjectLanguage();
                 UpdateStatus(DetectionTextBlock.Text);
                 return false;
             }
             DetectionTextBlock.Text = UiText(exception.Message);
-            GameEngineBadgeTextBlock.Text = "尚未识别";
+            _projectEngineLabel = UiText("尚未识别");
+            RenderProjectLanguage();
             UpdateStatus("无法识别游戏：" + exception.Message);
             return false;
         }

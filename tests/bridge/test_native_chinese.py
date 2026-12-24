@@ -13,6 +13,15 @@ class NativeChineseTests(unittest.TestCase):
         bridge._configure_native_chinese.__globals__["renpy"].game.script.translator = translator
         return helper, bridge, translator
 
+    def test_do_not_activate_a_rejected_chinese_variant(self):
+        helper,bridge,translator = self.fixture()
+        translator.language_translates["a","chinese"] = helper.node("Translate",language="chinese",
+            filename="game/tl/chinese/test.rpy",block=[helper.node("Say","這是已有的遊戲語言。")])
+        bridge.planned_target = ""
+        with mock.patch.dict(os.environ, {}, clear=True):
+            bridge._configure_native_chinese()
+            self.assertNotIn("RENPY_LANGUAGE",os.environ)
+
     def test_generated_language_is_not_evidence_of_bundled_chinese(self):
         helper, bridge, translator = self.fixture()
         translator.language_translates["a", "schinese"] = helper.node("Translate", language="schinese",

@@ -368,7 +368,7 @@ internal sealed partial class TranslationCoordinator
                     {
                         _failedChapters.TryAdd((job.Number, layer), Environment.TickCount64 + 30000);
                         chapterFailed?.Invoke(new(job.Number, _chapters[job.Number].Count, code));
-                        StatusChanged?.Invoke(code == "CHAPTER_OUTPUT_REJECTED"
+                        StatusChanged?.Invoke(error == "CHAPTER_OUTPUT_REJECTED"
                             ? $"第 {job.Number+1} 章重试后仍未通过译文或格式校验，已保留原文。可在章节明细中重试。"
                             : $"第 {job.Number+1} 章未完成，保留原文。{error}");
                     }

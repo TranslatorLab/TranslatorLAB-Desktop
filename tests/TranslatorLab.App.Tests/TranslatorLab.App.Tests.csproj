@@ -39,6 +39,7 @@
     <Compile Include="..\..\src\TranslatorLab.App\OfflineProgressPresentation.cs" Link="Ui\OfflineProgressPresentation.cs" />
     <Compile Include="..\..\src\TranslatorLab.App\OfflineProjectQueue.cs" Link="Ui\OfflineProjectQueue.cs" />
     <Compile Include="..\..\src\TranslatorLab.App\ProjectMenuTarget.cs" Link="Ui\ProjectMenuTarget.cs" />
+    <Compile Include="..\..\src\TranslatorLab.App\ProjectLanguageProbe.cs" Link="Ui\ProjectLanguageProbe.cs" />
   </ItemGroup>
 
   <!-- Historical tests for removed cloud/auth/refinement features are not active in HY-only releases. -->
