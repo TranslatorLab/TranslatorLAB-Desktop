@@ -297,6 +297,8 @@ init 999 python hide:
                     or parts[1] != self.target_language
                 ):
                     continue
+                if self._is_parse_report(parts[-1]):
+                    continue
                 if (inherit and len(parts) == 5 and parts[2] in ("menu", "dialogue")
                         and parts[3].startswith("renpy-native-v1::")):
                     identity = (parts[2], parts[-1])
@@ -548,6 +550,8 @@ init 999 python hide:
                 self._speaker_spellings.setdefault(identity, {})[key] = value
 
         def _cached(self, kind, text, context=None):
+            if self._is_parse_report(text):
+                return None
             try:
                 self._report_native_language_state()
                 if not self._cache_context_in_native_scope(self._native_context(context)):
@@ -617,6 +621,8 @@ init 999 python hide:
 
         def _cached_ui(self, text, system_menu=False):
             """UI text never falls through to a dialogue/menu translation."""
+            if self._is_parse_report(text):
+                return None
             try:
                 self._report_native_language_state()
                 canonical = self._canonical_key_text(text)
@@ -3539,9 +3545,20 @@ init 999 python hide:
                 return text
 
         @staticmethod
-        def _is_diagnostic_text(text):
+        def _is_parse_report(text):
+            if not isinstance(text, _lt_text_types) or "^" not in text or "\n" not in text:
+                return False
+            return re.match(
+                r'\A[ \t]*File[ \t]+"[^"\r\n]+\.rpym?c?"[ \t]*,[ \t]*line[ \t]+'
+                r'(?:[0-9]+|\{[0-9]+\}):[^\r\n]+\r?\n[^\r\n]+\r?\n[ \t]*\^+[ \t]*\Z',
+                text.strip(), re.I) is not None
+
+        @classmethod
+        def _is_diagnostic_text(cls, text):
             if not isinstance(text, _lt_text_types) or not text:
                 return False
+            if cls._is_parse_report(text):
+                return True
             lowered = text.lower()
             traceback = ("traceback (most recent call last):" in lowered
                          or "-- full traceback" in lowered)

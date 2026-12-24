@@ -575,6 +575,7 @@ internal sealed partial class TranslationRuntime : IAsyncDisposable
             // a first menu; it must not depend on a provider response or scan.
             await cache.SavePendingAsync(cancellationToken).ConfigureAwait(false);
             BeginStartupStage("catalog_scan");
+            var engineDiagnostics = new Dictionary<string, GameTextCatalogScanner.EngineDiagnostic>(StringComparer.Ordinal);
             var scanner = new GameTextCatalogScanner(diagnostic =>
             {
                 IReadOnlyDictionary<string, long>? counts = diagnostic.SizeBytes is { } sizeBytes
@@ -594,7 +595,11 @@ internal sealed partial class TranslationRuntime : IAsyncDisposable
                         Counts: counts));
             }, settings.SourceLanguage, sourceLayer, dataDirectory,
                 RenPyNameSources.ForSession(offline && game.Engine==GameEngineKind.RenPy,
-                    settings.SessionAdapter==null && provider is ResilientTranslationProvider,library.Launch.DataDirectory)) { AutoLanguageResolved = true };
+                    settings.SessionAdapter==null && provider is ResilientTranslationProvider,library.Launch.DataDirectory))
+            {
+                AutoLanguageResolved = true,
+                OnEngineDiagnostic = report => engineDiagnostics.TryAdd(report.Text, report),
+            };
             progress?.Report(offline ? "正在读取游戏目录、封包与程序集；无需启动游戏…" : "正在快速扫描游戏目录、封包与程序集；扫描完成即启动游戏，不等待全量翻译…");
             IReadOnlyList<CatalogEntry> catalogEntries = [];
             if (adapter is not null)
@@ -616,6 +621,7 @@ internal sealed partial class TranslationRuntime : IAsyncDisposable
             {
                 ["entries"] = catalogEntries.Count,
                 ["skippedItems"] = scanner.SkippedItemCount,
+                ["engineDiagnostics"] = engineDiagnostics.Count,
             });
 
             if (languagePlan?.Selection?.TargetName is { } nativeTarget && catalogEntries.Count>0)
@@ -630,7 +636,7 @@ internal sealed partial class TranslationRuntime : IAsyncDisposable
             if (cache.MemoryCount != 0) progress?.Report($"资料库中有 {cache.MemoryCount} 条候选译文，本次按原文和语境恢复 {recalled} 条。");
             BeginStartupStage("catalog_save");
             var catalogPath = Path.Combine(dataDirectory, "game-text-catalog.json");
-            await scanner.SaveCatalogAsync(catalogPath, catalogEntries, cancellationToken)
+            await scanner.SaveCatalogAsync(catalogPath, catalogEntries, cancellationToken, engineDiagnostics.Values)
                 .ConfigureAwait(false);
             library.Commit();
             runtime._catalogEntries = catalogEntries.ToArray();
@@ -3895,6 +3901,7 @@ internal sealed partial class TranslationRuntime : IAsyncDisposable
         location = location.Trim();
         if (text.Length == 0
             || text.Length > MaximumRuntimeProgressTextChars
+            || DiagnosticTextPolicy.IsRenPyParseReport(text)
             || text.Contains('\0')
             || context.Length > MaximumRuntimeProgressContextChars
             || context.Contains('\0')
@@ -4599,7 +4606,8 @@ internal sealed partial class TranslationRuntime : IAsyncDisposable
         {
             return;
         }
-        if (!AcceptsNativeLanguage(observation.LanguageSessionId, observation.LanguageRevision)) return;
+        if (!AcceptsNativeLanguage(observation.LanguageSessionId, observation.LanguageRevision)
+            || DiagnosticTextPolicy.IsRenPyParseReport(observation.Text)) return;
 
         _coordinator.SignalPlaybackActivity();
         _coordinator.ObserveGameContext(observation);

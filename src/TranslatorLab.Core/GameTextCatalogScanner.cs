@@ -217,6 +217,11 @@ internal sealed class GameTextCatalogScanner
         _sourceLayer = sourceLayer;
     }
 
+    // Reports stay available locally for troubleshooting. No diagnostic
+    // strings are included in the catalog entries handed to the translator.
+    internal sealed record EngineDiagnostic(string Text, string Source, string Node);
+    internal Action<EngineDiagnostic>? OnEngineDiagnostic { get; init; }
+
     public long SkippedItemCount => Interlocked.Read(ref _skippedItemCount);
     private static readonly JsonSerializerOptions CatalogJsonOptions = new()
     {
@@ -391,7 +396,8 @@ internal sealed class GameTextCatalogScanner
     public async Task SaveCatalogAsync(
         string path,
         IReadOnlyList<CatalogEntry> entries,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        IReadOnlyCollection<EngineDiagnostic>? engineDiagnostics = null)
     {
         ArgumentNullException.ThrowIfNull(entries);
         var fullPath = Path.GetFullPath(path);
@@ -402,6 +408,7 @@ internal sealed class GameTextCatalogScanner
         var document = new CatalogDocument
         {
             Entries = NormalizeEntries(entries).ToList(),
+            EngineDiagnostics = engineDiagnostics is { Count: > 0 } ? engineDiagnostics : null,
         };
         var temporaryPath = Path.Combine(
             directory,
@@ -2592,6 +2599,13 @@ internal sealed class GameTextCatalogScanner
                 foreach (var (offset, text, marked, spoken) in ExtractSafePickleStrings(
                              pickle, source, payloadNode, cancellationToken))
                 {
+                    // Deferred parse errors can themselves quote a text call.
+                    // Isolate the whole report before looking for nested literals.
+                    if (DiagnosticTextPolicy.IsRenPyParseReport(text))
+                    {
+                        OnEngineDiagnostic?.Invoke(new(NormalizeText(text), source, $"pickle@0x{offset:X}"));
+                        continue;
+                    }
                     if (marked < 0)
                     {
                         ScanRenPyCompiledCodeContainer(text, offset, source, entries, mixed:true, displayCalls:marked==-2);
@@ -2648,9 +2662,11 @@ internal sealed class GameTextCatalogScanner
                         continue;
                     }
 
+                    var kind = InferKind("renpy-compiled", text, "script");
+                    if (RenPyCompiledMetadata.IsUnboundExpression(kind, text)) continue;
                     AddCandidate(
                         entries,
-                        InferKind("renpy-compiled", text, "script"),
+                        kind,
                         text,
                         $"compiled:{Path.GetFileName(source)}",
                         source,
@@ -3901,7 +3917,7 @@ internal sealed class GameTextCatalogScanner
                 Node = SanitizeProvenance(entry.Node),
             };
             // Also applies to an older catalog loaded without a fresh scan.
-            if (RenPyCompiledMetadata.IsControl(normalized)) continue;
+            if (RenPyCompiledMetadata.IsControl(normalized) || DiagnosticTextPolicy.IsRenPyParseReport(text)) continue;
             var key = (normalized.Kind, normalized.Text, normalized.Context,
                 normalized.Source.ToUpperInvariant(), normalized.Node, normalized.StorySequence);
             if (!selected.TryGetValue(key, out var current)
@@ -4945,5 +4961,8 @@ internal sealed class GameTextCatalogScanner
         public int SchemaVersion { get; set; } = CatalogSchemaVersion;
 
         public List<CatalogEntry> Entries { get; set; } = [];
+
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public IReadOnlyCollection<EngineDiagnostic>? EngineDiagnostics { get; set; }
     }
 }

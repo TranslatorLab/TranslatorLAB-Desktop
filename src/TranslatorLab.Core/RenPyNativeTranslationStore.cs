@@ -475,6 +475,7 @@ internal sealed class RenPyNativeTranslationStore
     private bool CanRender(Entry entry) => CanExportContext(entry) && entry.Quality >= TranslationResultQuality.MachineDraft
         && (!entry.SharedUi || entry.Key.Split('\u001e')[2] == TranslationCache.NativeUiCacheKind)
         && GetSource(entry) is { Length: > 0 } source
+        && !DiagnosticTextPolicy.IsRenPyParseReport(source)
         && !string.IsNullOrWhiteSpace(entry.Translation)
         && RenPyTextProtector.HasSameRenPyControls(source, entry.Translation,
             checkTemplateTags: entry.Quality == TranslationResultQuality.MachineDraft)
