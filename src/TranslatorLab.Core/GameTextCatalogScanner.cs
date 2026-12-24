@@ -470,6 +470,15 @@ internal sealed class GameTextCatalogScanner
             throw new InvalidDataException($"Unsupported catalog schema {document.SchemaVersion}.");
         }
 
+        // Older catalogs split a lint report into independent rows. Match
+        // its first line before filtering, regardless of catalog sort order.
+        var reports = document.Entries
+            .Where(row => row?.Node == "line:1" && row.Context?.StartsWith("file:", StringComparison.Ordinal) == true
+                && row.Text != null && DiagnosticTextPolicy.IsRenPyLintHeader(row.Text))
+            .Select(row => row.Source).ToHashSet(StringComparer.Ordinal);
+        if (reports.Count != 0)
+            document.Entries.RemoveAll(row => row != null && reports.Contains(row.Source)
+                && row.Context?.StartsWith("file:", StringComparison.Ordinal) == true);
         return NormalizeEntries(document.Entries);
     }
 
@@ -3585,7 +3594,7 @@ internal sealed class GameTextCatalogScanner
         return result;
     }
 
-    private static void ScanOrdinaryTextFiles(
+    private void ScanOrdinaryTextFiles(
         string root,
         string dataDirectory,
         GameEngineKind engine,
@@ -3826,7 +3835,7 @@ internal sealed class GameTextCatalogScanner
         }
     }
 
-    private static void ScanPlainLines(
+    private void ScanPlainLines(
         string root,
         string path,
         ICollection<CatalogEntry> entries,
@@ -3839,6 +3848,13 @@ internal sealed class GameTextCatalogScanner
         {
             cancellationToken.ThrowIfCancellationRequested();
             lineNumber++;
+            // A Ren'Py lint report includes entire sections that look like
+            // prose. Identify the file by its header, never by filename alone.
+            if (lineNumber == 1 && DiagnosticTextPolicy.IsRenPyLintHeader(line))
+            {
+                OnEngineDiagnostic?.Invoke(new(line.Trim(), source, "line:1"));
+                return;
+            }
             AddCandidate(
                 entries,
                 InferKind(context, line, "text"),

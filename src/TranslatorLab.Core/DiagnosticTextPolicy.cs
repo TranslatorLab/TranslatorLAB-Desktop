@@ -25,6 +25,12 @@ internal static class DiagnosticTextPolicy
     internal static bool IsRenPyParseReport(string? text) =>
         text != null && text.Contains('^') && text.Contains('\n') && ParseReport.IsMatch(text.Trim());
 
+    private static readonly Regex LintHeader = new(
+        @"\ARen'Py[ \t]+[0-9]+(?:\.[0-9]+){2,}[ \t]+lint report,[ \t]+generated at:",
+        RegexOptions.CultureInvariant | RegexOptions.IgnoreCase | RegexOptions.NonBacktracking);
+
+    internal static bool IsRenPyLintHeader(string text) => LintHeader.IsMatch(text.TrimStart());
+
     internal static bool IsDiagnosticText(string? text)
     {
         if (string.IsNullOrWhiteSpace(text)) return false;

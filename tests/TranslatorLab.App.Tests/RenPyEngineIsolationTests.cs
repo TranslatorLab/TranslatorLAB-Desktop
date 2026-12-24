@@ -41,6 +41,31 @@ public sealed class RenPyEngineIsolationTests
     }
 
     [Fact]
+    public async Task LintHeaderIsolatesTheWholeReportWithoutHidingOrdinaryFiles()
+    {
+        var root = Directory.CreateTempSubdirectory();
+        const string header = "Ren'Py 8.3.0.123 lint report, generated at: Monday";
+        const string line = "This image was never defined.";
+        try
+        {
+            root.CreateSubdirectory("game");
+            File.WriteAllLines(Path.Combine(root.FullName, "checks.txt"), [header, line], Encoding.UTF8);
+            File.WriteAllText(Path.Combine(root.FullName, "lint.txt"), Visible);
+            var reports = new List<GameTextCatalogScanner.EngineDiagnostic>();
+            var scanner = new GameTextCatalogScanner { OnEngineDiagnostic = reports.Add };
+            var rows = scanner.ScanDirectory(root.FullName, GameEngineKind.RenPy);
+            Assert.Equal(Visible, Assert.Single(rows).Text);
+            Assert.Equal(header, Assert.Single(reports).Text);
+            var first = new CatalogEntry("text", header, "file:checks.txt", "checks.txt", "line:1");
+            var entries = new[] { first with { Text=line, Node="line:2" }, rows[0], first };
+            var path = Path.Combine(root.FullName, "old.json");
+            File.WriteAllBytes(path, JsonSerializer.SerializeToUtf8Bytes(new { schemaVersion=1, entries }));
+            Assert.Equal(Visible, Assert.Single(await scanner.LoadCatalogAsync(path)).Text);
+        }
+        finally { root.Delete(true); }
+    }
+
+    [Fact]
     public async Task CatalogIsolatesReportsAndLeavesOldFilesIntact()
     {
         var root = Directory.CreateTempSubdirectory();
