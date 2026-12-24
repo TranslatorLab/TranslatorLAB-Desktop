@@ -10,12 +10,12 @@ public class TranslationGroupPresentationTests
     public void SummaryShowsVerifiedIdentityProgressSeparatelyFromChapterCounts()
     {
         var rows = TranslationGroupPresentation.Summary(Sample, "zh-Hans");
-        Assert.Equal(new[] { "角色名","菜单与界面","剧情章节","章内段落" }, rows.Select(r => r.Label));
-        Assert.Equal("15 / 15 个", rows[0].Count);
-        Assert.Contains("已载入 12 · 本次新增 3", rows[0].Description);
-        Assert.Equal("100%", rows[0].Percent);
-        Assert.True(rows[1].Failed);
-        Assert.Contains("1 项未完成", rows[1].Detail);
+        Assert.Equal(new[] { "菜单与界面","角色名","剧情章节","章内段落" }, rows.Select(r => r.Label));
+        Assert.Equal("15 / 15 个", rows[1].Count);
+        Assert.Contains("已载入 12 · 本次新增 3", rows[1].Description);
+        Assert.Equal("100%", rows[1].Percent);
+        Assert.True(rows[0].Failed);
+        Assert.Contains("1 项未完成", rows[0].Detail);
         Assert.Equal("20 / 23 章", rows[2].Count);
         Assert.Equal("99.9%", rows[3].Percent);
         Assert.Equal("31,032 / 31,033 行", rows[3].Count);
@@ -30,8 +30,8 @@ public class TranslationGroupPresentationTests
         var fresh = TranslationGroupPresentation.Summary(catalog, "zh-Hans");
         Assert.Equal(5, fresh.Count);
         Assert.Equal("—", fresh[0].Percent);
-        Assert.Equal("其他文本", fresh[^1].Label);
-        Assert.Equal("0%", fresh[^1].Percent);
+        Assert.Equal("其他文本", fresh[2].Label);
+        Assert.Equal("0%", fresh[2].Percent);
     }
 
     [Fact]
@@ -58,7 +58,7 @@ public class TranslationGroupPresentationTests
     public void FinalGenerationDoesNotClaimCompletionBeforeValidation(string lang, string label, string pending)
     {
         var input = Sample with { ActiveChapters = [new(24,20,3,20,false)], RecentChapters = [] };
-        Assert.Equal(label, TranslationGroupPresentation.Summary(input,lang)[0].Label);
+        Assert.Equal(label, TranslationGroupPresentation.Summary(input,lang)[1].Label);
         var chapter = Assert.Single(TranslationGroupPresentation.Chapters(input,lang,false,false));
         Assert.Contains(pending, chapter.Detail);
         Assert.NotEqual("100%",chapter.Percent);

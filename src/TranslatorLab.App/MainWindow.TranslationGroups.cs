@@ -10,13 +10,16 @@ public sealed class TranslationGroupItem(TranslationGroupRow row) : INotifyPrope
 {
     public TranslationGroupRow Row { get; private set; } = row;
     public Visibility DetailVisibility => Row.Detail.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+    public Visibility RetryVisibility => Row.RetryLabel.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
     public event PropertyChangedEventHandler? PropertyChanged;
 
     internal void Update(TranslationGroupRow next)
     {
         if (next == Row) return;
         var oldVisibility = DetailVisibility;
+        var retryVisibility = RetryVisibility;
         Row = next;
+        if (retryVisibility != RetryVisibility) PropertyChanged?.Invoke(this, new(nameof(RetryVisibility)));
         PropertyChanged?.Invoke(this, new(nameof(Row)));
         if (oldVisibility != DetailVisibility) PropertyChanged?.Invoke(this, new(nameof(DetailVisibility)));
     }
@@ -44,9 +47,13 @@ public partial class MainWindow
         var queue = queueAvailable && WorkspaceViews.SelectedItem == QueueGroupsTab;
         var logs = WorkspaceViews.SelectedItem == ActivityTab || !queue && _selectedProject == null;
         WorkspaceViews.Visibility = _selectedProject != null || queue ? Visibility.Visible : Visibility.Collapsed;
-        GroupProgressList.Visibility = logs ? Visibility.Collapsed : Visibility.Visible;
+        if (logs) GroupProgressList.Visibility = Visibility.Collapsed;
         ActivityReaderStatusTextBlock.Visibility = ActivityLogView.Visibility = logs ? Visibility.Visible : Visibility.Collapsed;
-        if (logs) return;
+        if (logs)
+        {
+            ClearDetails();
+            return;
+        }
 
         // Browsing an idle project while another is running must not borrow
         // its counts. Only the explicit queue tab follows the changing head.
@@ -82,6 +89,10 @@ public partial class MainWindow
         else if (paused) CurrentWorkTextBlock.Text = UiText("离线已暂停");
         else if (_queuedProject?.Id == project?.Id && owner != _runtime) CurrentWorkTextBlock.Text = _allOfflineLabel;
         RenderTranslationGroups(groups, history, paused);
+        var details = owner?.TranslationDetails ?? (history && key != null && _progressHistory.TryGetValue(key, out var entry)
+            ? entry.Details : null);
+        BindDetails(key, project, owner, details, paused);
+        if (_section == null) GroupProgressList.Visibility = Visibility.Visible;
     }
 
     private void RenderTranslationGroups(TranslationGroupsSnapshot? groups, bool history, bool paused)
@@ -95,6 +106,7 @@ public partial class MainWindow
             : groups.Chapters.Total == 0 ? "未识别到独立章节，按文本类型统计。"
             : _chapterRows.Count == 0 && groups.Chapters.Completed == groups.Chapters.Total ? "全部章节已完成"
             : "";
+        if (_retryMessageKey == _groupViewOwner && _retryMessage.Length != 0) note = _retryMessage;
         GroupProgressNote.Text = UiText(note);
         GroupProgressNote.Visibility = note.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         ChapterDetailHeader.Visibility = _chapterRows.Count == 0 ? Visibility.Collapsed : Visibility.Visible;

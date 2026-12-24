@@ -16,7 +16,7 @@ public partial class MainWindow
 
     private void UpdateRemovalButton(GameProjectViewItem item)
     {
-        var busy = AllOfflineActive || item.Project.Id == _runningProjectId;
+        var busy = AllOfflineActive || item.Project.Id == _runningProjectId || item.Project.Id == _retryProjectId;
         item.UpdateRemoval(!_removingProject && !_previewMode && !_projectStoreBlocked && !busy,
             AllOfflineActive ? UiText("请先停止全部离线翻译。")
                 : UiText(busy ? "请先停止 {0} 的翻译" : "删除 {0} 的译文，无译文时移除项目", item.DisplayName));
@@ -97,6 +97,7 @@ public partial class MainWindow
     private async Task RefreshAfterProjectRemovalAsync(string id, bool retained)
     {
         _projectIndicators.Remove(id);
+        if (_retryMessageKey?.StartsWith(id + "|", StringComparison.Ordinal) == true) _retryMessageKey = null;
         foreach (var key in _progressHistory.Keys.Where(k => k.StartsWith(id + "|", StringComparison.Ordinal)).ToArray())
             _progressHistory.Remove(key);
         _projectActivity.Remove(id);

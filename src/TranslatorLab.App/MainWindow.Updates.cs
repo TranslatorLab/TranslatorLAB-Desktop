@@ -16,7 +16,7 @@ public partial class MainWindow
     {
         if(!_previewMode && _ready && !_closingRequested) SaveSettings();
     }
-    private bool CanUpdate => !AllOfflineActive && !_windowClosed && !_closingRequested && _runtime == null
+    private bool CanUpdate => _chapterRetryTask == null && !AllOfflineActive && !_windowClosed && !_closingRequested && _runtime == null
         && _startupCancellation == null && _startupTask == null && _stopTask == null && _setupCancellation == null && !_filePickerOpen;
 
     private static string AutoFile => Path.Combine(TestUserDataProfile.LocalRoot,"updates","auto-install.enabled");

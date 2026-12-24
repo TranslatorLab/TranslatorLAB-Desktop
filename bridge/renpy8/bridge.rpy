@@ -3749,6 +3749,22 @@ init 999 python hide:
                     self._apply_ui_binding(binding, cached)
             return True
 
+        def _speaker_style_alias(self, source):
+            if (not isinstance(source, _lt_text_types) or not source or len(source) > 512
+                    or "[" in source or "]" in source):
+                return None
+            # Some say screens begin the entire label with a single color
+            # change and omit the close tag. Keep spacing and the full display
+            # label, including joined speakers. Never infer individual names.
+            opening = re.match(r"^[ \t]*\{color=#[a-fA-F0-9]{6}\}[ \t]*", source)
+            if opening:
+                plain = source[opening.end():].rstrip(" \t")
+                if (0 < len(plain) <= 96 and any(c.isalpha() for c in plain)
+                        and all(c.isalnum() or c in u" \t.-'\u2019\u00b7+/" for c in plain)):
+                    end = opening.end() + len(plain)
+                    return plain, source[:opening.end()], source[end:]
+            return self._ui_outer_style_alias(source) if source.startswith("{") else None
+
         def _speaker_label(self, widget, source):
             # Roles are supplied by the actual say screen, not guessed from
             # capitalization. Never evaluate a character expression.
@@ -3764,6 +3780,10 @@ init 999 python hide:
             speaker = self.current_dialogue.get("speaker_display")
             if not isinstance(speaker, _lt_text_types) or not speaker.strip():
                 return False
+            if "{" in speaker:
+                alias = self._speaker_style_alias(speaker)
+                if alias is not None:
+                    speaker = alias[0]
             if speaker.strip().lower() != source.strip().lower():
                 return False
             try:
@@ -3772,6 +3792,47 @@ init 999 python hide:
             except Exception:
                 pass
             return self.current_dialogue.get("source") != source
+
+        def _colored_say_label(self, widget, source):
+            # Inline color runs belong to a *single* declared name. Do not
+            # infer a name from a custom screen or an adjacent UI label.
+            if (widget is None or not self.current_dialogue or self.menu_depth
+                    or self._system_menu_active() or len(source) > 96):
+                return False
+            try:
+                if renpy.get_widget("say", "who") is not widget:
+                    return False
+            except Exception:
+                return False
+            plain, runs = re.subn(
+                r"\{color=#?(?:[a-fA-F0-9]{3,4}|[a-fA-F0-9]{6}|[a-fA-F0-9]{8})\}([^{}]+)\{/color\}",
+                r"\1", source)
+            return (runs >= 1 and any(c.isalpha() for c in plain)
+                    and all(c.isalpha() or c in u" &+'\u2019.,-" for c in plain))
+
+        def _has_inline_speaker_color(self, source):
+            return ("{color=" in source and
+                    (source.count("{color=") > 1 or self._speaker_style_alias(source) is None))
+
+        def _speaker_source(self, widget, source):
+            # The say screen can wrap the declared display name in a color,
+            # font or emphasis tag. Never strip substitutions, timing, links
+            # or inline tags, or let a UI translation supply a speaker.
+            if (not self.current_dialogue or not isinstance(source, _lt_text_types)
+                    or not source or len(source) > 512 or "[" in source or "]" in source):
+                return None
+            if self._has_inline_speaker_color(source):
+                return (source, "", "") if self._colored_say_label(widget, source) else None
+            alias = self._speaker_style_alias(source) if "{" in source else None
+            plain, prefix, suffix = alias or (source, "", "")
+            if not self._speaker_label(widget, plain):
+                return None
+            if prefix and suffix.strip():
+                # Keep exact, valid styled entries ahead of an unstyled alias.
+                exact = self._cached("name", source)
+                if exact and self._ui_tag_signature(source) == self._ui_tag_signature(exact):
+                    return source, "", ""
+            return plain, prefix, suffix
 
         def _observe_ui_widget(self, widget):
             if (getattr(widget, "_en_cn_dlss5_notice", False)
@@ -3838,20 +3899,24 @@ init 999 python hide:
                 actual_source
                 if self._eligible_ui_text(actual_source)
                 else parameter_source)
-            if (self._eligible_ui_text(actual_source)
-                    and self._speaker_label(widget, actual_source)):
-                binding = self._register_ui_binding(widget, generation, actual_source, actual)
+            speaker = (self._speaker_source(widget, actual_source)
+                       if self._eligible_ui_text(actual_source) else None)
+            if speaker is not None:
+                label, prefix, suffix = speaker
+                binding = self._register_ui_binding(widget, generation, label, actual)
                 if binding is None:
                     return
                 binding["kind"] = "name"
+                if prefix:
+                    binding["speaker_style"] = prefix, suffix
                 location = source_hint or "renpy-speaker"
-                self._record_runtime_progress("name", actual_source, None, location)
-                self._report_capture("name", actual_source, None, None, None, location, "current-screen")
-                cached = self._cached("name", actual_source)
+                self._record_runtime_progress("name", label, None, location)
+                self._report_capture("name", label, None, None, None, location, "current-screen")
+                cached = self._cached("name", label)
                 if cached is not None:
                     self._apply_ui_binding(binding, cached)
                 else:
-                    self._request("name", actual_source, None, None, None, location, "current-screen", "live")
+                    self._request("name", label, None, None, None, location, "current-screen", "live")
                 return
             if self._eligible_ui_text(progress_source):
                 self._record_ui_progress_once(
@@ -3907,6 +3972,11 @@ init 999 python hide:
             widget = reference() if callable(reference) else None
             source = binding.get("source")
             menu_binding = binding.get("kind") == "menu"
+            if (binding.get("kind") == "name" and source and self._has_inline_speaker_color(source)
+                    and (not self._colored_say_label(widget, source)
+                         or not isinstance(translation, _lt_text_types)
+                         or any(c in translation for c in "[]%\r\n\\"))):
+                return False
             if menu_binding:
                 if not self._screen_menu_binding_active(binding):
                     return False
@@ -3916,6 +3986,9 @@ init 999 python hide:
                                                  expand=binding.get("called_screen") is None)
             else:
                 display = self._ui_display(source, translation, binding.get("expected"))
+                if display is not None and binding.get("speaker_style"):
+                    prefix, suffix = binding["speaker_style"]
+                    display = prefix + display + suffix
             if widget is None or display is None or self.ui_text_original_set_text is None:
                 return False
             try:

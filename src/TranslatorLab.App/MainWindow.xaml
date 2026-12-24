@@ -21,27 +21,47 @@
                 </Grid>
             </DataTemplate>
             <DataTemplate x:Key="GroupProgressTemplate" x:DataType="local:TranslationGroupItem">
-                <Grid Padding="16,8" ColumnSpacing="12" AutomationProperties.Name="{x:Bind Row.Description, Mode=OneWay}"
-                      ToolTipService.ToolTip="{x:Bind Row.Description, Mode=OneWay}">
+                <Grid ColumnSpacing="6">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                    <Button Style="{StaticResource QuietButton}" Padding="0" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                        Click="ExpandGroupClicked" AutomationProperties.Name="{x:Bind Row.Description, Mode=OneWay}">
+                        <Grid Padding="14,8" ColumnSpacing="12" AutomationProperties.Name="{x:Bind Row.Description, Mode=OneWay}"
+                              ToolTipService.ToolTip="{x:Bind Row.Description, Mode=OneWay}">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="16" /><ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="1.4*" /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="58" /><ColumnDefinition Width="16" />
+                            </Grid.ColumnDefinitions>
+                            <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
+                            <FontIcon FontSize="15" Foreground="{ThemeResource WorkspaceMuted}" Glyph="{x:Bind Row.Glyph, Mode=OneWay}" />
+                            <TextBlock Grid.Column="1" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center"
+                                Text="{x:Bind Row.Label, Mode=OneWay}" TextTrimming="CharacterEllipsis" />
+                            <ProgressBar Grid.Column="2" Minimum="0" Maximum="100" Height="5" CornerRadius="3" VerticalAlignment="Center"
+                                Value="{x:Bind Row.Ratio, Mode=OneWay}" ShowError="{x:Bind Row.Failed, Mode=OneWay}"
+                                Background="{ThemeResource WorkspaceStroke}" Foreground="{ThemeResource ProgressAccent}"
+                                AutomationProperties.Name="{x:Bind Row.Description, Mode=OneWay}" />
+                            <TextBlock Grid.Column="3" MinWidth="138" FontSize="13" TextAlignment="Right" VerticalAlignment="Center"
+                                Text="{x:Bind Row.Count, Mode=OneWay}" Typography.NumeralAlignment="Tabular" />
+                            <TextBlock Grid.Column="4" FontSize="14" TextAlignment="Right" FontWeight="SemiBold" VerticalAlignment="Center"
+                                Text="{x:Bind Row.Percent, Mode=OneWay}" Typography.NumeralAlignment="Tabular" Foreground="{ThemeResource ProgressAccent}" />
+                            <FontIcon Grid.Column="5" FontSize="11" Glyph="&#xE70D;" VerticalAlignment="Center" Foreground="{ThemeResource WorkspaceMuted}" />
+                            <TextBlock Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="4" Margin="0,3,0,0" FontSize="12"
+                                Visibility="{x:Bind DetailVisibility, Mode=OneWay}" Text="{x:Bind Row.Detail, Mode=OneWay}"
+                                Foreground="{ThemeResource WorkspaceMuted}" TextWrapping="Wrap" />
+                        </Grid>
+                    </Button>
+                    <Button Grid.Column="1" Content="{x:Bind Row.RetryLabel, Mode=OneWay}" VerticalAlignment="Center"
+                        Click="RetryChapterClicked" Visibility="{x:Bind RetryVisibility, Mode=OneWay}" />
+                </Grid>
+            </DataTemplate>
+            <DataTemplate x:Key="ComparisonTemplate" x:DataType="local:ComparisonRow">
+                <Grid Padding="8,12" ColumnSpacing="16" BorderBrush="{ThemeResource WorkspaceStroke}" BorderThickness="0,0,0,1">
                     <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="16" /><ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="1.4*" /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="58" />
+                        <ColumnDefinition Width="52" /><ColumnDefinition Width="*" /><ColumnDefinition Width="*" /><ColumnDefinition Width="90" />
                     </Grid.ColumnDefinitions>
-                    <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
-                    <FontIcon FontSize="15" Foreground="{ThemeResource WorkspaceMuted}" Glyph="{x:Bind Row.Glyph, Mode=OneWay}" />
-                    <TextBlock Grid.Column="1" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center"
-                        Text="{x:Bind Row.Label, Mode=OneWay}" TextTrimming="CharacterEllipsis" />
-                    <ProgressBar Grid.Column="2" Minimum="0" Maximum="100" Height="5" CornerRadius="3" VerticalAlignment="Center"
-                        Value="{x:Bind Row.Ratio, Mode=OneWay}" ShowError="{x:Bind Row.Failed, Mode=OneWay}"
-                        Background="{ThemeResource WorkspaceStroke}" Foreground="{ThemeResource ProgressAccent}"
-                        AutomationProperties.Name="{x:Bind Row.Description, Mode=OneWay}" />
-                    <TextBlock Grid.Column="3" MinWidth="138" FontSize="13" TextAlignment="Right" VerticalAlignment="Center"
-                        Text="{x:Bind Row.Count, Mode=OneWay}" Typography.NumeralAlignment="Tabular" />
-                    <TextBlock Grid.Column="4" FontSize="14" TextAlignment="Right" FontWeight="SemiBold" VerticalAlignment="Center"
-                        Text="{x:Bind Row.Percent, Mode=OneWay}" Typography.NumeralAlignment="Tabular" Foreground="{ThemeResource ProgressAccent}" />
-                    <TextBlock Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="4" Margin="0,3,0,0" FontSize="12"
-                        Visibility="{x:Bind DetailVisibility, Mode=OneWay}" Text="{x:Bind Row.Detail, Mode=OneWay}"
-                        Foreground="{ThemeResource WorkspaceMuted}" TextWrapping="Wrap" />
+                    <TextBlock Text="{x:Bind Number}" FontSize="12" Foreground="{ThemeResource WorkspaceMuted}" Typography.NumeralAlignment="Tabular" />
+                    <TextBlock Grid.Column="1" Text="{x:Bind Source}" FontSize="14" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
+                    <TextBlock Grid.Column="2" Text="{x:Bind Translation}" FontSize="14" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
+                    <TextBlock Grid.Column="3" Text="{x:Bind Status}" FontSize="12" TextWrapping="Wrap" TextAlignment="Right" Foreground="{ThemeResource ProgressAccent}" />
                 </Grid>
             </DataTemplate>
             <DataTemplate x:Key="ActivityTemplate" x:DataType="local:ActivityRow">
@@ -183,6 +203,65 @@
                             </StackPanel>
                         </ListView.Header>
                     </ListView>
+                    <Grid Grid.Row="1" x:Name="ComparisonPanel" Visibility="Collapsed" Margin="24,3,24,0" MaxWidth="980" RowSpacing="6">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="*" /><RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+                        <Border Background="{ThemeResource ComposerBackground}" CornerRadius="10" Padding="6,4,10,4">
+                            <Grid ColumnSpacing="8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <Button Style="{StaticResource QuietButton}" HorizontalContentAlignment="Stretch" HorizontalAlignment="Stretch" Click="DetailBackClicked">
+                                    <Grid ColumnSpacing="12">
+                                        <Grid.ColumnDefinitions><ColumnDefinition Width="16" /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                                        <FontIcon x:Name="DetailBackIcon" FontSize="13" Glyph="&#xE70E;" />
+                                        <TextBlock Grid.Column="1" x:Name="DetailTitle" FontWeight="SemiBold" />
+                                        <TextBlock Grid.Column="2" x:Name="DetailCount" Foreground="{ThemeResource WorkspaceMuted}" FontSize="12"
+                                            VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                                    </Grid>
+                                </Button>
+                                <ToggleButton Grid.Column="1" x:Name="OnlyFailed" Click="FailedFilterClicked" />
+                                <Button Grid.Column="1" x:Name="RetryFromDetail" Click="RetryChapterClicked" Visibility="Collapsed" />
+                                <Button Grid.Column="2" x:Name="CollapseDetails" Style="{StaticResource QuietButton}" Click="CollapseDetailsClicked">
+                                    <FontIcon FontSize="12" Glyph="&#xE711;" />
+                                </Button>
+                            </Grid>
+                        </Border>
+                        <Grid x:Name="LineHeadings" Grid.Row="1" Padding="8,4" ColumnSpacing="16" Margin="0,0,10,0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="52" /><ColumnDefinition Width="*" /><ColumnDefinition Width="*" /><ColumnDefinition Width="90" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock x:Name="NumberHeading" FontSize="12" Foreground="{ThemeResource WorkspaceMuted}" />
+                            <TextBlock x:Name="SourceHeading" Grid.Column="1" FontSize="12" Foreground="{ThemeResource WorkspaceMuted}" />
+                            <TextBlock x:Name="TargetHeading" Grid.Column="2" FontSize="12" Foreground="{ThemeResource WorkspaceMuted}" />
+                            <TextBlock x:Name="StatusHeading" Grid.Column="3" FontSize="12" Foreground="{ThemeResource WorkspaceMuted}" TextAlignment="Right" />
+                        </Grid>
+                        <ListView x:Name="ComparisonList" Grid.Row="2" SelectionMode="None" IsItemClickEnabled="False"
+                            ScrollViewer.HorizontalScrollBarVisibility="Disabled" HorizontalAlignment="Stretch">
+                            <ListView.ItemContainerTransitions><TransitionCollection /></ListView.ItemContainerTransitions>
+                            <ListView.ItemContainerStyle>
+                                <Style TargetType="ListViewItem">
+                                    <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                                    <Setter Property="Padding" Value="0" /><Setter Property="Margin" Value="0,0,10,0" />
+                                    <Setter Property="IsTabStop" Value="False" />
+                                </Style>
+                            </ListView.ItemContainerStyle>
+                        </ListView>
+                        <TextBlock Grid.Row="2" x:Name="DetailEmpty" TextWrapping="Wrap" Foreground="{ThemeResource WorkspaceMuted}"
+                            VerticalAlignment="Center" HorizontalAlignment="Center" />
+                        <Grid Grid.Row="3" ColumnSpacing="10">
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                            <TextBlock x:Name="DetailMessage" FontSize="12" TextWrapping="Wrap" VerticalAlignment="Center" Foreground="{ThemeResource ProgressAccent}" />
+                            <StackPanel x:Name="DetailPaging" Grid.Column="1" Spacing="8" Orientation="Horizontal">
+                                <Button x:Name="PrevDetailPage" Click="DetailPageClicked" Style="{StaticResource QuietButton}"><FontIcon FontSize="11" Glyph="&#xE76B;" /></Button>
+                                <NumberBox x:Name="DetailPage" Width="78" Minimum="1" Maximum="1" Value="1" SmallChange="1"
+                                    SpinButtonPlacementMode="Hidden" ValueChanged="DetailPageChanged" />
+                                <TextBlock x:Name="DetailPageTotal" FontSize="13" VerticalAlignment="Center" />
+                                <Button x:Name="NextDetailPage" Click="DetailPageClicked" Style="{StaticResource QuietButton}"><FontIcon FontSize="11" Glyph="&#xE76C;" /></Button>
+                            </StackPanel>
+                        </Grid>
+                    </Grid>
                     <Grid x:Name="ActivityLogView" Grid.Row="1" Visibility="Collapsed">
                         <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /></Grid.RowDefinitions>
                         <Grid Margin="28,8,28,4" MaxWidth="980" ColumnSpacing="12">

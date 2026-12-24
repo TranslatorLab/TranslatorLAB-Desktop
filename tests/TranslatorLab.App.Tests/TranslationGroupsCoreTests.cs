@@ -139,15 +139,20 @@ public sealed class TranslationGroupsCoreTests : IAsyncDisposable
             submitGroup:(inputs,_,complete,_,_,_) =>
             {
                 var task = Assert.Single(inputs);
-                if (task.Contexts![0].Kind == "name") complete(0,["诺兰"],null);
+                if (task.Contexts![0].Kind == "name")
+                {
+                    Assert.Equal(new TranslationGroupCount(2,1,0,1),Snapshot.Interface);
+                    complete(0,["诺兰"],null);
+                }
                 else
                 {
-                    Assert.Equal(new TranslationGroupCount(2,2,0,0),Snapshot.Names);
+                    Assert.Equal(new TranslationGroupCount(2,0,0,0),Snapshot.Names);
                     complete(0,["阅读笔记",""],null);
                 }
                 return Task.CompletedTask;
             });
         await TranslationRuntime.PretranslateProjectAsync(rows,_coordinator,_cache,_settings,null,default);
+        Assert.Equal(new TranslationGroupCount(2,2,0,0),Snapshot.Names);
         Assert.Equal(new TranslationGroupCount(2,1,0,1),Snapshot.Interface);
         Assert.Equal(0,Snapshot.Chapters.Total);
         Assert.Empty(Snapshot.RecentChapters);

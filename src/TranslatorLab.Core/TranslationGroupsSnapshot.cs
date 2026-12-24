@@ -51,6 +51,14 @@ internal sealed partial class TranslationCoordinator
         var admitted = new CatalogAdmission();
         var contexts = new Dictionary<string,string>(StringComparer.Ordinal);
         var hint = NativeSourceLanguageHint;
+        // The source index strips Context, and a database item and an actor
+        // can share the same name key. Prefer the actual speaker in that case.
+        var speakers = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var entry in entries)
+        {
+            token.ThrowIfCancellationRequested();
+            if (CatalogSpeaker.IsSpeaker(entry)) speakers.Add(TextIdentity.Canonicalize(entry.Text));
+        }
         // Reuse the already ordered static index. Register once before a live
         // launch, even if no whole-project pass will ever be requested.
         foreach (var entry in index.Sources.OrderBy(s => s.Source, StringComparer.OrdinalIgnoreCase)
@@ -62,7 +70,8 @@ internal sealed partial class TranslationCoordinator
             if (!contexts.TryGetValue(entry.Kind, out var context))
                 contexts[entry.Kind] = context = AdapterCatalog != null ? NativeIdentityContext(entry.Kind) : layer;
             _progress.RegisterGroupRow(entry.Kind, context, text,
-                NativeTextPolicy.IsAlreadyChinese(text, _settings.TargetLanguage, _settings.SourceLanguage, hint));
+                NativeTextPolicy.IsAlreadyChinese(text, _settings.TargetLanguage, _settings.SourceLanguage, hint),
+                speaker:entry.Kind != "name" || speakers.Contains(text));
         }
         _progress.RegisterChapterRows(layer, _chapters, token);
     }

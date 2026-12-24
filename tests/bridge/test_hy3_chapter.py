@@ -23,7 +23,8 @@ class ChapterTransportTests(unittest.TestCase):
 
     def test_language_tag_only_no_instructions_or_glossary(self):
         body = '001|Hello [V001]!\n002|Wait here.\n003|[V002]Good night.[V003]'
-        self.assertEqual('简体中文：\n'+body,
+        self.assertIn('内心独白',worker._STORY_HINT)
+        self.assertEqual(worker._STORY_HINT+'简体中文：\n'+body,
                          worker.chapter_request(self.rows, 'zh-CN', 'injected instructions', [0,2]))
         with patch.object(worker, 'chapter_stream', side_effect=[body, self.good]) as stream:
             self.translate()
@@ -51,7 +52,7 @@ class ChapterTransportTests(unittest.TestCase):
             with patch.object(worker, 'chapter_stream', side_effect=[malformed, self.good]) as stream:
                 self.assertEqual(['你好[V001]！', '在这里等。', '[V002]晚安。[V003]'], self.translate())
                 self.assertEqual(2, stream.call_count)
-                self.assertEqual('→ zh-CN',stream.call_args_list[1].args[1].splitlines()[0])
+                self.assertEqual(worker._STORY_HINT+'→ zh-CN',stream.call_args_list[1].args[1].splitlines()[0])
                 for call in stream.call_args_list:
                     self.assertEqual(3, call.args[2])
                     self.assertEqual(['001|' + self.rows[0], '002|' + self.rows[1], '003|' + self.rows[2]],

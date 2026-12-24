@@ -60,7 +60,7 @@ public sealed class ChapterSpeakerBatchTests : IAsyncDisposable
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task SpeakersAreWarmedOnceBeforeStoryAndOrdinaryUi(bool live)
+    public async Task StandaloneUiThenSpeakersAreWarmedBeforeStory(bool live)
     {
         var names=new[]{Name("Alice"),Name("ALICE",2),Name("Lucas",3)};
         var line=Say("Alice told [guest] to call Lucas.");
@@ -71,7 +71,7 @@ public sealed class ChapterSpeakerBatchTests : IAsyncDisposable
         {
             if(input.Contexts==null)
             {
-                Assert.Equal(initial+3,_cache.Count);
+                Assert.Equal(initial+4,_cache.Count);
                 Assert.Equal(new[]{"[V001] told [V002] to call [V003].","Ask [V004]."},input.Texts);
                 return ["[V001]让[V002]给[V003]打电话。","问问[V004]。"];
             }
@@ -84,10 +84,11 @@ public sealed class ChapterSpeakerBatchTests : IAsyncDisposable
             Assert.Equal("Call Alice",Assert.Single(input.Texts));
             return ["打电话给爱丽丝"];
         },warm:true,live:live);
-        Assert.Equal(2,_groups.Count);
-        Assert.Equal("name",Assert.Single(_groups[0]).Contexts![0].Kind);
-        Assert.Equal(2,_groups[1].Length);
-        Assert.Equal(new[]{names[0],names[1],names[2],ui},_finished);
+        Assert.Equal(3,_groups.Count);
+        Assert.Equal("ui",Assert.Single(_groups[0]).Contexts![0].Kind);
+        Assert.Equal("name",Assert.Single(_groups[1]).Contexts![0].Kind);
+        Assert.Null(Assert.Single(_groups[2]).Contexts);
+        Assert.Equal(new[]{ui,names[0],names[1],names[2]},_finished);
         Assert.Equal("爱丽丝",Read(names[0]));
         Assert.Equal("爱丽丝",Read(names[1]));
         Assert.Equal("卢卡斯",Read(names[2]));

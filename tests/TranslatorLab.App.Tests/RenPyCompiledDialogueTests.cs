@@ -4,7 +4,7 @@ namespace TranslatorLab.App.Tests;
 
 public sealed class RenPyCompiledDialogueTests
 {
-    private static byte[] Sample(string kind="Say")
+    private static byte[] Sample(string kind="Say",string? who=null)
     {
         // Minimal inert protocol-4 graph with a Say or Menu and unrelated code.
         using var data=new MemoryStream();
@@ -15,12 +15,53 @@ public sealed class RenPyCompiledDialogueTests
         w.Write(new byte[]{0x93,41,0x81,78,125,40});
         Text("code");Text("hidden text");
         Text("what");Text("Hello there");
+        if(who!=null){Text("who");Text(who);}
         Text("items");
         w.Write((byte)']');
         Text("Stay");Text("private condition");w.Write((byte)'N');
         w.Write(new byte[]{0x87,97,117,0x86,98,46});
         return data.ToArray();
     }
+    [Theory]
+    [InlineData("Say", "'Station Guard'", "Station Guard")]
+    [InlineData("TranslateSay", "\"{color=#aa8844}Women\"", "Women")]
+    [InlineData("Say", "'{font=Example.ttf}Inspector{/font}'", "Inspector")]
+    [InlineData("Say", "'{b}A{/b}{b}B{/b}'", null)]
+    [InlineData("Say", "'The train had left. Only two passengers were waiting.'", null)]
+    [InlineData("Say", "store.guard", null)]
+    [InlineData("Say", "'[guard]'", null)]
+    [InlineData("Say", "lookup('Man')", null)]
+    [InlineData("Menu", "'Other'", null)]
+    public void OnlyLiteralSayLabelsAreReadAsDisplayNames(string kind,string who,string? expected)
+    {
+        var rows=RenPyCompiledDialogue.ReadVisible(Sample(kind,who),default,includeCharacters:true);
+        var speaker=rows.SingleOrDefault(r=>r.Kind=="name");
+        Assert.Equal(expected,speaker.Text);
+        if(expected!=null) Assert.True(speaker.DisplayOnly);
+        Assert.Single(rows,r=>r.Kind!="name");
+    }
+
+    [Fact]
+    public void QuotedSpeakersAreIndependentOfDialogueAndMenuRows()
+    {
+        using var reader=new StringReader("""
+            label start:
+                "Boy" "Look!"
+                "{color=#f90}Boy{/color}" "Over here!"
+                "Women" "Wait!"
+                "[visitor]" "Hello."
+                "The train left."
+                menu:
+                    "Go home":
+                        pass
+            """);
+        var rows=new List<(string Text,string Kind)>();
+        RenPySourceReader.Scan(reader.ReadLine,"fixture",default,(text,kind,_,_)=>rows.Add((text,kind)),includeCharacterNames:true);
+        Assert.Equal(new[]{"Boy","Women"}, rows.Where(r=>r.Kind=="name").Select(r=>r.Text));
+        Assert.Equal(5,rows.Count(r=>r.Kind=="dialogue"));
+        Assert.Single(rows,r=>r.Kind=="menu");
+    }
+
     [Theory]
     [InlineData("Say","Hello there")]
     [InlineData("TranslateSay","Hello there")]

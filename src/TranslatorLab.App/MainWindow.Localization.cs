@@ -176,6 +176,17 @@ public sealed partial class MainWindow
             .Select(combo => (Combo: combo, Item: (ComboBoxItem)combo.SelectedItem,
                 Label: (string)((ComboBoxItem)combo.SelectedItem).Content)).ToArray();
         foreach (var binding in _uiBindings) binding.Apply(_effectiveUiLanguage);
+        NumberHeading.Text = UiText("序号");
+        SourceHeading.Text = UiText("原文");
+        TargetHeading.Text = UiText("译文");
+        StatusHeading.Text = UiText("状态");
+        OnlyFailed.Content = UiText("只看失败");
+        RetryFromDetail.Content = UiText("重新翻译本章");
+        AutomationProperties.SetName(CollapseDetails, UiText("收起对照"));
+        AutomationProperties.SetName(PrevDetailPage, UiText("上一页"));
+        AutomationProperties.SetName(NextDetailPage, UiText("下一页"));
+        AutomationProperties.SetName(DetailPage, UiText("页码"));
+        _nextDetailRefresh = 0;
         GroupsTab.Text = UiText("翻译分组");
         QueueGroupsTab.Text = UiText("离线队列");
         ActivityTab.Text = UiText("运行记录");

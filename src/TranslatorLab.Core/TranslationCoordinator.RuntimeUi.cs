@@ -1,0 +1,117 @@
+using System.Text.RegularExpressions;
+using TranslatorLab.Shared;
+
+namespace TranslatorLab.App;
+
+// A Ren'Py stat label can be scanned before interpolation ("Score: [points]")
+// and observed only after interpolation ("Score: 42"). The bridge consumes
+// numeric UI templates, with doubled literal braces for every style tag.
+internal sealed record RuntimeUiCounter(string Source, string Variable, string Template)
+{
+    private static readonly Regex Style = new(
+        @"\{(?:(?<open>[bius])|(?<open>size)=[+-]?[0-9]{1,3}|(?<open>alpha)=(?:0(?:\.[0-9]+)?|1(?:\.0+)?)|(?<open>color|outlinecolor)=#?(?:[0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})|/(?<close>[a-z]+))\}",
+        RegexOptions.CultureInvariant);
+    private static readonly Regex Counter = new(
+        @"\A(?<label>[\p{L}][\p{L}\p{M} '’\-]{1,63})[:：] *\p{Sc}?[+-]?(?<slot>\[[A-Za-z_][A-Za-z_0-9]{0,63}\])%?\z",
+        RegexOptions.CultureInvariant);
+
+    internal static RuntimeUiCounter? Create(string source)
+    {
+        if (source.Length > 512 || !source.Contains('[')) return null;
+        var label = Counter.Match(Style.Replace(source, ""));
+        if (!label.Success) return null;
+        var slot = label.Groups["slot"].Value;
+        if (!source.Contains(slot, StringComparison.Ordinal)
+            || slot.Contains("name", StringComparison.OrdinalIgnoreCase)
+            || label.Groups["label"].Value.EndsWith("name", StringComparison.OrdinalIgnoreCase)) return null;
+        var styles = new Stack<string>();
+        foreach (Match tag in Style.Matches(source))
+        {
+            if (tag.Groups["open"].Success) styles.Push(tag.Groups["open"].Value);
+            else if (!styles.TryPop(out var open) || open != tag.Groups["close"].Value) return null;
+        }
+        return styles.Count == 0 && RuntimeTextTemplate.TryCreate(source.Replace(slot, "0"), out var template)
+            ? new(source, slot, template) : null;
+    }
+
+    internal string? Bind(string translation)
+    {
+        if (translation.Length > 1024 || translation == Source
+            || !RenPyTextProtector.HasSameRenPyControls(Source, translation, checkTemplateTags:true)
+            || !RenPyTextProtector.Protect(Source, renPySyntax:true).Tokens.Values.SequenceEqual(
+                RenPyTextProtector.Protect(translation, renPySyntax:true).Tokens.Values)) return null;
+        var visible = Style.Replace(translation, "").Replace(Variable, "");
+        if (!visible.Any(char.IsLetter) || visible.Any(char.IsAsciiDigit)
+            || !RuntimeTextTemplate.TryCreate(translation.Replace(Variable, "0"), out var result)
+            || !RuntimeTextTemplate.PreservesNumericTemplate(Template, result)
+            || !RenPyTextProtector.HasSameRenPyControls(Template, result, checkTemplateTags:true)) return null;
+        return result;
+    }
+}
+
+internal sealed partial class TranslationCoordinator
+{
+    // Per game, never across catalog versions. Different variables yielding
+    // the same display shape are ambiguous even if only one has a translation.
+    private Dictionary<string, RuntimeUiCounter?>? _runtimeUiCounters;
+
+    private void IndexRuntimeUiTemplates(IReadOnlyList<CatalogEntry> entries, GameEngineKind engine, CancellationToken token)
+    {
+        _runtimeUiCounters = null;
+        if (engine != GameEngineKind.RenPy || !_cache.UsesRenPySyntax) return;
+        var counters = new Dictionary<string,RuntimeUiCounter?>(StringComparer.Ordinal);
+        foreach (var row in entries)
+        {
+            token.ThrowIfCancellationRequested();
+            if (row.Kind != "ui" || row.Text.Length > 1024 || row.Text.AsSpan().IndexOfAny(':','：') < 0
+                || row.Source.EndsWith("runtime-misses.tsv", StringComparison.OrdinalIgnoreCase)) continue;
+            var source = TextIdentity.Canonicalize(row.Text);
+            if (row.Context != "compiled-chat" && RuntimeUiCounter.Create(source) is { } counter)
+            {
+                if (!counters.TryAdd(counter.Template, counter) && counters[counter.Template]?.Source != source)
+                    counters[counter.Template] = null;
+                continue;
+            }
+            // A literal number, a name or a calculated expression may render
+            // to the same counter. They can veto a match, never supply one.
+            int first = source.IndexOf('['), last = source.LastIndexOf(']');
+            if (first >= 0 && last > first) source = source[..first] + "0" + source[(last+1)..];
+            if (RuntimeTextTemplate.TryCreate(source, out var blocked)) counters[blocked] = null;
+        }
+        _runtimeUiCounters = counters;
+    }
+
+    // Save the actual key used by the existing bridge. Merely reporting a
+    // virtual hit here would leave the running game without a display value.
+    internal bool TryReuseRuntimeUi(string kind, string layer, string text, CancellationToken token,
+        out CachedTranslation hit)
+    {
+        hit = default;
+        if (kind != "ui" || _runtimeUiCounters is not { Count: > 0 } counters
+            || ConfiguredResultQuality > TranslationResultQuality.MachineDraft
+            || layer != NativeIdentityContext("ui") || text.Length > 1024) return false;
+        if (text.AsSpan().IndexOfAny(':','：') < 0) return false;
+        var template = RuntimeTextSource.Normalize("ui", text);
+        if (!counters.TryGetValue(template, out var counter) || counter == null) return false;
+        var source = _settings.SourceLanguage;
+        var target = _settings.TargetLanguage;
+        if (!_cache.TryGetEntry(source, target, "ui", layer, counter.Source, out var original)
+            || original.Quality < TranslationResultQuality.MachineDraft
+            || counter.Bind(original.Text) is not { } bound) return false;
+        if (text != template)
+        {
+            if (!RuntimeTextTemplate.TryApply(template, bound, text, out var rendered)) return false;
+            bound = rendered;
+        }
+        if (!_cache.CanPublishChapterLine(source, target, "ui", layer, text, bound)) return false;
+        lock (_focusScheduleGate)
+        {
+            if (token.IsCancellationRequested || _shutdown.IsCancellationRequested
+                || layer != NativeIdentityContext("ui")) return false;
+            var update = _cache.Publish(source, target, "ui", layer, text, bound,
+                TranslationResultQuality.MachineDraft, replaceEqualQuality:false);
+            if (update.StateChanged) ScheduleCacheSave();
+            return _cache.TryGetEntry(source, target, "ui", layer, text, out hit);
+        }
+    }
+}

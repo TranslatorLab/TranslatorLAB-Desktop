@@ -9,12 +9,10 @@ namespace TranslatorLab.App;
 public partial class MainWindow
 {
     private sealed record ProgressPanelMemory(TranslationProgressSnapshot Progress,
-        OfflineFailureSummary? Failure = null, bool Retried = false, TranslationGroupsSnapshot? Groups = null);
+        OfflineFailureSummary? Failure = null, bool Retried = false, TranslationGroupsSnapshot? Groups = null, TranslationGroupDetails? Details = null);
     private readonly Dictionary<string, ProgressPanelMemory> _progressHistory = new(StringComparer.Ordinal);
     private readonly UISettings _progressUiSettings = new();
     private string? _progressOwnerKey;
-
-
 
     private string? SelectedProgressKey() => _selectedProject is null ? null : _selectedProject.Id + "|"
         + SelectedTag(SourceLanguageComboBox, "en") + "|" + SelectedTag(TargetLanguageComboBox, "zh-CN");
@@ -30,7 +28,8 @@ public partial class MainWindow
         if (_progressOwnerKey is null) return;
         _progressHistory[_progressOwnerKey] = new(runtime.ProgressSnapshot,
             runtime.SessionMode == TranslationSessionMode.OfflineOnly ? runtime.OfflineProgressSnapshot.Failure : null,
-            Groups: runtime.TranslationGroups);
+            Groups: runtime.TranslationGroups, Details: runtime.TranslationDetails);
+        TrimDetailHistory(_progressOwnerKey);
         while (_progressHistory.Count > 16)
             _progressHistory.Remove(_progressHistory.Keys.First(key => key != _progressOwnerKey));
     }

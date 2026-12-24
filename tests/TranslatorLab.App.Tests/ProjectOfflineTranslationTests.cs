@@ -204,6 +204,36 @@ public sealed class ProjectOfflineTranslationTests
     }
 
     [Fact]
+    public async Task ColdCatalogDeduplicatesTypedRowsWithinTheCurrentLanguageOnly()
+    {
+        const string text = "Charge";
+        await using var fixture = new Fixture([
+            Entry(text, "game/a.rpy", 1), Entry(text, "game/a.rpy", 2),
+            new("menu", text, "", "game/a.rpy", "line:3"),
+            new("name", text, "character", "game/cast.rpy", "line:1"),
+            new("ui", text, "screen:hud", "game/screens.rpy", "line:4"),
+            new("ui", text, "", "LiveTranslatorData/runtime-misses.tsv", "runtime:1")
+        ]);
+        fixture.Coordinator.SetNativeSourceLanguageHint("en", "english");
+        var layer = fixture.Coordinator.NativeIdentityContext("ui");
+        var cache = fixture.Runtime.TranslationCache;
+        cache.Set("en", "zh-CN", "ui", layer, text, "充能");
+        cache.Set("en", "zh-CN", "menu", text, "旧语层");
+        Assert.True(fixture.Runtime.TryStartBackgroundWork());
+        await Until(() => fixture.Runtime.ActivitySnapshot.Catalog.Processed);
+        var done = fixture.Runtime.ActivitySnapshot.Catalog;
+        Assert.Equal(4, done.Total);
+        Assert.Equal(1, done.Cached);
+        Assert.Equal(3, done.Translated);
+        Assert.Equal(0, done.Failed);
+        Assert.Equal(new[] { "menu", "name", "dialogue" }, fixture.Provider.Items.Select(i => i.Kind));
+        foreach (var kind in new[] { "menu", "ui", "name", "dialogue" })
+            Assert.True(cache.TryGet("en", "zh-CN", kind, layer, text, out _));
+        Assert.True(cache.TryGet("en", "zh-CN", "menu", text, out var original));
+        Assert.Equal("旧语层", original);
+    }
+
+    [Fact]
     public async Task OfflineProjectReadsNumericSourceOrderAndContinuesWithoutPlayback()
     {
         await using var fixture = new Fixture(
@@ -216,7 +246,7 @@ public sealed class ProjectOfflineTranslationTests
         fixture.Runtime.SetOfflineTranslationEnabled(true);
         Assert.True(fixture.Runtime.TryStartBackgroundWork());
         await Until(() => fixture.Runtime.ActivitySnapshot.Catalog.Processed);
-        Assert.Equal(["One", "Two", "Candidate", "Ten", "Other source"], fixture.Provider.StartedTexts);
+        Assert.Equal(["Candidate", "One", "Two", "Ten", "Other source"], fixture.Provider.StartedTexts);
         Assert.Equal(5, fixture.Runtime.OfflineProgressSnapshot.CompletedLines);
         Assert.True(fixture.Runtime.ActivitySnapshot.KnownCatalogCompleted);
         var ten = fixture.Provider.Items.Single(item => item.Text == "Ten");
@@ -288,6 +318,58 @@ public sealed class ProjectOfflineTranslationTests
         Assert.DoesNotContain("Jump source 1", starts.Skip(jumpIndex));
         Assert.DoesNotContain("Old source", fixture.Provider.Items.Last(item => item.Text == "Jump source 5").GameContext!.Previous);
         fixture.SaveTrace("random-jump-cancels-old-source.json");
+    }
+
+    [Fact]
+    public async Task QueuedOwnerWidensAnAlreadyRunningSuffixAndTerminatesAfterSavingAllSources()
+    {
+        await using var fixture = new Fixture([
+            Entry("Earlier blocked", "game/a.rpy", 1), Entry("Earlier note", "game/a.rpy", 2),
+            Entry("Chapter opening", "game/z.rpy", 1), Entry("Current line", "game/z.rpy", 2),
+            Entry("Next line", "game/z.rpy", 3)], blocked:text => text == "Earlier blocked");
+        fixture.Runtime.SetOfflineTranslationEnabled(true);
+        Assert.True(fixture.Runtime.TryStartBackgroundWork());
+        await fixture.Provider.WaitStarted("Earlier blocked");
+        fixture.Capture("Current line", "game/z.rpy", 2);
+        await fixture.Provider.WaitCancelled("Earlier blocked");
+        await fixture.WaitCached("Next line");
+        Assert.False(fixture.Runtime.OfflineProgressSnapshot.IsFinished);
+        fixture.Provider.Release.TrySetResult();
+        fixture.Runtime.SetQueuedTranslationEnabled(true);
+        fixture.Runtime.SetQueuedTranslationEnabled(true);
+        await Until(() => fixture.Runtime.OfflineProgressSnapshot.IsFinished);
+        var terminal = fixture.Runtime.OfflineProgressSnapshot;
+        Assert.False(terminal.HasError);
+        Assert.Equal(5, terminal.CompletedLines);
+        Assert.Equal(0, terminal.RemainingLines);
+        Assert.Equal(1, fixture.Provider.StartedTexts.Count(t => t == "Next line"));
+        Assert.Equal(1, fixture.Provider.StartedTexts.Count(t => t == "Earlier note"));
+        Assert.Equal(1, fixture.Provider.StartedTexts.Count(t => t == "Chapter opening"));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task LiveRequestPreemptsTheQueueWithoutReplacingItsWholeProjectPass(bool anchored)
+    {
+        await using var fixture = new Fixture([
+            Entry("Background blocked", "game/a.rpy", 1), Entry("Still queued", "game/a.rpy", 2),
+            Entry("Active line", "game/z.rpy", 1)], blocked:text => text == "Background blocked");
+        fixture.Runtime.SetQueuedTranslationEnabled(true);
+        Assert.True(fixture.Runtime.TryStartBackgroundWork());
+        await fixture.Provider.WaitStarted("Background blocked");
+        var visible = anchored ? "Active line" : "Dynamic current";
+        fixture.Capture(visible, anchored ? "game/z.rpy" : "game/unknown.rpy", 1);
+        await fixture.Provider.WaitCancelled("Background blocked");
+        await fixture.WaitCached(visible);
+        Assert.DoesNotContain("Still queued", fixture.Provider.StartedTexts);
+        fixture.Provider.Release.TrySetResult();
+        await Until(() => fixture.Runtime.OfflineProgressSnapshot.IsFinished);
+        var terminal = fixture.Runtime.OfflineProgressSnapshot;
+        Assert.False(terminal.HasError);
+        Assert.Equal(3, terminal.CompletedLines);
+        Assert.Equal(1, fixture.Provider.StartedTexts.Count(t => t == "Still queued"));
+        Assert.Equal(0, fixture.ReanchorCount());
     }
 
     [Fact]

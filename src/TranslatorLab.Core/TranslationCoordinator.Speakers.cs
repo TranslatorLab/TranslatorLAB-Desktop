@@ -19,10 +19,16 @@ internal sealed partial class TranslationCoordinator
         if (!CanReuseLocalRows) return;
         foreach (var e in entries)
         {
-            if (e.Kind != "name") continue;
+            if (!CatalogSpeaker.IsSpeaker(e)) continue;
             bool declared = engine switch
             {
-                GameEngineKind.RenPy => e.Context == "character",
+                // The bridge records the actual say label as kind=name. A
+                // matching UI button or an arbitrary name field is not proof.
+                GameEngineKind.RenPy => e.Context == "character"
+                    || string.Equals(e.Source,"LiveTranslatorData/runtime-misses.tsv",StringComparison.OrdinalIgnoreCase)
+                        && (e.Context == "renpy-speaker" || System.Text.RegularExpressions.Regex.IsMatch(
+                            e.Context ?? "", @"\.rpyc?(?::[1-9][0-9]*)?\z",
+                            System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant)),
                 GameEngineKind.RpgMakerMv or GameEngineKind.RpgMakerMz =>
                     e.Context is "event:show-text" or "event:change-name" or "event:change-nickname"
                     || string.Equals(Path.GetFileName(e.Source),"Actors.json",StringComparison.OrdinalIgnoreCase),
@@ -39,7 +45,7 @@ internal sealed partial class TranslationCoordinator
     private bool MentionsSpeaker(string text) => _speakerWords.Count != 0 &&
         System.Text.RegularExpressions.Regex.Matches(text,@"[A-Za-z]+").Any(m=>_speakerWords.Contains(m.Value));
 
-    private bool IsDeclaredSpeaker(CatalogEntry e) => e.Kind == "name" &&
+    private bool IsDeclaredSpeaker(CatalogEntry e) => CatalogSpeaker.IsSpeaker(e) &&
         _speakerLabels.ContainsKey(TextIdentity.Canonicalize(e.Text));
 
     private async Task PrepareSpeakersAsync((CatalogEntry Entry,GameTranslationContext Context)[] rows,
@@ -64,7 +70,7 @@ internal sealed partial class TranslationCoordinator
                 expanded.Add(entry);
             }
             finished(-1,expanded);
-        },token,null).ConfigureAwait(false);
+        },token).ConfigureAwait(false);
     }
 
     private HashSet<string> SpeakerAttempts(string layer)

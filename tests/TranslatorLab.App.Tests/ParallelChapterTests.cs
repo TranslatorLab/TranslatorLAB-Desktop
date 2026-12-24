@@ -123,7 +123,7 @@ public sealed class ParallelChapterTests : IAsyncDisposable
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task MixedWorkUsesUncachedTokenEstimatesAndPreservesTheLiveHead(bool liveSession)
+    public async Task UncachedLengthDoesNotChangeChapterOrLineOrder(bool liveSession)
     {
         int[] lengths = [0, 0, 2400, 2400, 800, 0, 2400, 0];
         var rows = Story(lengths.Length);
@@ -135,8 +135,8 @@ public sealed class ParallelChapterTests : IAsyncDisposable
             {
                 Assert.Equal(liveSession, live);
                 var order = initial.Select(input => Array.FindIndex(rows, e => e.Text == input.Texts[0]) / 2).ToArray();
-                Assert.Equal(Enumerable.Range(0, lengths.Length), order.Order());
-                Assert.Equal(live ? new[] { 0, 1, 3, 5, 4 } : new[] { 3, 0, 4 }, order.Take(live ? 5 : 3));
+                Assert.Equal(Enumerable.Range(0, lengths.Length), order);
+                Assert.Equal(new[] { 0 }, initial[2].Known);
                 for (int i = 0; i < order.Length; i++)
                 {
                     int n = order[i];
@@ -175,102 +175,42 @@ public sealed class ParallelChapterTests : IAsyncDisposable
         for (int i=0;i<rows.Length;i++) Assert.Equal(Translation(i),Read(rows[i]));
     }
 
-    [Fact]
-    public async Task DetachedRefillsKeepShortChaptersAvailableAlongsideIntactLongChapters()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RollingSubmissionFollowsSourceOrderEvenWhenShortSlotsFinishFirst(bool liveSession)
     {
         int[] sizes = [200, 2, 20, 100];
-        var rows = Enumerable.Range(0, 128).SelectMany(n => Enumerable.Range(0, sizes[n % 4])
+        var chapters = Enumerable.Range(0, 128).Select(n => Enumerable.Range(0, sizes[n % 4])
             .Select(i => new CatalogEntry("dialogue", $"The story continues on page {n} line {i}.",
-                $"label:scene_{n}", "game/story.rpy", $"line:{n*200+i+1}"))).ToArray();
+                $"label:scene_{n}", "game/story.rpy", $"line:{n*200+i+1}")).ToArray()).ToArray();
+        var rows = chapters.SelectMany(c => c).ToArray();
         var finished = new HashSet<int>();
         _coordinator.AttachChapters(rows, _root, GameEngineKind.RenPy,
             rolling: (initial, _, complete, _, live, _, refill) =>
             {
-                Assert.False(live);
+                Assert.Equal(liveSession, live);
                 Assert.Equal(32, initial.Count);
-                var active = initial.ToArray();
-                int shortSlot = Array.FindIndex(active, job => job.Texts.Count == 2);
-                Assert.InRange(active.Count(job => job.Texts.Count == 2), 8, 15);
-                Assert.InRange(active.Count(job => job.Texts.Count == 200), 1, 4);
-                for (int n = 0; n < 20; n++)
+                for (int n = 0; n < initial.Count; n++)
+                    Assert.Equal(chapters[n].Select(row => row.Text), initial[n].Texts);
+                // Keep the first (long) chapter in flight while one short
+                // slot is reused repeatedly for the next intact chapter.
+                for (int n = initial.Count; n < chapters.Length; n++)
                 {
-                    complete(shortSlot, ["故事还在继续。", "故事仍在继续。"], null);
-                    var next = refill(shortSlot);
+                    complete(1, null, "test rejection");
+                    var next = refill(1);
                     Assert.NotNull(next);
-                    Assert.Equal(2, next.Texts.Count);
-                    active[shortSlot] = next;
+                    Assert.Equal(chapters[n].Select(row => row.Text), next.Texts);
                 }
-                // If the only released slot was heavy, a heavy chapter
-                // must get it even though many short candidates remain.
-                int heavySlot = Array.FindIndex(active, job => job.Texts.Count == 200);
-                complete(heavySlot, null, "test rejection");
-                Assert.Equal(200, refill(heavySlot)!.Texts.Count);
-                for (int slot = 0; slot < active.Length; slot++)
-                {
-                    do { complete(slot, null, "test rejection"); }
-                    while (refill(slot) is not null);
-                }
+                complete(1, null, "test rejection");
+                Assert.Null(refill(1));
+                for (int slot = 0; slot < initial.Count; slot++)
+                    if (slot != 1) complete(slot, null, "test rejection");
                 return Task.CompletedTask;
             });
-        await _coordinator.RunCatalogGroupsAsync(Enumerable.Range(0, 128), [], false,
+        await _coordinator.RunCatalogGroupsAsync(Enumerable.Range(0, 128), [], liveSession,
             (n, _) => Assert.True(finished.Add(n)), default);
         Assert.Equal(128, finished.Count);
-        Assert.Equal(40, rows.Count(row => Read(row) != null));
-    }
-
-    [Fact]
-    public void DetachedWindowBoundsLookaheadAndAdmitsHeavyWaitersDuringShortOnlyCompletions()
-    {
-        int read = 0;
-        IEnumerable<ChapterEstimate> Source()
-        {
-            for (int i = 0; i < 900; i++)
-            {
-                read++;
-                yield return new ChapterEstimate(i, i < 10 ? 240 : 2, 4);
-            }
-        }
-        var window = new OfflineChapterWindow();
-        var active = new List<ChapterEstimate>();
-        var received = new HashSet<int>();
-        foreach (var job in window.Schedule(Source(), default))
-        {
-            Assert.True(received.Add(job.Number));
-            Assert.InRange(read - received.Count, 0, 127);
-            active.Add(job);
-            if (received.Count == 32) Assert.InRange(active.Count(x => x.Work == 240), 1, 7);
-            if (received.Count == 160) Assert.Equal(10, active.Count(x => x.Work == 240));
-            if (active.Count < 32) continue;
-            var fast = active.First(x => x.Work == 2);
-            window.Finish(fast.Number);
-            active.Remove(fast);
-        }
-        Assert.Equal(900, received.Count);
-    }
-
-    [Fact]
-    public void DetachedWindowReclassifiesAdmittedCacheHitsAndStopsBeforeReadingMoreOnCancellation()
-    {
-        var window = new OfflineChapterWindow();
-        using var stop = new CancellationTokenSource();
-        var jobs = Enumerable.Range(0, 256).Select(i =>
-            new ChapterEstimate(i, i % 2 == 0 ? 110 : 1, i % 2 == 0 ? 110 : 1));
-        using var order = window.Schedule(jobs, stop.Token).GetEnumerator();
-        var active = new List<ChapterEstimate>();
-        while (active.Count < 32)
-        {
-            Assert.True(order.MoveNext());
-            active.Add(order.Current);
-        }
-        var heavy = active.First(x => x.Work == 110);
-        Assert.True(window.NeedsUpdate(heavy.Number, 1));
-        window.Update(new ChapterEstimate(heavy.Number, 1, 1));
-        Assert.False(window.NeedsUpdate(heavy.Number, 1));
-        window.Finish(active.First(x => x.Work == 1).Number);
-        Assert.True(order.MoveNext());
-        Assert.Equal(110, order.Current.Work);
-        stop.Cancel();
-        Assert.Throws<OperationCanceledException>(() => order.MoveNext());
     }
 
     [Fact]
@@ -595,7 +535,7 @@ public sealed class ParallelChapterTests : IAsyncDisposable
     }
 
     [Fact]
-    public async Task LiveJumpToUnsentShorterChapterBelowTheFrontierStillPreempts()
+    public async Task LiveJumpToUnsentChapterBeyondTheWireBudgetStillPreempts()
     {
         var rows = Story(4);
         // Only one of these two chapters can fit alongside the live head.
@@ -615,11 +555,11 @@ public sealed class ParallelChapterTests : IAsyncDisposable
         {
             _coordinator.FollowChapter(0);
             var initial = await first.Task.WaitAsync(Timeout);
-            Assert.Equal(new[] { rows[0].Text, rows[2].Text, rows[6].Text }, initial.Texts);
-            _coordinator.FollowChapter(2);
-            Assert.Equal(rows[4].Text, await next.Task.WaitAsync(Timeout));
+            Assert.Equal(new[] { rows[0].Text, rows[2].Text, rows[4].Text }, initial.Texts);
+            _coordinator.FollowChapter(3);
+            Assert.Equal(rows[6].Text, await next.Task.WaitAsync(Timeout));
             Assert.True(initial.Token.IsCancellationRequested);
-            Assert.Null(Read(rows[6]));
+            Assert.Null(Read(rows[4]));
         }
         finally { _coordinator.FollowChapter(-1); }
     }
@@ -741,6 +681,50 @@ public sealed class ParallelChapterTests : IAsyncDisposable
         Assert.Equal(1, foreground);
         Assert.Equal(2, groups);
         for (int i = 0; i < rows.Length; i++) Assert.Equal(Translation(i), Read(rows[i]));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CatalogSubmitsOneRoleAtATimeThenNaturallyOrderedChaptersWithTheirChoices(bool liveSession)
+    {
+        CatalogEntry[] rows =
+        [
+            new("dialogue", "Last chapter.", "label:ending", "game/ep10.rpy", "line:1"),
+            new("script", "Collect the parcel.", "tip", "game/hints.rpy", "line:9"),
+            new("dialogue", "See you later.", "label:station", "game/ep2.rpy", "line:10"),
+            new("name", "Alice", "character", "game/cast.rpy", "line:7"),
+            new("ui", "Settings", "screen:main", "game/screens.rpy", "line:1"),
+            new("menu", "Wait here", "label:station", "game/ep2.rpy", "line:5"),
+            new("menu", "Start game", "screen:main", "game/screens.rpy", "line:2"),
+            new("dialogue", "The train leaves soon.", "label:station", "game/ep2.rpy", "line:2"),
+            new("menu", "Quit game", "screen:main", "game/screens.rpy", "line:3"),
+        ];
+        var phases = new List<OfflineChapterInput[]>();
+        _coordinator.AttachChapters(rows, _root, GameEngineKind.RenPy,
+            submitGroup:(inputs, _, completed, _, live, _) =>
+            {
+                Assert.Equal(liveSession, live);
+                phases.Add(inputs.ToArray());
+                for (var slot = inputs.Count - 1; slot >= 0; slot--)
+                    completed(slot, inputs[slot].Texts.Select(_ => "测试").ToArray(), null);
+                return Task.CompletedTask;
+            });
+        await Run(rows, live:liveSession);
+
+        Assert.Equal(5, phases.Count);
+        var kinds = new[] { "menu", "ui", "name", "other" };
+        for (int i = 0; i < kinds.Length; i++)
+        {
+            var batch = Assert.Single(phases[i]);
+            Assert.Equal(batch.Texts.Count, batch.Contexts!.Count);
+            Assert.All(batch.Contexts, context => Assert.Equal(kinds[i], context.Kind));
+        }
+        Assert.Equal(new[] { "Start game", "Quit game" }, phases[0][0].Texts);
+        Assert.Equal(2, phases[4].Length);
+        Assert.All(phases[4], chapter => Assert.Null(chapter.Contexts));
+        Assert.Equal(new[] { "The train leaves soon.", "Wait here", "See you later." }, phases[4][0].Texts);
+        Assert.Equal("Last chapter.", Assert.Single(phases[4][1].Texts));
     }
 
     [Fact]

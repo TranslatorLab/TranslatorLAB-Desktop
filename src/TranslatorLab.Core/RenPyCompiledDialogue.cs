@@ -19,10 +19,12 @@ internal static class RenPyCompiledDialogue
         public string? Variable;
         public Node? Code;
         public bool NonPlainDefinition;
+        public bool CharacterStore;
+        public string? NamePrefix;
         public Symbol? Display;
         public List<object?>? Positional,Keywords;
         public int Line,ScreenLine;
-        public string? Say;
+        public string? Say, Speaker;
         public List<object?>? Choices;
     }
     private sealed record TupleValue(object? First, object? Second);
@@ -33,6 +35,7 @@ internal static class RenPyCompiledDialogue
     internal readonly record struct Visible(string Text,string Kind,int Line,int Offset)
     {
         public int StoryChapter { get; init; }
+        public bool DisplayOnly { get; init; }
     }
 
     internal static IReadOnlyList<string> Read(byte[] data,CancellationToken token) =>
@@ -41,17 +44,21 @@ internal static class RenPyCompiledDialogue
     // A live scan already reads explicit markers from Unicode containers.
     // Return structured rows only after validating the entire graph.
     internal static IReadOnlyList<Visible> ReadVisible(byte[] data,CancellationToken token,bool includeMarkers=false,
-        List<(string Name,string Body,int Line)>? chatDefinitions=null,bool includeCharacters=false)
+        List<(string Name,string Body,int Line)>? chatDefinitions=null,bool includeCharacters=false,
+        RenPySourceReader.CharacterDefinitions? characterScope=null,string characterSource="")
     {
         var stack=new List<object?>();
         var marks=new Stack<int>();
         var memo=new Dictionary<int,object?>();
         var result=new List<Visible>();
         var labels=new List<(int Line,int Offset)>();
+        HashSet<string>? sayLabels = null;
         using var stream=new MemoryStream(data,false);
         using var input=new BinaryReader(stream,Utf8);
         int operations=0, inspected=0;
         bool readDefinitions=includeCharacters || chatDefinitions!=null;
+        var definitions = new List<(string Variable,string Expression,int Line,int Offset,bool Advisory)>();
+        var guarded = new List<(string Body,int Line)>();
         int remainingDefinitionChars=4*1024*1024, remainingCharacterCalls=8192;
         InvalidDataException Bad()=>new("Unsupported or malformed Ren'Py AST.");
         object? Pop()
@@ -114,13 +121,30 @@ internal static class RenPyCompiledDialogue
                     if(key=="linenumber" && stack[j+1] is int line)fields.Line=Math.Max(0,line);
                     if(readDefinitions && key=="varname")fields.Variable=stack[j+1] as string;
                     if(readDefinitions && key=="code")fields.Code=stack[j+1] as Node;
-                    // Older ASTs omit these fields. Accept only plain assignments
-                    // to the default store when the metadata is present.
-                    if(includeCharacters && (key=="store" && stack[j+1] is not "store"
-                        || key=="operator" && stack[j+1] is not "="
+                    // Older ASTs omit these fields. Only the default store
+                    // supplies bindings. A narrowly matched character or
+                    // title namespace may supply a literal display label.
+                    if(includeCharacters && key=="store" && stack[j+1] is not "store")
+                    {
+                        fields.CharacterStore = true;
+                        if (stack[j+1] is string scopeName && scopeName.StartsWith("store.",StringComparison.Ordinal)
+                            && scopeName.Length is >6 and <= 16 && CharacterVariable.IsMatch(scopeName[6..]))
+                        {
+                            if (scopeName != "store.character") fields.NamePrefix = scopeName[6..];
+                        }
+                        else fields.NonPlainDefinition=true;
+                    }
+                    if(includeCharacters && (key=="operator" && stack[j+1] is not "="
                         || key=="index" && !ReferenceEquals(stack[j+1],PythonNone)))
                         fields.NonPlainDefinition=true;
                     if(key=="what")fields.Say=stack[j+1] as string;
+                    if(includeCharacters && key=="who")
+                        fields.Speaker = stack[j+1] switch
+                        {
+                            string name => name,
+                            Node {Type.Name:"PyExpr"} expr => expr.Expression,
+                            _ => null
+                        };
                     if(key=="items")fields.Choices=stack[j+1] as List<object?>;
                 }
             }
@@ -128,11 +152,11 @@ internal static class RenPyCompiledDialogue
                 for(int j=i;j<stack.Count;j++)list.Add(stack[j]);
             stack.RemoveRange(i,stack.Count-i);
         }
-        void Add(string? text,string kind,int line,bool screenButton=false)
+        void Add(string? text,string kind,int line,bool screenButton=false,bool displayOnly=false)
         {
             if(text is not {Length:>0 and <=8192})return;
             if((inspected+=text.Length)>16*1024*1024 || result.Count>=250000)throw Bad();
-            result.Add(new(text,kind,line,(int)stream.Position-1){StoryChapter=screenButton?-1:0});
+            result.Add(new(text,kind,line,(int)stream.Position-1){StoryChapter=screenButton?-1:0,DisplayOnly=displayOnly});
         }
         while(stream.Position<stream.Length)
         {
@@ -168,7 +192,17 @@ internal static class RenPyCompiledDialogue
                     var name=Pop() as string;var module=Pop() as string;
                     stack.Add(new Symbol(module??"",name??""));break;
                 case 0x92:Pop();goto case 0x81;
-                case 0x81:Pop();stack.Add(new Node(Pop() as Symbol,(int)stream.Position-1));break;
+                case 0x81:
+                    var args = Pop() as TupleValue;
+                    var instance = new Node(Pop() as Symbol,(int)stream.Position-1);
+                    // Protocol 2 commonly represents PyExpr via NEWOBJ and a
+                    // later BUILD, not REDUCE. Keep its inert constructor text
+                    // on the node only, never treat an arbitrary object as a string.
+                    if (includeCharacters && instance.Type is
+                        {Module:"renpy.ast" or "renpy.python" or "renpy.astsupport",Name:"PyExpr"})
+                        instance.Expression = args?.First as string;
+                    stack.Add(instance);
+                    break;
                 case (byte)'R':
                     var tuple=Pop() as TupleValue;
                     var constructor=Pop() as Symbol;
@@ -190,8 +224,13 @@ internal static class RenPyCompiledDialogue
                     var state=Pop();
                     if(stack.Count==0)throw Bad();
                     if(readDefinitions && stack[^1] is Node { Type: { Module:"renpy.ast", Name:"PyCode" } } code &&
-                        state is TupleValue { First:1, Second:string body })
-                        code.Expression=body;
+                        state is TupleValue { First:1 } codeState)
+                        code.Expression = codeState.Second switch
+                        {
+                            string body => body,
+                            Node {Type.Name:"PyExpr",Expression:string nested} when includeCharacters => nested,
+                            _ => null
+                        };
                     var fields=state as Fields ?? (state as TupleValue)?.Second as Fields;
                     if(stack[^1] is not Node { Type:{} type } || fields==null)break;
                     if(type is {Module:"renpy.sl2.slast",Name:"SLDisplayable"} &&
@@ -222,10 +261,19 @@ internal static class RenPyCompiledDialogue
                                 screenButton:fields.Display.Name=="_textbutton");
                     }
                     if(type.Module!="renpy.ast")break;
-                    if(readDefinitions && type.Name=="Define" &&
-                        fields is { Variable:string variable, Code.Expression:string expr })
+                    if (includeCharacters && type.Name=="Python" && characterScope != null &&
+                        fields.Code is { Type: {Module:"renpy.ast",Name:"PyCode"}, Expression:string py } &&
+                        py.Length <= 16384 && py.Length <= remainingDefinitionChars && guarded.Count < 256 &&
+                        py.AsSpan().TrimStart().StartsWith("if not hasattr",StringComparison.Ordinal))
                     {
-                        if(chatDefinitions!=null)
+                        guarded.Add((py,fields.Line));
+                        remainingDefinitionChars -= py.Length;
+                    }
+                    if(readDefinitions && (type.Name=="Define" || includeCharacters && type.Name=="Default") &&
+                        fields is { Variable:string variable, Code: {Type:{Module:"renpy.ast", Name:"PyCode"},
+                            Expression:string expr} })
+                    {
+                        if(chatDefinitions!=null && type.Name=="Define")
                         {
                             if(chatDefinitions.Count>=2)throw Bad();
                             chatDefinitions.Add((variable,expr,fields.Line));
@@ -237,12 +285,19 @@ internal static class RenPyCompiledDialogue
                             && expr.Length is >0 and <=16384 && expr.Length+variable.Length<=remainingDefinitionChars)
                         {
                             remainingDefinitionChars-=expr.Length+variable.Length;
+                            if (!fields.CharacterStore && characterScope != null && definitions.Count < 32768 && CharacterVariable.IsMatch(variable))
+                                definitions.Add((variable,expr,fields.Line,((Node)stack[^1]!).Offset,type.Name=="Default"));
                             if(expr.AsSpan().TrimStart().StartsWith("Character",StringComparison.Ordinal)
                                 && CharacterVariable.IsMatch(variable))
                             {
                                 remainingCharacterCalls--;
-                                if(RenPySourceReader.TryReadCharacterExpression(expr,token,out var character))
+                                if(type.Name=="Define" && !fields.CharacterStore &&
+                                    RenPySourceReader.TryReadCharacterExpression(expr,token,out var character))
                                     Add(character,"name",fields.Line);
+                                else if(RenPySourceReader.TryReadCharacterExpression(expr,token,out var displayName,true)
+                                    && (fields.NamePrefix is not { } prefix ||
+                                        displayName == prefix+". "+variable && RenPySourceReader.IsDisplayNameException(prefix+"."+variable)))
+                                    Add(displayName,"name",fields.Line,displayOnly:true);
                             }
                         }
                     }
@@ -251,7 +306,14 @@ internal static class RenPyCompiledDialogue
                         if(labels.Count>=250000)throw Bad();
                         labels.Add((fields.Line,((Node)stack[^1]!).Offset));
                     }
-                    if(type.Name is "Say" or "TranslateSay")Add(fields.Say,"dialogue",fields.Line);
+                    if(type.Name is "Say" or "TranslateSay")
+                    {
+                        Add(fields.Say,"dialogue",fields.Line);
+                        if (fields.Say != null && fields.Speaker is { Length: > 1 and <= 512 } who &&
+                            RenPySourceReader.CompiledSpeaker(who,fields.Line) is { } speaker &&
+                            (sayLabels ??= new(StringComparer.Ordinal)).Add(speaker))
+                            Add(speaker,"name",fields.Line,displayOnly:true);
+                    }
                     if(type.Name=="Menu" && fields.Choices!=null)
                     {
                         if((operations+=fields.Choices.Count)>4000000)throw Bad();
@@ -261,6 +323,18 @@ internal static class RenPyCompiledDialogue
                 case (byte)'.':
                     if(stack.Count!=1 || marks.Count!=0 || stream.Position!=stream.Length)throw Bad();
                     AssignChapters(result,labels,token);
+                    if (characterScope != null)
+                    {
+                        foreach (var block in guarded)
+                            RenPySourceReader.InspectCompiledDefaults(characterScope,block.Body,characterSource,block.Line,token);
+                        foreach (var definition in definitions)
+                        {
+                            token.ThrowIfCancellationRequested();
+                            RenPySourceReader.InspectCompiledCharacter(characterScope,definition.Variable,
+                                definition.Expression,characterSource,definition.Line>0
+                                    ? $"line:{definition.Line}" : $"pickle@0x{definition.Offset:X}",token,definition.Advisory);
+                        }
+                    }
                     return result;
                 default:throw Bad();
             }

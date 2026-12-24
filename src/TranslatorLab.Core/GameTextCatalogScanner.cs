@@ -2169,6 +2169,7 @@ internal sealed class GameTextCatalogScanner
         var layer = _sourceLayer ?? (string.IsNullOrWhiteSpace(_sourceLanguage) ? null
             : RenPySourceLanguageLayer.Load(dataDirectory, _sourceLanguage, cancellationToken));
         var baseEntries = new List<CatalogEntry>();
+        var characterScope = new RenPySourceReader.CharacterDefinitions();
         foreach (var path in EnumerateFiles(dataDirectory, cancellationToken))
         {
             // Translation output is never input for another translation pass.
@@ -2176,17 +2177,21 @@ internal sealed class GameTextCatalogScanner
             var extension = Path.GetExtension(path);
             if (extension.Equals(".rpy", StringComparison.OrdinalIgnoreCase))
             {
-                ScanRenPyFile(root, path, baseEntries, cancellationToken);
+                ScanRenPyFile(root, path, baseEntries, cancellationToken, characterScope);
             }
             else if (extension.Equals(".rpyc", StringComparison.OrdinalIgnoreCase))
             {
-                ScanRenPyCompiledFile(root, path, baseEntries, cancellationToken);
+                ScanRenPyCompiledFile(root, path, baseEntries, cancellationToken, characterScope);
             }
             else if (extension.Equals(".rpa", StringComparison.OrdinalIgnoreCase))
             {
-                ScanRenPyArchive(root, path, baseEntries, cancellationToken);
+                ScanRenPyArchive(root, path, baseEntries, cancellationToken, characterScope);
             }
         }
+        characterScope.Resolve((text,source,node) =>
+            AddCandidate(baseEntries,"name",text,"character",source,node), cancellationToken,
+            (text,source,node) => AddCandidate(baseEntries,"name",text,"character-display",source,node));
+        CollectScreenAlternatives(characterScope,baseEntries,cancellationToken);
         RemovePairedOccurrences(baseEntries);
         foreach (var entry in baseEntries)
             if (layer is null || layer.ShouldKeepBaseEntry(entry)) entries.Add(entry);
@@ -2230,7 +2235,8 @@ internal sealed class GameTextCatalogScanner
         string root,
         string path,
         ICollection<CatalogEntry> entries,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        RenPySourceReader.CharacterDefinitions characterScope)
     {
         try
         {
@@ -2244,7 +2250,7 @@ internal sealed class GameTextCatalogScanner
                 RelativeSource(root, path),
                 Path.GetFileNameWithoutExtension(path),
                 entries,
-                cancellationToken);
+                cancellationToken, characterScope:characterScope);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
@@ -2257,9 +2263,12 @@ internal sealed class GameTextCatalogScanner
         string initialContext,
         ICollection<CatalogEntry> entries,
         CancellationToken cancellationToken,
-        int lineOffset = 0)
+        int lineOffset = 0,
+        RenPySourceReader.CharacterDefinitions? characterScope = null)
     {
         using var iterator = lines.GetEnumerator();
+        bool readNames = !IsRenPyTranslationOutput(source[(source.LastIndexOf('!') + 1)..]);
+        var declarations = characterScope ?? new RenPySourceReader.CharacterDefinitions();
         int chapter = 0, lastLine = -1, sequence = 0;
         RenPySourceReader.Scan(() => iterator.MoveNext() ? iterator.Current : null, initialContext,
             cancellationToken, (text, kind, context, number) =>
@@ -2268,16 +2277,28 @@ internal sealed class GameTextCatalogScanner
                 sequence = number == lastLine ? sequence + 1 : 0;
                 lastLine = number;
                 AddCandidate(entries, kind, text, context, source, $"line:{lineOffset + number}",
-                    storyChapter: story ? chapter : 0, storySequence: story ? sequence : 0);
+                    storyChapter: story ? chapter : 0, storySequence: story ? sequence : 0, renPyDisplay:true);
             }, enterLabel: line => chapter = lineOffset + line,
-            includeCharacterNames: !IsRenPyTranslationOutput(source[(source.LastIndexOf('!') + 1)..]));
+            includeCharacterNames: readNames, characterScope:declarations, characterSource:source, characterOffset:lineOffset);
+        if (readNames && characterScope == null)
+        {
+            declarations.Resolve((text,file,node) => AddCandidate(entries,"name",text,"character",file,node), cancellationToken,
+                (text,file,node) => AddCandidate(entries,"name",text,"character-display",file,node));
+            CollectScreenAlternatives(declarations,entries,cancellationToken);
+        }
     }
+
+    private static void CollectScreenAlternatives(RenPySourceReader.CharacterDefinitions scope,
+        ICollection<CatalogEntry> entries,CancellationToken token) =>
+        scope.ResolveScreenAlternatives((text,file,line) =>
+            AddCandidate(entries,"ui",text,"screen:substitute",file,$"line:{line}",renPyDisplay:true),token);
 
     private void ScanRenPyArchive(
         string root,
         string archivePath,
         ICollection<CatalogEntry> entries,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        RenPySourceReader.CharacterDefinitions characterScope)
     {
         var archiveSource = RelativeSource(root, archivePath);
         try
@@ -2357,11 +2378,12 @@ internal sealed class GameTextCatalogScanner
                             source,
                             $"archive:{Path.GetFileNameWithoutExtension(pair.Key)}",
                             entries,
-                            cancellationToken);
+                            cancellationToken, characterScope:characterScope);
                     }
                     else
                     {
-                        ScanRenPyCompiledBytes(content, source, entries, cancellationToken, !index.ContainsKey(pair.Key[..^1]));
+                        ScanRenPyCompiledBytes(content, source, entries, cancellationToken,
+                            !index.ContainsKey(pair.Key[..^1]), characterScope);
                     }
                 }
                 catch (Exception exception) when (IsRecoverableCatalogException(exception))
@@ -2386,7 +2408,8 @@ internal sealed class GameTextCatalogScanner
         string root,
         string path,
         ICollection<CatalogEntry> entries,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        RenPySourceReader.CharacterDefinitions characterScope)
     {
         var source = RelativeSource(root, path);
         try
@@ -2401,7 +2424,7 @@ internal sealed class GameTextCatalogScanner
                 File.ReadAllBytes(path),
                 source,
                 entries,
-                cancellationToken, !File.Exists(path[..^1]));
+                cancellationToken, !File.Exists(path[..^1]), characterScope);
         }
         catch (Exception exception) when (IsRecoverableCatalogException(exception))
         {
@@ -2429,7 +2452,8 @@ internal sealed class GameTextCatalogScanner
         string source,
         ICollection<CatalogEntry> entries,
         CancellationToken cancellationToken,
-        bool includeStructure)
+        bool includeStructure,
+        RenPySourceReader.CharacterDefinitions characterScope)
     {
         HashSet<string>? structured = null;
         foreach (var (slot, payload) in ReadRpc2Payloads(bytes, source))
@@ -2456,13 +2480,14 @@ internal sealed class GameTextCatalogScanner
                         List<(string Name,string Body,int Line)>? chats = slot == 1 && pickle.Length <= 512 * 1024
                             && RenPyCompiledChat.IsCandidate(source) ? [] : null;
                         var visible = RenPyCompiledDialogue.ReadVisible(pickle, cancellationToken, chatDefinitions:chats,
-                            includeCharacters: !IsRenPyTranslationOutput(source[(source.LastIndexOf('!') + 1)..]));
+                            includeCharacters: !IsRenPyTranslationOutput(source[(source.LastIndexOf('!') + 1)..]),
+                            characterScope:characterScope,characterSource:source);
                         // A slot containing only definitions must not hide the actual
                         // dialogue AST or a compiled chat in a later payload.
                         foreach (var actor in visible.Where(r => r.Kind == "name"))
                         {
                             var node = actor.Line > 0 ? $"line:{actor.Line}" : $"pickle@0x{actor.Offset:X}";
-                            AddCandidate(entries,"name",actor.Text,"character",source,node);
+                            AddCandidate(entries,"name",actor.Text,actor.DisplayOnly?"character-display":"character",source,node);
                         }
                         IReadOnlyList<RenPyCompiledDialogue.Visible> rows = visible.Any(r => r.Kind == "name")
                             ? visible.Where(r => r.Kind != "name").ToArray() : visible;
@@ -2481,7 +2506,8 @@ internal sealed class GameTextCatalogScanner
                             {
                                 cancellationToken.ThrowIfCancellationRequested();
                                 var normalized = NormalizeText(row.Text);
-                                if (!IsPlayerVisibleCandidate(normalized)) continue;
+                                if (!IsPlayerVisibleCandidate(normalized) && !(IsStructurallyValidText(normalized)
+                                    && RenPySourceReader.VisibleDisplayException(row.Kind,normalized))) continue;
                                 var position = row.Line > 0 ? $"line:{row.Line}" : $"pickle@0x{row.Offset:X}";
                                 sequence = position == lastPosition ? sequence + 1 : 0;
                                 lastPosition = position;
@@ -3749,13 +3775,15 @@ internal sealed class GameTextCatalogScanner
         string context,
         string source,
         string node,
-        bool rpgMakerEvent = false, int storyChapter = 0, int storySequence = 0)
+        bool rpgMakerEvent = false, int storyChapter = 0, int storySequence = 0, bool renPyDisplay = false)
     {
         var normalized = NormalizeText(text);
         // The engine displays the prose after indexed control codes. Retain
         // each code verbatim in the catalog key and in the translation request.
         if ((rpgMakerEvent && !IsStructurallyValidText(normalized))
-            || !IsPlayerVisibleCandidate(rpgMakerEvent ? RpgMakerTextSyntax.EventVisibilityText(normalized) : normalized))
+            || !IsPlayerVisibleCandidate(rpgMakerEvent ? RpgMakerTextSyntax.EventVisibilityText(normalized) : normalized)
+                && !(renPyDisplay && IsStructurallyValidText(normalized) && RenPySourceReader.VisibleDisplayException(kind,normalized))
+                && !(kind=="name" && context=="character-display" && RenPySourceReader.IsDisplayNameException(normalized)))
         {
             return;
         }

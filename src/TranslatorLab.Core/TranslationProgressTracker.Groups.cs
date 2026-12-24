@@ -12,6 +12,9 @@ internal sealed partial class TranslationProgressTracker
     private sealed class Counts
     {
         internal int Total, Completed, Cached, Failed;
+        internal long RetainedBytes;
+        internal List<Entry>? Members;
+        internal Chapter[]? Failures;
         internal TranslationGroupCount Snapshot => new(Total, Completed, Cached, Failed);
     }
 
@@ -20,6 +23,8 @@ internal sealed partial class TranslationProgressTracker
         internal readonly Counts Names = new(), Interface = new(), Other = new(), Story = new(), Chapters = new();
         internal readonly HashSet<Chapter> Active = [];
         internal readonly List<Chapter> Recent = new(5);
+        internal readonly List<Entry> Rows = [];
+        internal TranslationGroupDetails? Reader;
         internal Chapter[] Index = [];
         internal int Linked, Focus = -1;
         internal bool Indexed, Initialized;
@@ -36,6 +41,17 @@ internal sealed partial class TranslationProgressTracker
     {
         internal Counts? Group;
         internal bool GroupDone, GroupCached, GroupFailed, Permanent;
+        internal bool Native;
+        internal string Kind = "", Source = "", Translation = "";
+        internal int ActiveOccurrences;
+        internal long Bytes => 224L + 2L*(Source.Length + Translation.Length);
+
+        internal void SetTranslation(string? value)
+        {
+            value ??= "";
+            if (Group != null) Group.RetainedBytes += 2L*(value.Length-Translation.Length);
+            Translation = value;
+        }
         internal Chapter? FirstChapter;
         internal List<Chapter>? OtherOccurrences;
 
@@ -47,14 +63,19 @@ internal sealed partial class TranslationProgressTracker
         }
     }
 
-    private sealed class Chapter(int number, int size, Counts totals)
+    private sealed class Chapter(int number, int size, Counts totals, TranslationChapterIdentity identity)
     {
         internal readonly int Number = number;
+        internal readonly TranslationChapterIdentity Identity = identity;
+        internal bool Retry;
+        internal List<Entry>? RetryingRows;
         internal readonly Entry[] Rows = new Entry[size];
         internal int Generated;
         private int _completed, _cached;
         private bool _failed;
         internal bool Complete => _completed == size;
+        internal bool Cached => _cached == size;
+        internal bool Failed => _failed;
 
         internal void Adjust(int delta, bool cached)
         {
@@ -75,6 +96,7 @@ internal sealed partial class TranslationProgressTracker
             if (_failed == failed) return;
             _failed = failed;
             totals.Failed += failed ? 1 : -1;
+            totals.Failures = null;
         }
 
         internal TranslationChapterActivity Snapshot(int focus) => new(Number+1, size, _completed,
@@ -116,27 +138,41 @@ internal sealed partial class TranslationProgressTracker
         lock (_gate) return State(layer).Indexed;
     }
 
-    internal void RegisterGroupRow(string kind, string context, string text, bool native)
+    internal void RegisterGroupRow(string kind, string context, string text, bool native, bool speaker = true)
     {
         var key = TranslationCache.Key(_sourceLanguage, _targetLanguage, kind, context, text);
+        var initial = InitialText(key);
         lock (_gate)
-            if (!_disposed) RegisterRow(GetOrAdd(key), kind, context, native, catalog:true);
+        {
+            if (_disposed) return;
+            var entry = GetOrAdd(key);
+            if (entry.MutationVersion == _observation.MutationVersion && !entry.Curated)
+                entry.SetTranslation(initial);
+            RegisterRow(entry, kind, context, text, native, catalog:true, speaker:speaker);
+        }
     }
 
-    private void RegisterRow(Entry entry, string kind, string context, bool permanent, bool catalog = false)
+    private void RegisterRow(Entry entry, string kind, string context, string text, bool permanent,
+        bool catalog = false, bool speaker = true)
     {
         entry.Permanent |= permanent;
+        entry.Native |= catalog && permanent;
         if (entry.Group == null)
         {
             var state = State(context);
+            entry.Kind = kind;
+            entry.Source = text;
+            state.Rows.Add(entry);
             entry.Group = kind switch
             {
-                "name" => state.Names,
+                "name" when speaker => state.Names,
                 "ui" or "menu" => state.Interface,
                 "dialogue" => state.Story,
                 _ => state.Other,
             };
             entry.Group.Total++;
+            entry.Group.Members?.Add(entry);
+            entry.Group.RetainedBytes += entry.Bytes;
             entry.GroupCached = entry.Permanent || (catalog || entry.MutationVersion == _observation.MutationVersion)
                 && (_requiresRefined ? entry.Refined : entry.Displayable);
         }
@@ -178,19 +214,24 @@ internal sealed partial class TranslationProgressTracker
             {
                 token.ThrowIfCancellationRequested();
                 var rows = chapters[i];
-                var chapter = state.Index[i] = new Chapter(i, rows.Count, state.Chapters);
+                var chapter = state.Index[i] = new Chapter(i, rows.Count, state.Chapters, Identity(layer,i,rows));
+                state.Chapters.RetainedBytes += 384L + rows.Count*16L;
+                state.Chapters.Failures = null;
                 for (int line = 0; line < rows.Count; ++line)
                 {
                     var row = rows[line];
                     var key = TranslationCache.Key(_sourceLanguage, _targetLanguage, row.Kind, layer, row.Text);
                     var entry = chapter.Rows[line] = GetOrAdd(key);
-                    if (entry.Group == null) RegisterRow(entry, row.Kind, layer, false, catalog:true);
+                    if (entry.Group == null) RegisterRow(entry, row.Kind, layer, row.Text, false, catalog:true);
                     // A menu choice or compiled chat row inside a chapter
                     // belongs to Story, never also to the interface bucket.
                     if (entry.Group is { } prior && prior != state.Story)
                     {
                         prior.Total--;
                         state.Story.Total++;
+                        prior.Members = state.Story.Members = null;
+                        prior.RetainedBytes -= entry.Bytes;
+                        state.Story.RetainedBytes += entry.Bytes;
                         if (entry.GroupDone) { prior.Completed--; state.Story.Completed++; }
                         if (entry.GroupDone && entry.GroupCached) { prior.Cached--; state.Story.Cached++; }
                         if (entry.GroupFailed) { prior.Failed--; state.Story.Failed++; }
@@ -225,8 +266,14 @@ internal sealed partial class TranslationProgressTracker
             if (Find(state, number) is not { } chapter || !state.Active.Add(chapter)) return;
             state.Recent.Remove(chapter);
             chapter.Generated = 0;
+            chapter.Retry = chapter.Failed;
             chapter.SetFailed(false);
-            foreach (var entry in chapter.Rows) entry.SetFailed(false);
+            foreach (var entry in chapter.Rows)
+            {
+                entry.ActiveOccurrences++;
+                if (entry.GroupFailed) (chapter.RetryingRows ??= []).Add(entry);
+                entry.SetFailed(false);
+            }
             if (focused) state.Focus = number;
         }
     }
@@ -258,7 +305,14 @@ internal sealed partial class TranslationProgressTracker
             bool active = state.Active.Remove(chapter);
             if (state.Focus == number) state.Focus = -1;
             chapter.Generated = 0;
-            if (cancelled || !active && chapter.Complete) return;
+            if (active)
+            {
+                foreach (var entry in chapter.Rows) entry.ActiveOccurrences--;
+                if (cancelled && chapter.RetryingRows != null)
+                    foreach (var entry in chapter.RetryingRows) entry.SetFailed(true);
+                chapter.RetryingRows = null;
+            }
+            if (cancelled && (!active || !chapter.Retry || chapter.Complete) || !active && chapter.Complete) return;
             chapter.SetFailed(!chapter.Complete);
             if (!chapter.Complete)
                 foreach (var row in chapter.Rows) row.SetFailed(true);

@@ -475,7 +475,7 @@ public partial class MainWindow : Window
                 UpdateStatus(UiText("该游戏正在导出语言包，请等待导出完成后再开始翻译。"));
                 return;
             }
-            if (AllOfflineActive && (offline || adapter != null || _queuedProject?.Id == _selectedProject?.Id) || _removingProject || _uiState != RuntimeUiState.Idle
+            if (_retryProjectId != null && _retryProjectId == _selectedProject?.Id || AllOfflineActive && (offline || adapter != null || _queuedProject?.Id == _selectedProject?.Id) || _removingProject || _uiState != RuntimeUiState.Idle
                 || _setupCancellation is not null
                 || _runtime is not null
                 || _startupTask is not null
@@ -925,6 +925,7 @@ public partial class MainWindow : Window
         }
 
         _closingRequested = true;
+        _chapterRetryCancellation?.Cancel();
         CancelDlss5CapabilityCheck();
 
         _setupCancellation?.Cancel();
@@ -934,6 +935,7 @@ public partial class MainWindow : Window
         SaveSettings();
         try
         {
+            if (_chapterRetryTask is { } retryTask) await retryTask;
             if (AllOfflineActive) await StopAllOfflineAsync();
             if (_dlss5InstallTask is { } install) await install;
             await CancelLanguagePackageExportAsync();

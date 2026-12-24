@@ -373,7 +373,8 @@ def request_contexts(request, model, count):
         if profile == 'browser-context-v1':
             if context['scope'] not in ('game', 'article', 'comment', 'page') or context['kind'] not in ('prose', 'dialogue', 'choice', 'ui', 'name'):
                 raise ValueError('INPUT_LIMIT')
-        elif context['kind'] not in ('dialogue', 'menu', 'ui', 'name'):
+        elif (context['kind'] not in ('dialogue', 'menu', 'ui', 'name')
+              and not (profile == 'game-batch-v1' and context['kind'] == 'other')):
             raise ValueError('INPUT_LIMIT')
     return contexts
 
@@ -928,6 +929,17 @@ def chapter_grammar(texts, bounded=False, refs=None, chinese=False):
         grammar=grammar.replace('|｜','|｜［］')
     return grammar
 
+# Fixed, single-line headings keep the numbered payload and output grammar aligned.
+_STORY_HINT = '剧情对白与旁白：结合全章，内心独白用角色口吻，保留编号和占位符。'
+_BATCH_HINTS = {
+    'name': '角色名：专名译法统一，匿名角色如 Man、Men、Woman、Women 按身份和单复数意译，Thoughts 表示内心独白。保留编号和占位符。',
+    'ui': '菜单与界面：按钮简短，术语统一，保留编号和占位符。',
+    'menu': '菜单选项：动作简明，保留编号和占位符。',
+    'other': '其他游戏文本：忠实简洁，保留编号和占位符。',
+    'dialogue': '剧情对白：内心独白用角色口吻，保留编号和占位符。',
+}
+
+
 def chapter_request(texts, target, terms='', repair=(), known=None):
     if (not isinstance(texts, list) or not texts or len(texts) > 99999
             or not isinstance(terms, str) or len(terms)>2048):
@@ -953,9 +965,9 @@ def chapter_request(texts, target, terms='', repair=(), known=None):
         # to silently shift the next answer onto the cached source.
         skip=set(known)
         pending=(t for i,t in enumerate(texts) if i not in skip)
-        return ('上下文：\n'+'\n'.join(texts)+'\n'+LANGUAGES[target]+'：\n'
+        return (_STORY_HINT+'上下文：\n'+'\n'.join(texts)+'\n'+LANGUAGES[target]+'：\n'
                 +'\n'.join('%03d|%s'%(i,t) for i,t in enumerate(pending,1)))
-    direction = LANGUAGES[target] + '：'
+    direction = _STORY_HINT + LANGUAGES[target] + '：'
     return direction+'\n'+'\n'.join('%03d|%s' % (i+1,t) for i,t in enumerate(texts))
 
 def shifted_chapter(texts,values):
@@ -1379,7 +1391,7 @@ def translate_chapter(backend,texts,target,terms,event,report,stream=None,known=
         0<len(skip)<=len(missing) and len(missing)>=12)
     kept=skip if compact else set()
     if kept:
-        source=LANGUAGES[target]+'：\n'+'\n'.join('%03d|%s%s'%(i+1,'# ' if i in skip else '',s)for i,s in enumerate(texts))
+        source=_STORY_HINT+LANGUAGES[target]+'：\n'+'\n'.join('%03d|%s%s'%(i+1,'# ' if i in skip else '',s)for i,s in enumerate(texts))
         missing=['#' if i in skip else t for i,t in enumerate(texts)]
     grammar=chapter_grammar(missing,compact,kept,target in ('zh-CN','zh-TW'))
     output_source=('\n'.join('%03d|%s'%(i,t) for i,t in enumerate(missing,1)) if skip else None)
@@ -1476,9 +1488,9 @@ _BATCH_MARKER = re.compile(r'ZXV[A-Z]|QX[0-9]+|__RPT_[0-9]+__|\[V[0-9]+\]|⟦[0-
 
 
 def game_batch_prompt(texts, contexts, source, target, retry=False):
-    # The app still supplies trusted types for validation and restoration.
-    # Keep UI and dialogue on the same minimal, numbered language format.
-    direction = ('→ '+target) if retry else (LANGUAGES[target]+'：')
+    kinds = {ctx['kind'] for ctx in contexts}
+    hint = _BATCH_HINTS.get(next(iter(kinds)), '') if len(kinds) == 1 else ''
+    direction = hint + (('→ '+target) if retry else (LANGUAGES[target]+'：'))
     return '\n'.join([direction, *('%03d|%s' % (n,t) for n,t in enumerate(texts,1))])
 
 
@@ -1529,6 +1541,14 @@ def game_batch_rows(raw, texts, contexts, target, isolate_ui=False):
     return out
 
 
+# Only exact English speaker labels have a fixed number and no surrounding
+# sentence. Never rewrite a fragment in dialogue, a username or a masked row.
+_ANONYMOUS_ZH = {
+    'zh-CN': {'man':'男人', 'men':'男人们', 'woman':'女人', 'women':'女人们'},
+    'zh-TW': {'man':'男人', 'men':'男人們', 'woman':'女人', 'women':'女人們'},
+}
+
+
 def translate_game_batch(backend, texts, contexts, source, target, event, stream=None, report=None, isolate_ui=False):
     if (not contexts or len(texts)!=len(contexts) or not 0<len(texts)<=256
             or any(not isinstance(t,str) or not t.strip() or len(t)>1000 or len(t.splitlines())>1
@@ -1552,6 +1572,11 @@ def translate_game_batch(backend, texts, contexts, source, target, event, stream
             if event.is_set():
                 raise TranslationCancelled()
             values = game_batch_rows(raw,texts,contexts,target,isolate_ui)
+            if source in ('en','auto') and target in _ANONYMOUS_ZH:
+                names = _ANONYMOUS_ZH[target]
+                for i,(text,ctx) in enumerate(zip(texts,contexts)):
+                    if values[i] and ctx['kind']=='name':
+                        values[i] = names.get(text.strip().casefold(),values[i])
             if not isolate_ui:
                 return values
             # Never merge from a failed frame. A numbered fragment validated

@@ -27,6 +27,7 @@ internal static class GameNameTerminology
         "Son", "Aunt", "Uncle", "Grandma", "Grandpa", "Grandmother", "Grandfather", "Cousin",
         "Doctor", "Dr", "Nurse", "Teacher", "Professor", "Officer", "Guard", "Boss", "Captain",
         "Sir", "Madam", "Mister", "Mr", "Mrs", "Ms", "Miss", "Man", "Woman", "Boy", "Girl",
+        "Men", "Women", "Boys", "Girls", "Guy", "Guys", "Thought", "Thoughts",
         "Unknown", "Stranger", "Narrator", "Player", "Protagonist", "Hero", "Heroine", "Enemy",
         "Load", "Save", "Start", "Continue", "Return", "Back", "Next", "Previous", "Auto", "Skip",
         "Menu", "Main", "Game", "New", "Settings", "Options", "Preferences", "History", "Help",

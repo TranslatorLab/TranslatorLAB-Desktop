@@ -39,7 +39,10 @@ public sealed class CatalogOccurrenceTests
         string[] expected=["Meet me at the gate.","First paragraph.","Second paragraph.",
             "One month later.","Chapter two.","Go ahead","New game"];
         Assert.Equal(expected,scan.Lines.Keys);
-        Assert.Equal(expected.Order(),live.Select(e=>e.Text).Order());
+        Assert.Equal(expected.Order(),live.Where(e=>e.Kind!="name").Select(e=>e.Text).Order());
+        var speaker=Assert.Single(live,e=>e.Kind=="name");
+        Assert.Equal("Speaker",speaker.Text);
+        Assert.Equal("character-display",speaker.Context);
         Assert.Contains(live,e=>e.Node=="line:5" && e.Context=="label:start" && e.Text==expected[0]);
         Assert.Contains(live,e=>e.Kind=="menu" && e.Context=="screen:options" && e.Text=="New game");
         Assert.Contains(live,e=>e.Kind=="menu" && e.Text=="Go ahead");
@@ -275,4 +278,3 @@ public sealed class CatalogOccurrenceTests
         public void Dispose() { try { Directory.Delete(Path, recursive: true); } catch (IOException) { } }
     }
 }
-

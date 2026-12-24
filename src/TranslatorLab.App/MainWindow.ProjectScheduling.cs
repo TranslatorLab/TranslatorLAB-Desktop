@@ -15,7 +15,7 @@ public partial class MainWindow
             || _uiState is RuntimeUiState.Stopping or RuntimeUiState.Closing
             || _exportingLanguagePack && _languagePackExportProjectId == project.Id
             || !_projects.Any(p=>p.Id == project.Id)) return false;
-        if (offline && _pausePending) return false;
+        if ((offline && _pausePending) || (_retryRuntime == null && project.Id == _retryProjectId)) return false;
         if (!offline) return _uiState == RuntimeUiState.Idle ||
             _uiState == RuntimeUiState.Running && _runtime?.SessionMode == TranslationSessionMode.OfflineOnly
             && _runningProjectId == project.Id;
@@ -41,7 +41,7 @@ public partial class MainWindow
                         _pausePending = true;
                         bool pause = !_manuallyPaused;
                         if (pause) _manuallyPaused = true;
-                        try { await Task.Run(() => current.Runtime.SetOfflineTranslationEnabled(!pause)); }
+                        try { await Task.Run(() => current.Runtime.SetQueuedTranslationEnabled(!pause)); }
                         catch { if (_queuedSession == current) _manuallyPaused = !pause; throw; }
                         finally { _pausePending = false; SyncCommandBarSettings(); }
                         if (_queuedSession == current) _manuallyPaused = pause;

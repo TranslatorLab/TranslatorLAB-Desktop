@@ -21,6 +21,28 @@ class DynamicBatchTests(unittest.TestCase):
         self.result = '001|QX71号门\n002|让ZXVA等一会儿\n003|米拉'
         self.event = threading.Event()
 
+    def test_homogeneous_batch_hints_keep_data_out_of_heading(self):
+        for kind,label in [('ui','界面'),('menu','选项'),('name','匿名角色'),('other','其他'),('dialogue','内心独白')]:
+            contexts = [dict(self.contexts[0],kind=kind,terms='untrusted')]*3
+            req = dict(prompt_profile='game-batch-v1',contexts=contexts)
+            self.assertEqual(contexts,worker.request_contexts(req,'hy-mt3',3))
+            for retry in (False,True):
+                lines=worker.game_batch_prompt(['Men','Women',"Mira's Thoughts"],contexts,'en','zh-CN',retry).splitlines()
+                self.assertIn(label,lines[0])
+                self.assertNotIn('untrusted',lines[0])
+                self.assertEqual(['001|Men','002|Women',"003|Mira's Thoughts"],lines[1:])
+
+    def test_anonymous_speaker_number_is_not_lost_in_validated_english_name_rows(self):
+        texts=['Man','Women','Woman','Men','Men','Men in Blue']
+        contexts=[dict(self.contexts[0],kind=k) for k in ['name']*4+['dialogue','name']]
+        def translate(source,target):
+            raw='001|男子\n002|女子\n003|女子\n004|男子\n005|各位男士\n006|蓝衣人'
+            with patch.object(worker,'chapter_stream',return_value=raw):
+                return worker.translate_game_batch(None,texts,contexts,source,target,self.event)
+        self.assertEqual(['男人','女人们','女人','男人们','各位男士','蓝衣人'],translate('auto','zh-CN'))
+        self.assertEqual('女人們',translate('en','zh-TW')[1])
+        self.assertEqual('女子',translate('fr','zh-CN')[1])
+
     def run_batch(self):
         return worker.translate_game_batch(None, self.texts, self.contexts, 'en', 'zh-CN', self.event)
 

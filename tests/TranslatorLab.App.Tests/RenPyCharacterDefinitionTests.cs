@@ -88,7 +88,7 @@ public sealed class RenPyCharacterDefinitionTests
     [InlineData("Character('Guest', dynamic=True)")]
     [InlineData("Character('Guest', condition='show_name')")]
     [InlineData("Character('Guest', who_prefix='Dr. ')")]
-    [InlineData("Character('Guest', callback=custom)")]
+    [InlineData("Character('Guest', callback=custom())")]
     [InlineData("Character('Guest', color=pick_color())")]
     [InlineData("Character('Guest', **opts)")]
     [InlineData("Character(renpy.input('Enter your name'))")]
@@ -107,11 +107,11 @@ public sealed class RenPyCharacterDefinitionTests
     }
 
     [Fact]
-    public void IgnoreCommentsPythonBlocksDefaultsAndInheritedLanguageScripts()
+    public void IgnoreCommentsPythonBlocksDynamicDefaultsAndInheritedLanguageScripts()
     {
         Assert.Empty(Catalog(""""
             # define hidden = Character("Comment")
-            default user = Character("Default")
+            default user = Character(renpy.input("Default"))
             if flag:
                 define conditional = Character("Conditional")
             init python:

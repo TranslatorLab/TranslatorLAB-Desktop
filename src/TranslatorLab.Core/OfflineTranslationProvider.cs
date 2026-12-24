@@ -147,7 +147,6 @@ internal sealed class OfflineTranslationProvider : IStreamingTranslationProvider
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (items.Count == 0) return new Dictionary<string, string>();
-        var (plan, input, labels, sentences) = PrepareInput(items, settings);
         void Report(TranslationRequestStage stage, string description, int parsed = 0) => progress?.Invoke(new(
             stage, description, DateTimeOffset.UtcNow, items.Count, ParsedItems: parsed, Provider: DisplayName));
         Report(TranslationRequestStage.PreparingRequest, "正在准备离线翻译");
@@ -159,18 +158,30 @@ internal sealed class OfflineTranslationProvider : IStreamingTranslationProvider
         });
         if (_gameSession)
         {
-            // One numbered generation for the entire dynamic batch. No partial
-            // results or marker-specific retries can bypass the batch checks.
-            IReadOnlyList<string> output = input.Length == 0 ? [] :
-                await _worker.TranslateAsync(input, settings, Ready, cancellationToken,
-                    gameContexts:plan.GameContexts).ConfigureAwait(false);
-            var complete = RestoreGameBatch(plan, output, labels, sentences);
+            if (items.Count > UiBatchLimit || items.Sum(i => (long)i.Text.Length) > 32_000)
+                throw Failure("本次离线翻译文本超出容量，已保留原文。", "INPUT_LIMIT");
+            if (items.Select(i => i.Id).Distinct(StringComparer.Ordinal).Count() != items.Count)
+                throw Failure("离线翻译请求的文本标识无效。", "INPUT_INVALID");
+            var complete = new Dictionary<string,string>(StringComparer.Ordinal);
+            foreach (var batch in CatalogSchedule.Requests(items))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var request = PrepareInput(batch.ToArray(), settings);
+                var role = CatalogSchedule.Role(batch.Key);
+                var contexts = request.Plan.GameContexts.Select(c => c.Kind == role ? c : c with { Kind = role }).ToArray();
+                IReadOnlyList<string> output = request.Input.Length == 0 ? [] :
+                    await _worker.TranslateAsync(request.Input, settings, Ready, cancellationToken,
+                        gameContexts:contexts).ConfigureAwait(false);
+                foreach (var (key, value) in RestoreGameBatch(request.Plan, output, request.Labels, request.Sentences))
+                    complete.Add(key, value);
+            }
             cancellationToken.ThrowIfCancellationRequested();
             Report(TranslationRequestStage.Completed, "离线翻译完成", complete.Count);
             return complete;
         }
         // Independent creator export, OCR and model checks do not represent
         // a running game. Preserve their original item and repair semantics.
+        var (plan, input, labels, sentences) = PrepareInput(items, settings);
         var stream = plan.CreateStream();
         void Publish(IReadOnlyDictionary<string, string> ready)
         {

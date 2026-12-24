@@ -7,7 +7,7 @@ using TranslatorLab.Shared;
 
 namespace TranslatorLab.App;
 
-internal sealed class TranslationRuntime : IAsyncDisposable
+internal sealed partial class TranslationRuntime : IAsyncDisposable
 {
     private sealed class InlineProgress(Action<string> report,
         Action<CatalogActivitySnapshot>? catalogChanged = null, Action? advanced = null) : IProgress<string>
@@ -175,6 +175,7 @@ internal sealed class TranslationRuntime : IAsyncDisposable
     private long _projectCatalogGeneration = -1;
     private long _liveDetachRevision;
     private bool _projectCatalogHoldForUnresolved;
+    private bool _wholeProjectQueued;
     private string _projectUnresolvedText = "";
     private Task _dlss5DetachCleanup = Task.CompletedTask;
     private long _dlss5AttachmentRevision;
@@ -208,12 +209,22 @@ internal sealed class TranslationRuntime : IAsyncDisposable
         }
     }
 
-    public void SetOfflineTranslationEnabled(bool enabled)
+    public void SetOfflineTranslationEnabled(bool enabled) => SetProjectTranslation(enabled, queued:false);
+    internal void SetQueuedTranslationEnabled(bool enabled) => SetProjectTranslation(enabled, queued:true);
+
+    private void SetProjectTranslation(bool enabled, bool queued)
     {
         lock (_gameProcessGate)
         {
             ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-            if (Interlocked.Exchange(ref _offlineTranslationEnabled, enabled ? 1 : 0) == (enabled ? 1 : 0)) return;
+            // Adopting an already enabled, anchored live pass must also
+            // release its indefinite wait for the next player position.
+            bool widen = enabled && queued && !_wholeProjectQueued && _backgroundWorkStarted != 0
+                && SessionMode == TranslationSessionMode.LiveAttached
+                && (_projectCatalogAnchor != null || _projectCatalogHoldForUnresolved);
+            _wholeProjectQueued = enabled && queued;
+            if (Interlocked.Exchange(ref _offlineTranslationEnabled, enabled ? 1 : 0) == (enabled ? 1 : 0)
+                && !widen) return;
             // Publish old producer cancellation before changing admission or
             // draining owners; a delayed RequestWithState checks it under the
             // coordinator's reset gate before it can join the new mode.
@@ -238,6 +249,9 @@ internal sealed class TranslationRuntime : IAsyncDisposable
         Volatile.Write(ref _offlineTerminal, null);
         if (offline) Volatile.Write(ref _offlineScanning, 1);
         var preferredAnchor = _projectCatalogAnchor;
+        var restrictToSuffix = !_wholeProjectQueued && _coordinator.AdapterCatalog is null
+            && SessionMode == TranslationSessionMode.LiveAttached
+            && (preferredAnchor is not null || _projectCatalogHoldForUnresolved);
         _catalogPretranslationTask = Task.Run(async () =>
         {
             try
@@ -245,9 +259,7 @@ internal sealed class TranslationRuntime : IAsyncDisposable
                 await previous.ConfigureAwait(false);
                 if (runCancellation.IsCancellationRequested) return;
                 if (offline) await RunProjectPretranslationAsync(_catalogEntries!, preferredAnchor,
-                    _coordinator.AdapterCatalog is null && SessionMode == TranslationSessionMode.LiveAttached
-                        && (preferredAnchor is not null || _projectCatalogHoldForUnresolved),
-                    runCancellation.Token).ConfigureAwait(false);
+                    restrictToSuffix, runCancellation.Token).ConfigureAwait(false);
                 else if (_coordinator.AdapterCatalog is null && (!previous.IsCompletedSuccessfully || previous == Task.CompletedTask))
                     await RunCatalogPretranslationAsync(_catalogEntries!, runCancellation.Token).ConfigureAwait(false);
             }
@@ -300,6 +312,9 @@ internal sealed class TranslationRuntime : IAsyncDisposable
             _projectCatalogHoldForUnresolved = false;
             _projectUnresolvedText = "";
             if (!OfflineTranslationEnabled) return;
+            // The live request already joins its active chapter or preempts
+            // the background group. Keep the full queue's remaining work.
+            if (_wholeProjectQueued) return;
             if (_backgroundWorkStarted == 0) return;
             _catalogRunCancellation?.Cancel();
             _coordinator.ResetProjectBackground();
@@ -341,7 +356,7 @@ internal sealed class TranslationRuntime : IAsyncDisposable
             _projectCatalogHoldForUnresolved = true;
             _coordinator.FollowChapter(-1);
             _projectUnresolvedText = text;
-            if (!OfflineTranslationEnabled || _backgroundWorkStarted == 0) return;
+            if (_wholeProjectQueued || !OfflineTranslationEnabled || _backgroundWorkStarted == 0) return;
             _catalogRunCancellation?.Cancel();
             _coordinator.ResetProjectBackground();
             ScheduleCatalogPretranslation();
@@ -766,8 +781,13 @@ internal sealed class TranslationRuntime : IAsyncDisposable
             {
                 _projectCatalogHoldForUnresolved = true;
                 _projectCatalogAnchor = null;
-                _catalogRunCancellation?.Cancel();
-                _coordinator.ResetProjectBackground();
+                // A queue owner must never see an unowned cancellation while
+                // waiting for the game process or the first screen to appear.
+                if (!_wholeProjectQueued)
+                {
+                    _catalogRunCancellation?.Cancel();
+                    _coordinator.ResetProjectBackground();
+                }
             }
         }
         var startupStage = "bridge_start";
@@ -873,7 +893,18 @@ internal sealed class TranslationRuntime : IAsyncDisposable
             CompleteStartupStage();
             this.AttachedToExistingGame = existingGameProcess is not null;
             BeginStartupStage("runtime_attach");
-            Volatile.Write(ref _liveAttached, 1);
+            lock (_gameProcessGate)
+            {
+                Volatile.Write(ref _liveAttached, 1);
+                // Change to the live admission policy once. Schedule awaits
+                // the previous producer and rechecks its committed cache.
+                if (_wholeProjectQueued && _backgroundWorkStarted != 0 && !OfflineProgressSnapshot.IsFinished)
+                {
+                    _catalogRunCancellation?.Cancel();
+                    _coordinator.ResetProjectBackground();
+                    ScheduleCatalogPretranslation();
+                }
+            }
             this.AttachGameProcess(process, existingGameProcess is not null);
             existingGameProcess = null; // The runtime now owns this process handle.
             CompleteStartupStage();
@@ -989,10 +1020,11 @@ internal sealed class TranslationRuntime : IAsyncDisposable
                     Processed = true, Failed = missing, HasError = failed,
                     Failure = missing > 0 && !faulted ? failure : null
                 };
+                terminal = ReconcileChapterRetry(terminal,cancellationToken);
                 Volatile.Write(ref _offlineScanning, 0);
                 Volatile.Write(ref _offlineTerminal, terminal);
                 Volatile.Write(ref _catalogActivity, terminal);
-                return !failed;
+                return !terminal.HasError;
             }
         }
         Volatile.Write(ref _offlineScanning, 1);
@@ -1086,7 +1118,7 @@ internal sealed class TranslationRuntime : IAsyncDisposable
                 var related = source.Entries.Skip(Math.Max(0, position - 4)).Take(9)
                     .Where(static neighbor => neighbor.Kind is "menu" or "ui").Select(static neighbor => neighbor.Text);
                 ordered.Add((entry, new GameTranslationContext(
-                    Previous: GameTranslationContext.PreviousLines(previous), Kind: entry.Kind,
+                    Previous: GameTranslationContext.PreviousLines(previous), Kind: CatalogSchedule.Role(entry),
                     Following: GameTranslationContext.RelatedLines(following),
                     Related: GameTranslationContext.RelatedLines(related),
                     Utterance: GameTranslationContext.Visible(entry.Text, GameTranslationContext.UtteranceCharacters))));
@@ -1100,8 +1132,8 @@ internal sealed class TranslationRuntime : IAsyncDisposable
             scan?.Advance();
             var text = TextIdentity.Canonicalize(entry.Text);
             if (!admission.Admit(entry, text)) continue;
-            ordered.Add((entry with { Text = text, Context = "" }, new GameTranslationContext(
-                Kind: entry.Kind, Utterance: GameTranslationContext.Visible(text, GameTranslationContext.UtteranceCharacters))));
+            ordered.Add((entry with { Text = text }, new GameTranslationContext(
+                Kind: CatalogSchedule.Role(entry), Utterance: GameTranslationContext.Visible(text, GameTranslationContext.UtteranceCharacters))));
         }
         var pending = new List<(CatalogEntry Entry, GameTranslationContext Context)>();
         var startChapter = coordinator.AnchorChapter(preferredAnchor);
@@ -1119,7 +1151,8 @@ internal sealed class TranslationRuntime : IAsyncDisposable
             coordinator.ObserveProgress(item.Entry.Kind, identityContext, item.Entry.Text);
             if (NativeTextPolicy.IsAlreadyChinese(item.Entry.Text, settings.TargetLanguage, settings.SourceLanguage, coordinator.NativeSourceLanguageHint)
                 || CacheSatisfiesProvider(cache, coordinator.ConfiguredResultQuality, settings.SourceLanguage,
-                    settings.TargetLanguage, item.Entry.Kind, identityContext, item.Entry.Text)) cached++;
+                    settings.TargetLanguage, item.Entry.Kind, identityContext, item.Entry.Text)
+                || coordinator.TryReuseRuntimeUi(item.Entry.Kind, identityContext, item.Entry.Text, cancellationToken, out _)) cached++;
             else if (allowed is null || (startChapter >= 0 && coordinator.ChapterNumber(item.Entry) is int n && n >= 0
                 ? n >= startChapter : allowed.Contains(item.Entry.Text))) pending.Add(item);
         }
@@ -1166,8 +1199,9 @@ internal sealed class TranslationRuntime : IAsyncDisposable
         }
         // Submit chapters directly. The legacy per-screen queue is only for
         // inventory, menus and other text without a script boundary.
-        var groups = pending.GroupBy(item => coordinator.ChapterNumber(item.Entry))
-            .Where(g => g.Key >= 0).OrderBy(g => g.Key < startChapter).ThenBy(g => g.Key).ToArray();
+        var grouped = pending.ToLookup(item => coordinator.ChapterNumber(item.Entry));
+        var groups = grouped.Where(g => g.Key >= 0)
+            .OrderBy(g => g.Key < startChapter).ThenBy(g => g.Key).ToArray();
         if (coordinator.CanGroupLocalWork)
         {
             var byNumber = groups.ToDictionary(g => g.Key, g => g.Select(x => x.Entry).ToArray());
@@ -1183,47 +1217,55 @@ internal sealed class TranslationRuntime : IAsyncDisposable
                 ReportCatalogProgress(progress, ordered.Count, translated, cached, failed);
             }
             await coordinator.RunCatalogGroupsAsync(groups.Select(g => g.Key),
-                pending.Where(item => coordinator.ChapterNumber(item.Entry) < 0), liveSession,
+                grouped[-1], liveSession,
                 Finished, cancellationToken, ChapterFailed).ConfigureAwait(false);
             VerifyCompletedPass();
             return;
         }
-        foreach (var group in groups)
+        async Task RunChapters()
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            await coordinator.EnsureChapterAsync(group.Key, cancellationToken, chapterFailed: ChapterFailed).ConfigureAwait(false);
-            foreach (var item in group)
-            {
-                var entry = item.Entry;
-                if (CacheSatisfiesProvider(cache, coordinator.ConfiguredResultQuality, settings.SourceLanguage,
-                    settings.TargetLanguage, entry.Kind, coordinator.NativeIdentityContext(entry.Kind), entry.Text))
-                    translated++;
-                else failed++;
-            }
-            ReportCatalogProgress(progress, ordered.Count, translated, cached, failed);
-        }
-        pending.RemoveAll(item => coordinator.ChapterNumber(item.Entry) >= 0);
-        var inFlight = new List<Task<bool>>();
-        var next = 0;
-        while (next < pending.Count || inFlight.Count > 0)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            while (next < pending.Count && inFlight.Count < MaximumCatalogRequestsInFlight)
+            foreach (var group in groups)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                var item = pending[next++];
-                var handle = coordinator.RequestWithState(item.Entry.Kind, item.Entry.Text,
-                    nodeId: item.Entry.Node, branchPath: item.Entry.Source,
-                    priority: TranslationCoordinator.RequestPriority.Background, catalogContext: item.Context,
-                    admissionCancellationToken: cancellationToken);
-                inFlight.Add(WaitForProjectItemAsync(handle, item.Entry, coordinator, cache, settings, cancellationToken));
+                await coordinator.EnsureChapterAsync(group.Key, cancellationToken, chapterFailed: ChapterFailed).ConfigureAwait(false);
+                foreach (var item in group)
+                {
+                    var entry = item.Entry;
+                    if (CacheSatisfiesProvider(cache, coordinator.ConfiguredResultQuality, settings.SourceLanguage,
+                        settings.TargetLanguage, entry.Kind, coordinator.NativeIdentityContext(entry.Kind), entry.Text))
+                        translated++;
+                    else failed++;
+                }
+                ReportCatalogProgress(progress, ordered.Count, translated, cached, failed);
             }
-            var done = await Task.WhenAny(inFlight).WaitAsync(cancellationToken).ConfigureAwait(false);
-            inFlight.Remove(done);
-            if (await done.ConfigureAwait(false)) translated++;
-            else failed++;
-            ReportCatalogProgress(progress, ordered.Count, translated, cached, failed);
         }
+
+        async Task RunRows((CatalogEntry Entry, GameTranslationContext Context)[] rows)
+        {
+            var inFlight = new List<Task<bool>>();
+            var next = 0;
+            while (next < rows.Length || inFlight.Count > 0)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                while (next < rows.Length && inFlight.Count < MaximumCatalogRequestsInFlight)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var item = rows[next++];
+                    var handle = coordinator.RequestWithState(item.Entry.Kind, item.Entry.Text,
+                        nodeId: item.Entry.Node, branchPath: item.Entry.Source,
+                        priority: TranslationCoordinator.RequestPriority.Background, catalogContext: item.Context,
+                        admissionCancellationToken: cancellationToken);
+                    inFlight.Add(WaitForProjectItemAsync(handle, item.Entry, coordinator, cache, settings, cancellationToken));
+                }
+                var done = await Task.WhenAny(inFlight).WaitAsync(cancellationToken).ConfigureAwait(false);
+                inFlight.Remove(done);
+                if (await done.ConfigureAwait(false)) translated++;
+                else failed++;
+                ReportCatalogProgress(progress, ordered.Count, translated, cached, failed);
+            }
+        }
+
+        await CatalogSchedule.RunAsync(grouped[-1], RunRows, RunChapters, cancellationToken).ConfigureAwait(false);
         VerifyCompletedPass();
     }
 
@@ -1291,11 +1333,10 @@ internal sealed class TranslationRuntime : IAsyncDisposable
         CancellationToken cancellationToken)
     {
         var uniqueEntries = new List<CatalogEntry>(catalogEntries.Count);
-        var uniqueKeys = new HashSet<string>(StringComparer.Ordinal);
-        // Runtime-reported misses carry the strongest evidence that a string is
-        // actually visible. For other duplicate exact texts, prefer the most
-        // semantically useful sink kind and translate the canonical source only
-        // once; every bridge has an exact-text fallback across kinds.
+        var admission = new CatalogAdmission();
+        // Resolve untyped fallback literals after real runtime evidence.
+        // Independent UI, menu, character and dialogue keys must each be
+        // satisfied: the bridge does not reuse a name or dialogue as UI.
         foreach (var entry in catalogEntries.OrderByDescending(
                      static item => IsRuntimeMissCatalogEntry(item))
                  .ThenBy(static item => CatalogKindPriority(item.Kind)))
@@ -1316,15 +1357,8 @@ internal sealed class TranslationRuntime : IAsyncDisposable
             }
 
             var kind = string.IsNullOrWhiteSpace(entry.Kind) ? "dialogue" : entry.Kind.Trim();
-            if (uniqueKeys.Add(text))
-            {
-                uniqueEntries.Add(entry with
-                {
-                    Kind = kind,
-                    Text = text,
-                    Context = string.Empty,
-                });
-            }
+            var candidate = entry with { Kind = kind, Text = text };
+            if (admission.Admit(candidate, text)) uniqueEntries.Add(candidate);
         }
 
         var total = uniqueEntries.Count;
@@ -1332,17 +1366,21 @@ internal sealed class TranslationRuntime : IAsyncDisposable
         var translated = 0;
         var failed = 0;
         var pending = new List<CatalogEntry>(total);
-        foreach (var entry in uniqueEntries)
+        // Resolve duplicate text using the original sink preference above,
+        // then prioritize visible misses and schedule the rest by display role.
+        foreach (var entry in uniqueEntries.OrderByDescending(IsRuntimeMissCatalogEntry)
+                     .ThenBy(entry => CatalogSchedule.Rank(CatalogSchedule.Role(entry))))
         {
             cancellationToken.ThrowIfCancellationRequested();
-            coordinator.ObserveProgress(entry.Kind, entry.Context, entry.Text);
+            var context = coordinator.NativeIdentityContext(entry.Kind);
+            coordinator.ObserveProgress(entry.Kind, context, entry.Text);
             if (CacheSatisfiesProvider(
                     cache,
                     coordinator.RequiredResultQuality,
                     settings.SourceLanguage,
                     settings.TargetLanguage,
                     entry.Kind,
-                    entry.Context,
+                    context,
                     entry.Text))
             {
                 cached++;
@@ -1420,16 +1458,17 @@ internal sealed class TranslationRuntime : IAsyncDisposable
             var translation = await coordinator.RequestWithState(
                 entry.Kind,
                 entry.Text,
-                entry.Context,
+                string.Empty,
                 nodeId: entry.Node,
                 branchPath: entry.Source,
                 priority: TranslationCoordinator.RequestPriority.Background,
+                catalogContext: entry.Kind == "name" ? new(Kind: CatalogSchedule.Role(entry)) : null,
                 admissionCancellationToken: cancellationToken).Completion.WaitAsync(cancellationToken).ConfigureAwait(false);
             // A degraded compound result may contain only a usable draft. That
             // is useful in-game, but does not mean terminal catalog work finished.
             return translation is not null && CacheSatisfiesProvider(cache,
                 coordinator.ConfiguredResultQuality, settings.SourceLanguage, settings.TargetLanguage,
-                entry.Kind, entry.Context, entry.Text);
+                entry.Kind, coordinator.NativeIdentityContext(entry.Kind), entry.Text);
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
@@ -1566,6 +1605,7 @@ internal sealed class TranslationRuntime : IAsyncDisposable
         _server.ConnectionStateObserved -= BridgeConnectionStateObserved;
         CaptureFailure(_runtimeMissMonitorCancellation.Cancel, failures);
         CaptureFailure(_catalogPretranslationCancellation.Cancel, failures);
+        await CaptureFailureAsync(DrainFailedChapterRetryAsync(), failures).ConfigureAwait(false);
         await CaptureFailureAsync(_dlss5DetachCleanup, failures).ConfigureAwait(false);
 
         await CaptureFailureAsync(
@@ -4885,6 +4925,7 @@ internal sealed class TranslationRuntime : IAsyncDisposable
             _projectCatalogGeneration = -1;
             _projectCatalogHoldForUnresolved = false;
             _projectUnresolvedText = "";
+            if (_wholeProjectQueued && OfflineProgressSnapshot.IsFinished) return;
             _catalogRunCancellation?.Cancel();
             _coordinator.ResetProjectBackground();
             if (OfflineTranslationEnabled && _backgroundWorkStarted != 0 && Volatile.Read(ref _disposed) == 0)

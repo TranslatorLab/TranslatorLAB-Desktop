@@ -61,10 +61,19 @@ public sealed class ApiChapterTests
     }
 
     [Fact]
-    public async Task OrdinaryGroupAndSingleUiAreEachOneCallAndDoNotLeakProtectedMetadata()
+    public async Task OrdinaryGroupsAreSeparatedByRoleAndDoNotLeakProtectedMetadata()
     {
-        var stub=new Stub(input=>input=="Open" ? Answer("打开") :
-            Answer("""[{"id":1,"text":"再见"},{"id":2,"text":"回头见"},{"id":3,"text":"欢迎"}]"""));
+        var requests=new List<string>();
+        var stub=new Stub(input=>
+        {
+            requests.Add(input);
+            return input switch
+            {
+                "Welcome" => Answer("欢迎"),
+                "Open" => Answer("打开"),
+                _ => Answer("""[{"id":1,"text":"再见"},{"id":2,"text":"回头见"}]""")
+            };
+        });
         using var client=new HttpClient(stub);
         var api=Api(client);
         Assert.True(api.MaximumBatchItems>1);
@@ -72,15 +81,42 @@ public sealed class ApiChapterTests
             new("x","dialogue","Bye","private-context"),
             new("y","dialogue","Bye","private-choice"),
             new("z","ui","__RPT_0000__Welcome",ProtectedPlaceholderPrefix:"__RPT_")],Settings,null,default);
-        Assert.Equal(1,stub.Calls);
-        Assert.DoesNotContain("private",stub.LastInput);
-        Assert.DoesNotContain("__RPT_",stub.LastInput);
+        Assert.Equal(2,stub.Calls);
+        Assert.Equal("Welcome",requests[0]);
+        using var dialogue=JsonDocument.Parse(requests[1]);
+        Assert.Equal("dialogue",dialogue.RootElement.GetProperty("kind").GetString());
+        Assert.All(requests,request=>
+        {
+            Assert.DoesNotContain("private",request);
+            Assert.DoesNotContain("__RPT_",request);
+        });
         Assert.Equal("再见",result["x"]);
         Assert.Equal("回头见",result["y"]);
         Assert.Equal("__RPT_0000__欢迎",result["z"]);
         Assert.Equal("打开",(await api.TranslateAsync([new("u","ui","Open")],Settings,null,default))["u"]);
-        Assert.Equal(2,stub.Calls);
+        Assert.Equal(3,stub.Calls);
         Assert.Equal("Open",stub.LastInput);
+    }
+
+    [Fact]
+    public async Task EvenSingleNameMenuAndOtherBatchesCarryTheirOwnMeaning()
+    {
+        var batches=new List<(string Kind,string Source)>();
+        var stub=new Stub(input=>
+        {
+            using var json=JsonDocument.Parse(input);
+            var root=json.RootElement;
+            var line=Assert.Single(root.GetProperty("lines").EnumerateArray());
+            batches.Add((root.GetProperty("kind").GetString()!,line.GetProperty("text").GetString()!));
+            return Answer("""[{"id":1,"text":"测试"}]""");
+        });
+        using var client=new HttpClient(stub);
+        var result=await Api(client).TranslateAsync([
+            new("s","script","A short note"),
+            new("n","name","Alice"),
+            new("m","menu","Go home")],Settings,null,default);
+        Assert.Equal(3,result.Count);
+        Assert.Equal(new[]{("menu","Go home"),("name","Alice"),("other","A short note")},batches);
     }
 
     [Theory]

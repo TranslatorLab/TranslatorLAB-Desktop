@@ -55,13 +55,15 @@ internal sealed partial class TranslationProgressTracker : IDisposable
         TimeProvider? timeProvider = null, TranslationResultQuality requiredQuality = TranslationResultQuality.MachineDraft)
     {
         _cache = cache;
+        _projectId = ProjectFingerprint(cache.Path);
         _sourceLanguage = sourceLanguage;
         _targetLanguage = targetLanguage;
         _timeProvider = timeProvider ?? TimeProvider.System;
         _requiresRefined = requiredQuality >= TranslationResultQuality.CodexFinal;
         _startedAt = _timeProvider.GetTimestamp();
         // Publication may start immediately after cache registration. Hold this gate until
-        // its atomic baseline has been assigned; callbacks never acquire a cache lock.
+        // its atomic baseline has been assigned. Callbacks finish their cache
+        // lookup before taking the progress gate.
         lock (_gate)
             _observation = cache.SubscribeDisplayableTranslations(sourceLanguage, targetLanguage, OnPublication);
     }
@@ -92,8 +94,10 @@ internal sealed partial class TranslationProgressTracker : IDisposable
         }
         // Shared UI is deliberately absent from baseline Entries. Only actual discovered UI
         // labels count, and preinstalled terminology is never session translation throughput.
+        CachedTranslation cached = default;
         var curated = kind == "ui" && _cache.TryGetEntry(_sourceLanguage, _targetLanguage,
-            kind, context, text, out var cached) && cached.Quality == TranslationResultQuality.Curated;
+            kind, context, text, out cached) && cached.Quality == TranslationResultQuality.Curated;
+        var initial = curated ? cached.Text : InitialText(key);
         lock (_gate)
         {
             if (_disposed) return;
@@ -106,7 +110,8 @@ internal sealed partial class TranslationProgressTracker : IDisposable
                 entry.Displayable = entry.Refined = true;
                 entry.NewlyTranslated = entry.NewlyRefined = false;
             }
-            RegisterRow(entry, kind, context, curated);
+            if (curated || entry.MutationVersion == _observation.MutationVersion) entry.SetTranslation(initial);
+            RegisterRow(entry, kind, context, text, curated);
             _total++;
             if (entry.Displayable) _translated++;
             if (entry.Refined) _refined++;
@@ -136,6 +141,9 @@ internal sealed partial class TranslationProgressTracker : IDisposable
 
     private void OnPublication(CacheTranslationPublication publication)
     {
+        // The cache notifies after releasing its own gate. Take a reference
+        // to the accepted value before entering the progress lock.
+        var text = publication.IsDisplayable ? _cache.PublishedText(publication.Key) : null;
         lock (_gate)
         {
             if (_disposed || publication.MutationVersion <= _observation.MutationVersion) return;
@@ -143,6 +151,7 @@ internal sealed partial class TranslationProgressTracker : IDisposable
             if (publication.MutationVersion <= entry.MutationVersion) return;
             entry.MutationVersion = publication.MutationVersion;
             if (entry.Curated) return;
+            entry.SetTranslation(text);
             if (entry.Known)
             {
                 if (entry.Displayable) _translated--;
@@ -174,6 +183,9 @@ internal sealed partial class TranslationProgressTracker : IDisposable
         lock (_gate)
         {
             if (_disposed) return;
+            foreach (var (layer,state) in _layers)
+                foreach (var chapter in state.Active.ToArray())
+                    EndChapter(layer,chapter.Number,cancelled:true);
             _disposed = true;
             _stoppedAt = _timeProvider.GetTimestamp();
         }

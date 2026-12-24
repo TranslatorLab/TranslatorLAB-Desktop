@@ -30,6 +30,7 @@ internal sealed partial class TranslationCoordinator
         ChapterSubmit? submit = null, GroupSubmit? submitGroup = null, RollingSubmit? rolling = null,
         CatalogSourceBatchIndex? catalogIndex = null, CancellationToken catalogToken = default)
     {
+        IndexRuntimeUiTemplates(entries,engine,catalogToken);
         var provider = _provider is ResilientTranslationProvider wrapped ? wrapped.Inner : _provider;
         _localChapter = submit == null ? provider as OfflineTranslationProvider : null;
         _submitChapter = submit ?? (provider switch
@@ -144,7 +145,7 @@ internal sealed partial class TranslationCoordinator
 
     private Task DrainChapterRoute()
     {
-        lock (_chapterRouteGate) return _chapterRoute;
+        lock (_chapterRouteGate) return _manualRetry == null ? _chapterRoute : Task.WhenAll(_chapterRoute, _manualRetry.Task);
     }
 
     private sealed record ChapterLine(CatalogEntry Entry, string Source, ProtectedText Protected,
@@ -329,9 +330,10 @@ internal sealed partial class TranslationCoordinator
     }
 
     private async Task<bool> SubmitChapterAsync(int number, CancellationToken token,
-        Action<OfflineChapterFailure>? chapterFailed)
+        Action<OfflineChapterFailure>? chapterFailed, string? retryLayer = null)
     {
         var layer = NativeIdentityContext("dialogue");
+        if (retryLayer != null && layer != retryLayer) return false;
         var began = false;
         var terminal = false;
         try
@@ -350,7 +352,9 @@ internal sealed partial class TranslationCoordinator
             // Give the completed ring a paint frame before the next resets it.
             var delay = CanGroupLocalWork ? 0 : 250 - (Environment.TickCount64 - _lastChapterFinished);
             if (delay > 0) await Task.Delay((int)delay, token).ConfigureAwait(false);
-            if (_speakerLabels.Count!=0 && CanGroupLocalWork)
+            // A manual retry may use accepted speaker terms but must never
+            // submit extra jobs or translate anything outside the selected chapter.
+            if (retryLayer == null && _speakerLabels.Count!=0 && CanGroupLocalWork)
             {
                 await WarmLiveSpeakersAsync([number],layer,token).ConfigureAwait(false);
                 if (layer!=NativeIdentityContext("dialogue")) return false;
@@ -358,13 +362,19 @@ internal sealed partial class TranslationCoordinator
             var lines = MaskChapter(chapter);
             var total = lines.Length;
             began = true;
-            _progress.BeginChapter(layer, number, focused:Volatile.Read(ref _runningChapter) is null);
+            _progress.BeginChapter(layer, number, focused:retryLayer != null || Volatile.Read(ref _runningChapter) is null);
             ChapterProgress.Write(_chapterDirectory, 0, total);
             StatusChanged?.Invoke($"正在整章翻译第 {number + 1}/{_chapters.Count} 章，共 {total} 行。");
+            int observed = 0;
             void Progress(int done)
             {
                 if (!token.IsCancellationRequested && done >= 0 && done <= total)
                 {
+                    if (retryLayer != null && done > observed)
+                    {
+                        observed = done;
+                        Interlocked.Increment(ref _offlineGenerationVersion);
+                    }
                     _progress.ChapterWatermark(layer, number, done);
                     if (done < total) ChapterProgress.Write(_chapterDirectory, done, total);
                 }

@@ -32,7 +32,7 @@ internal sealed partial class TranslationCoordinator
             var location = LocationCodes.Create(masked, _settings.SourceLanguage);
             var input = location?.Masked ?? masked;
             if (input.Length > 1000) continue;
-            var kind = row.Entry.Kind is "dialogue" or "menu" or "name" ? row.Entry.Kind : "ui";
+            var kind = CatalogSchedule.Role(row.Entry);
             texts.Add(input);
             contexts.Add(new(Kind:kind));
             slots.Add((i, location, visible, row.Masked[..start], row.Masked[end..]));

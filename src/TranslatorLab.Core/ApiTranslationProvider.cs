@@ -24,23 +24,27 @@ internal sealed class ApiTranslationProvider(ITextAdapter adapter) : ITranslatio
             // original positions. Only visible fragments cross the API boundary.
             if (items.Select(i=>i.Id).Distinct(StringComparer.Ordinal).Count()!=items.Count)
                 throw new InvalidDataException("API duplicate request ids.");
-            var plans=items.Select(item=>OfflineTextPlan.Create([item],
-                sourceLanguage:settings.SourceLanguage,targetLanguage:settings.TargetLanguage)).ToArray();
-            var texts=plans.SelectMany(p=>p.Texts).ToArray();
-            var terms=string.Join("\n",items.Select(i=>i.GameContext?.Terms)
-                .Where(s=>!string.IsNullOrWhiteSpace(s)).Distinct(StringComparer.Ordinal));
-            // A single protected string can have several visible spans. Legacy
-            // string-only exporters can carry opaque delimiters in that one call.
-            var output=items.Count==1 && texts.Length>1 && adapter is not IGroupedTextAdapter
-                ? await SendProtectedStringAsync(texts,settings,token).ConfigureAwait(false)
-                : await SendGroupAsync(texts,terms,settings,token).ConfigureAwait(false);
             var results=new Dictionary<string,string>(StringComparer.Ordinal);
-            var offset=0;
-            foreach(var plan in plans)
+            foreach(var batch in CatalogSchedule.Requests(items))
             {
-                var end=offset+plan.Texts.Count;
-                foreach(var (key,value) in plan.Restore(output[offset..end]))results.Add(key,value);
-                offset=end;
+                token.ThrowIfCancellationRequested();
+                var plans=batch.Select(item=>OfflineTextPlan.Create([item],
+                    sourceLanguage:settings.SourceLanguage,targetLanguage:settings.TargetLanguage)).ToArray();
+                var texts=plans.SelectMany(p=>p.Texts).ToArray();
+                var terms=string.Join("\n",batch.Select(i=>i.GameContext?.Terms)
+                    .Where(s=>!string.IsNullOrWhiteSpace(s)).Distinct(StringComparer.Ordinal));
+                // A single protected string can have several visible spans. Legacy
+                // string-only exporters can carry opaque delimiters in that one call.
+                var output=plans.Length==1 && texts.Length>1 && adapter is not IGroupedTextAdapter
+                    ? await SendProtectedStringAsync(texts,settings,token).ConfigureAwait(false)
+                    : await SendGroupAsync(texts,terms,settings,token,CatalogSchedule.Role(batch.Key)).ConfigureAwait(false);
+                var offset=0;
+                foreach(var plan in plans)
+                {
+                    var end=offset+plan.Texts.Count;
+                    foreach(var (key,value) in plan.Restore(output[offset..end]))results.Add(key,value);
+                    offset=end;
+                }
             }
             return results;
         }
@@ -77,14 +81,14 @@ internal sealed class ApiTranslationProvider(ITextAdapter adapter) : ITranslatio
     }
 
     private async Task<string[]> SendGroupAsync(IReadOnlyList<string> texts,string terms,
-        AppSettings settings,CancellationToken token)
+        AppSettings settings,CancellationToken token,string kind="story")
     {
         token.ThrowIfCancellationRequested();
         if (texts.Count==0) return [];
         if (texts.Any(t=>string.IsNullOrWhiteSpace(t) || t.Contains('\0')))
             throw new InvalidDataException("API invalid source line.");
         if (texts.Count==1 && (adapter is not IGroupedTextAdapter ||
-            string.IsNullOrEmpty(terms) && texts[0].Length<=16000 && !Variables.IsMatch(texts[0])))
+            (kind is "ui" or "story") && string.IsNullOrEmpty(terms) && texts[0].Length<=16000 && !Variables.IsMatch(texts[0])))
         {
             var single=await adapter.TranslateAsync(texts[0],settings.SourceLanguage,settings.TargetLanguage,token).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
@@ -92,7 +96,7 @@ internal sealed class ApiTranslationProvider(ITextAdapter adapter) : ITranslatio
         }
         if(adapter is not IGroupedTextAdapter grouped)
             throw new InvalidOperationException("API adapter cannot translate an ordered group in one request.");
-        var data=JsonSerializer.Serialize(new { terms, lines=texts.Select((text,i)=>new { id=i+1,text }) },Wire);
+        var data=JsonSerializer.Serialize(new { kind, terms, lines=texts.Select((text,i)=>new { id=i+1,text }) },Wire);
         var response=await grouped.TranslateGroupAsync(data,settings.SourceLanguage,settings.TargetLanguage,token).ConfigureAwait(false);
         token.ThrowIfCancellationRequested();
         using var parsed=JsonDocument.Parse(response,new JsonDocumentOptions {MaxDepth=4});

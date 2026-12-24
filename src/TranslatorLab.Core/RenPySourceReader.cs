@@ -45,6 +45,7 @@ internal static partial class RenPySourceReader
     }
 
     private static readonly Regex InitScreen = Pattern(@"init +(?:-?\d+ +)?(?<header>screen +.+:)");
+    private static readonly Regex PlainInit = Pattern(@"init(?: +-?[0-9]+)? *:");
     private static readonly Regex PythonBlock = Pattern(@"(?:init(?: +-?\d+)? +)?python(?: +.*)? *: *(?:#.*)?");
     private static readonly Regex SayTail = Pattern($@"(?: +nointeract)?(?: +id +{Id})?(?: +with +{Id})? *(?:#.*)?");
     private static readonly Regex ChoiceTail = Pattern(@"(?: +if +.+)? *: *(?:#.*)?");
@@ -115,10 +116,13 @@ internal static partial class RenPySourceReader
 
     internal static int Scan(Func<string?> readLine,string context,CancellationToken token,
         Action<string,string,string,int> emit,Action<string,int>? emitSystemButton=null,
-        Action<int>? enterLabel=null, bool includeCharacterNames=false)
+        Action<int>? enterLabel=null, bool includeCharacterNames=false,
+        CharacterDefinitions? characterScope=null, string characterSource="", int characterOffset=0)
     {
         int skipped=0;
-        int block=-1,screen=-1;
+        HashSet<string>? sayLabels = null;
+        int block=-1,screen=-1,initIndent=-1;
+        int initPythonIndent=-1;
         bool story=false,imageBlock=false;
         bool python=false,systemScreen=false;
         var modes=new Stack<(int Indent,string Separator)>();
@@ -127,12 +131,19 @@ internal static partial class RenPySourceReader
         {
             var (n,indent,line,strings)=statement;
             if(line.Length==0){skipped++;continue;}
+            if (indent == 0) initIndent = PlainInit.IsMatch(line) ? 0 : -1;
+            else if (initIndent == 0) initIndent = indent;
             while(modes.Peek().Indent>indent)modes.Pop();
             void ReadCalls(bool only=false)=>ReadMarked(statement,token,
                 (text,at)=>emit(text,"ui",context,at),only,(text,at)=>emit(text,"dialogue",context,at));
             if(block>=0 && indent>block)
             {
-                if(python)ReadCalls();
+                if(python)
+                {
+                    if (initPythonIndent == 0) initPythonIndent = indent;
+                    if (initPythonIndent == indent) ReadInitCharacter(statement,emit);
+                    ReadCalls();
+                }
                 else if(imageBlock && line.StartsWith("Text(",StringComparison.Ordinal))ReadCalls(true);
                 continue;
             }
@@ -141,13 +152,30 @@ internal static partial class RenPySourceReader
             if(line.StartsWith("init ",StringComparison.Ordinal) && InitScreen.Match(line) is {Success:true} init)
                 line=init.Groups["header"].Value;
             python=PythonBlock.IsMatch(line);
-            if (includeCharacterNames && line.StartsWith("define ", StringComparison.Ordinal)
-                && ReadCharacterDefinition(statement, emit)) continue;
+            initPythonIndent = includeCharacterNames && python && indent == 0 && PlainInitPython.IsMatch(line) ? 0 : -1;
+            if (includeCharacterNames && (line.StartsWith("define ", StringComparison.Ordinal) ||
+                line.StartsWith("default ",StringComparison.Ordinal) ||
+                story && screen < 0 && line.StartsWith("$ ",StringComparison.Ordinal)))
+            {
+                bool plain = indent == 0 || initIndent > 0 && indent == initIndent;
+                bool define = line.StartsWith("define ",StringComparison.Ordinal);
+                var declaration = statement with
+                {
+                    Indent = plain || story && screen < 0 ? 0 : indent,
+                    Code = define ? line : "define" + line[line.IndexOf(' ')..]
+                };
+                if (characterScope != null && declaration.Indent == 0)
+                    InspectCharacterDefinition(declaration,characterScope,characterSource,$"line:{characterOffset + n}",
+                        !plain || !define,bind:plain && !line.StartsWith('$'));
+                if (ReadCharacterDefinition(declaration, emit, !plain || !define)) continue;
+            }
             if(line.StartsWith('$') || line.StartsWith("define ",StringComparison.Ordinal) ||
                 line.StartsWith("default ",StringComparison.Ordinal))
                 ReadCalls();
             if(line.Length>16384){skipped++;continue;}
             if(indent<=screen)screen=-1;
+            if (includeCharacterNames && characterScope != null && strings.Count != 0)
+                TrackScreenAlternatives(statement, screen >= 0, story, characterScope, characterSource, characterOffset, token);
             // Ren'Py labels may fall through to statements at the very same
             // indentation. A nested label need not end the enclosing story.
             if(story && indent==0 && (line.StartsWith("screen ",StringComparison.Ordinal) ||
@@ -272,6 +300,11 @@ internal static partial class RenPySourceReader
                 DecodeMarked(literal.Body) is { } decoded)
                 literal=literal with {Body=decoded,Raw=true};
             Emit(literal,kind,n,button);
+            if (includeCharacterNames && story && kind == "dialogue" && actor == "\"\"" &&
+                strings[0] is { Raw:false, Triple:false } who && who.Offset == m.Groups["actor"].Index &&
+                DisplaySpeaker(DecodeMarked(who.Body),characterScope,characterSource,characterOffset+n) is { } speakerLabel &&
+                (sayLabels ??= new(StringComparer.Ordinal)).Add(speakerLabel))
+                emit(speakerLabel,"name","character-display",n);
         }
         return skipped;
 

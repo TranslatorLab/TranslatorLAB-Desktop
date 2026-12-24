@@ -82,6 +82,7 @@ public partial class MainWindow
     private async Task StopAllOfflineAsync()
     {
         if (_allOfflineCancellation is not { } cancellation || _allOfflineTask is not { } task) return;
+        if (_retryRuntime != null && _queuedSession?.Runtime == _retryRuntime) _chapterRetryCancellation?.Cancel();
         if (!cancellation.IsCancellationRequested)
         {
             _ = cancellation.CancelAsync().ContinueWith(t => { _ = t.Exception; }, CancellationToken.None,
@@ -170,6 +171,8 @@ public partial class MainWindow
 
     private async Task<IOfflineProjectSession> OpenQueuedProjectAsync(GameProject project, CancellationToken token)
     {
+        if (_retryProjectId == project.Id && _chapterRetryTask is { } retryTask)
+            await retryTask.WaitAsync(token);
         // Detect foreground startup BEFORE acquiring the library writer lease.
         while (_preparingHy || _runningProjectId == project.Id && _uiState is RuntimeUiState.Starting or RuntimeUiState.Stopping)
             await Task.Delay(100,token);
@@ -215,12 +218,20 @@ public partial class MainWindow
         internal bool Foreground { get; set; } = shared;
         public bool OwnerStopping { get; set; }
         private bool _attached;
-        public OfflineTranslationSnapshot Progress => runtime.OfflineProgressSnapshot;
+        public OfflineTranslationSnapshot Progress
+        {
+            get
+            {
+                var progress = runtime.OfflineProgressSnapshot;
+                return owner._retryRuntime == runtime && owner._chapterRetryTask is { IsCompleted: false }
+                    ? progress with { Enabled = true, WasCancelled = false, IsFinished = false, HasError = false } : progress;
+            }
+        }
         public int CachedLines => runtime.ActivitySnapshot.Catalog.Cached;
         public void Attach()
         {
-            if (Foreground) runtime.SetOfflineTranslationEnabled(true);
-            else if (!runtime.TryStartBackgroundWork()) throw new InvalidOperationException(owner.UiText("需要处理"));
+            runtime.SetQueuedTranslationEnabled(true);
+            if (!Foreground && !runtime.TryStartBackgroundWork()) throw new InvalidOperationException(owner.UiText("需要处理"));
             owner._queuedSession = this;
             _attached = true;
             if (owner._selectedProject?.Id == project.Id)
@@ -234,7 +245,9 @@ public partial class MainWindow
             owner._manuallyPaused = false;
             if (OwnerStopping) return;
             var key = project.Id+"|"+project.SourceLanguage+"|"+project.TargetLanguage;
-            owner._progressHistory[key] = new(runtime.ProgressSnapshot, Progress.Failure, owner._queuedRetry, runtime.TranslationGroups);
+            owner._progressHistory[key] = new(runtime.ProgressSnapshot, Progress.Failure, owner._queuedRetry,
+                runtime.TranslationGroups, runtime.TranslationDetails);
+            owner.TrimDetailHistory(key);
             while (owner._progressHistory.Count > 16)
                 owner._progressHistory.Remove(owner._progressHistory.Keys.First(k=>k!=key && k!=owner._progressOwnerKey));
         }

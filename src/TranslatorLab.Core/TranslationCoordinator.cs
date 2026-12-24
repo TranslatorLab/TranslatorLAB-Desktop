@@ -636,7 +636,8 @@ internal sealed partial class TranslationCoordinator : IAsyncDisposable
                 context,
                 sourceText,
                 out var cached)
-            || TryAdapterDraft(kind, context, sourceText, out cached))
+            || TryAdapterDraft(kind, context, sourceText, out cached)
+            || TryReuseRuntimeUi(kind, context, sourceText, admissionCancellationToken, out cached))
         {
             Interlocked.Increment(ref _cacheHits);
             if (cached.Quality >= RequiredResultQuality)
@@ -1443,7 +1444,11 @@ internal sealed partial class TranslationCoordinator : IAsyncDisposable
                         continue;
                     }
 
-                    if (queued.FocusGeneration != firstItem.FocusGeneration)
+                    // Existing deferred admission preserves FIFO and focus
+                    // priority while keeping independent game roles separate.
+                    if (queued.FocusGeneration != firstItem.FocusGeneration
+                        || queued.Item.Kind != firstItem.Item.Kind
+                        || ProviderKind(queued.Item) != ProviderKind(firstItem.Item))
                     {
                         deferredItem = queued;
                         break;
@@ -3018,9 +3023,14 @@ internal sealed partial class TranslationCoordinator : IAsyncDisposable
         return items.Select(item => item with { Context = prefix + "\n" + item.Context }).ToArray();
     }
 
+    // Some database fields called "name" are actually objects or assets.
+    // Preserve their cache key and change only the role sent to the provider.
+    private static string ProviderKind(PendingItem item) =>
+        item.Kind == "name" && item.CatalogContext?.Kind == "other" ? "other" : item.Kind;
+
     private TranslationRequestItem ToProviderItem(ProtectedPendingItem value) => new(
         value.Id,
-        value.Item.Kind,
+        ProviderKind(value.Item),
         value.Protected.Text,
         value.Item.Context,
         value.Item.SpeakerKey,
