@@ -3793,6 +3793,13 @@ internal sealed class GameTextCatalogScanner
         // each code verbatim in the catalog key and in the translation request.
         if ((rpgMakerEvent && !IsStructurallyValidText(normalized))
             || !IsPlayerVisibleCandidate(rpgMakerEvent ? RpgMakerTextSyntax.EventVisibilityText(normalized) : normalized)
+                // System.terms.params is a table of displayed attributes.
+                // Preserve abbreviated labels without accepting identifiers
+                // such as store.player in arbitrary script or JSON fields.
+                && !(kind == "ui" && string.Equals(context,"System:terms",StringComparison.OrdinalIgnoreCase)
+                    && node.StartsWith("$.terms.params[",StringComparison.Ordinal)
+                    && Regex.IsMatch(normalized,@"\A[A-Z]\.[A-Z][a-z]{1,16}\z",RegexOptions.CultureInvariant)
+                    && !TechnicalFileExtensions.Contains(Path.GetExtension(normalized)))
                 && !(renPyDisplay && IsStructurallyValidText(normalized) && RenPySourceReader.VisibleDisplayException(kind,normalized))
                 && !(kind=="name" && context=="character-display" && RenPySourceReader.IsDisplayNameException(normalized)))
         {

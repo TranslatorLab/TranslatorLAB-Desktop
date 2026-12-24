@@ -15,7 +15,7 @@ public sealed class RpgMakerCatalogFilteringTests
         fixture.Write(prefix + "System.json", """
             {
               "terms":{
-                "params":["Max Health","Magic Defense"],
+                "params":["Max Health","Magic Defense","M.Attack","M.Defense","store.player","S.Png"],
                 "basic":["Health Points"],
                 "commands":["Use Magic"],
                 "messages":{"actorDamage":"%1 lost %2 points.","saveMessage":"Choose a save slot."}
@@ -34,7 +34,10 @@ public sealed class RpgMakerCatalogFilteringTests
 
         var entries = new GameTextCatalogScanner().ScanDirectory(fixture.Path, Engine(mz));
         var system = entries.Where(e => e.Source == prefix + "System.json").ToArray();
-        Assert.Equal(11, system.Length);
+        Assert.Equal(13, system.Length);
+        Assert.Contains(system, e => e.Text=="M.Attack");
+        Assert.Contains(system, e => e.Text=="M.Defense");
+        Assert.DoesNotContain(system, e => e.Text is "store.player" or "S.Png");
         Assert.All(system, entry =>
         {
             Assert.Equal("ui", entry.Kind);
