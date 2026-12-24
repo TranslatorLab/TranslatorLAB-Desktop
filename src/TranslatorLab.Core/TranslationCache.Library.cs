@@ -144,19 +144,29 @@ internal sealed partial class TranslationCache
                     && _sharedUi.TryAdd(ui, translated)) { _mutationVersion++; _contentRevision++; }
             }
         }
+        // Historical snapshots stay read-only. An old draft echo must not
+        // hide a usable earlier spelling in the same source language layer.
+        bool TryCandidate(string candidate, out string value)
+        {
+            if (!_memory.Entries.TryGetValue(candidate, out value!)) return false;
+            return kind != "name"
+                || _memory.Qualities.GetValueOrDefault(candidate, TranslationResultQuality.CodexFinal)
+                    != TranslationResultQuality.MachineDraft
+                || !HasDefiniteDraftError(source, target, kind, text, value);
+        }
         // Older Ren'Py sessions ran on our synthetic destination layer. Translate
         // only that wrapper back to the same source layer; never strip speaker,
         // menu identity, engine language, interpolation or control-code scope.
-        if (!_memory.Entries.TryGetValue(key, out var value))
+        if (!TryCandidate(key, out var value))
         {
             if (_formerLayer == null || !RenPyNativeLanguageContext.TryRead(context, out var layer, out var inner)
                 || layer != _libraryLayer) return false;
             var prior = Key(source, target, kind, RenPyNativeLanguageContext.Scope(_formerLayer, inner), text);
-            if (!_memory.Entries.TryGetValue(prior, out value))
+            if (!TryCandidate(prior, out value))
             {
                 if (layer != "") return false;
                 prior = Key(source, target, kind, inner, text);
-                if (!_memory.Entries.TryGetValue(prior, out value)) return false;
+                if (!TryCandidate(prior, out value)) return false;
             }
             key = prior;
         }

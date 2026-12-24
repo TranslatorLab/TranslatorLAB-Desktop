@@ -9,6 +9,10 @@ internal sealed partial class TranslationCache
     internal static bool HasDefiniteDraftError(string sourceLanguage, string targetLanguage,
         string kind, string source, string translation, string? previous = null)
     {
+        // Keep current publication, inherited rows and backed-up draft
+        // repairs aligned. Human edits may intentionally retain a spelling.
+        if (kind == "name" && SpeakerNamePolicy.ChineseTarget(sourceLanguage, targetLanguage))
+            return SpeakerNamePolicy.IsUntranslated(source, translation, targetLanguage);
         if (sourceLanguage is "en" or "auto" && targetLanguage is "zh-CN" or "zh-TW"
             && kind == "dialogue" && source is { Length: >= 11 and <= 1200 }
             && translation is { Length: > 0 and <= 2400 }

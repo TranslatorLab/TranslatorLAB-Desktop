@@ -68,7 +68,20 @@ internal sealed partial class TranslationCoordinator
             .ToDictionary(g => g.Key, g => g.ToArray(),StringComparer.Ordinal);
         var separate = new List<(CatalogEntry Entry,GameTranslationContext Context)>();
         var initialLayer = NativeIdentityContext("name");
-        var jobs = aliases.Values.Select(group => group[0]).Chunk(batchSize).Select(g => new GroupJob(-1,g));
+        // A name and its thoughts label may be in different parallel batches.
+        // Defer only an exact possessive with a known, independent owner.
+        var thoughts = new Dictionary<string,string>(StringComparer.Ordinal);
+        if (SpeakerNamePolicy.ChineseTarget(_settings.SourceLanguage, _settings.TargetLanguage))
+        {
+            foreach (var (key, group) in aliases)
+            {
+                if (SpeakerNamePolicy.ThoughtOwner(group[0].Entry.Text) is not { } owner) continue;
+                if (aliases.ContainsKey(owner.ToUpperInvariant()) || ChapterHit("name",initialLayer,owner,out _))
+                    thoughts.Add(key,owner);
+            }
+        }
+        var jobs = aliases.Where(pair => !thoughts.ContainsKey(pair.Key))
+            .Select(pair => pair.Value[0]).Chunk(batchSize).Select(g => new GroupJob(-1,g));
         await RunGroupsAsync(jobs,live,(number,items) =>
         {
             var expanded = new List<CatalogEntry>();
@@ -95,6 +108,37 @@ internal sealed partial class TranslationCoordinator
             }
             finished(-1,expanded);
         },token,yieldAdmission:yieldAdmission).ConfigureAwait(false);
+        if (thoughts.Count > 0 && initialLayer == NativeIdentityContext("name") && yieldAdmission?.Invoke()!=true)
+        {
+            var resolved = new List<CatalogEntry>();
+            var changed = false;
+            lock (_focusScheduleGate)
+            {
+                if (initialLayer != NativeIdentityContext("name")) return;
+                foreach (var (key, owner) in thoughts)
+                foreach (var row in aliases[key])
+                {
+                    token.ThrowIfCancellationRequested();
+                    var entry = row.Entry;
+                    if (ChapterHit("name",initialLayer,owner,out var translated)
+                        && TranslationCache.SimpleLabel(translated.Text))
+                    {
+                        var value = translated.Text + (_settings.TargetLanguage=="zh-TW" ? "的內心獨白" : "的内心独白");
+                        var result = _cache.Publish(_settings.SourceLanguage,_settings.TargetLanguage,
+                            "name",initialLayer,entry.Text,value,TranslationResultQuality.MachineDraft,false);
+                        if (result.TextChanged)
+                        {
+                            changed = true;
+                            Interlocked.Increment(ref _translated);
+                        }
+                    }
+                    if (ChapterHit("name",initialLayer,entry.Text,out _)) resolved.Add(entry);
+                    else separate.Add(row);
+                }
+            }
+            if (changed) ScheduleCacheSave();
+            if (resolved.Count > 0) finished(-1,resolved);
+        }
         if (separate.Count > 0 && initialLayer == NativeIdentityContext("name"))
             await RunGroupsAsync(separate.Chunk(24).Select(batch => new GroupJob(-1,batch)),
                 live, finished, token).ConfigureAwait(false);

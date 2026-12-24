@@ -319,6 +319,8 @@ def game_prompt(text, context, source_language='auto', target_language='zh-CN'):
             or re.fullmatch(r'[A-Za-z_][A-Za-z0-9_-]{0,63}', native) is None):
         context.pop('native_language', None)
     if context.get('kind') == 'name':
+        if target_language in ('zh-CN','zh-TW') and source_language in ('en','auto'):
+            return '将角色名翻译为'+LANGUAGES[target_language]+'，人名用汉字音译，称呼按身份意译。只输出译名。\n'+text
         return ('只将这个角色名译为' + LANGUAGES[target_language] +
                 '，只输出姓名。不要附带对白、冒号或解释。不确定时保留原名。\n' + text)
     reference = json.dumps(context, ensure_ascii=False, separators=(',', ':'))
@@ -870,7 +872,7 @@ def copied_action(src,value):
     return prefix==rendered and not re.search(r'[\u3400-\u9fff]',prefix)
 
 
-def chapter_grammar(texts, bounded=False, refs=None, chinese=False):
+def chapter_grammar(texts, bounded=False, refs=None, chinese=False, speaker_rows=None):
     # A single deterministic path for the IDs. Do not generate alternatives
     # over all possible rows or repeat an unbounded "ID | any contents" rule.
     # Only numeric IDs and already validated masks enter the grammar.
@@ -887,7 +889,9 @@ def chapter_grammar(texts, bounded=False, refs=None, chinese=False):
             continue
         pieces = ['"'+prefix+'"']
         tags = _CHAPTER_TAG.findall(src)
-        if tags:
+        if speaker_rows and i-1 in speaker_rows and not tags:
+            pieces.append('speaker')
+        elif tags:
             # A free span excludes brackets, so a marker cannot be consumed
             # twice or skipped. Keep adjacent formatting markers adjacent.
             spans = _CHAPTER_TAG.split(src)
@@ -916,6 +920,10 @@ def chapter_grammar(texts, bounded=False, refs=None, chinese=False):
             +r'body ::= [^\x00-\x1f\x7f-\x9f\u2028\u2029\x5b\x5d\x7b\x7d|｜]+'+'\n'
             +r'span ::= [^\x00-\x1f\x7f-\x9f\u2028\u2029\x5b\x5d\x7b\x7d|｜]*'+'\n')
 
+    if speaker_rows:
+        # A name box has no room for an echoed source, arrow or explanation.
+        # Only ordinary Latin labels use this rule. IDs and masks stay free.
+        grammar+=r'speaker ::= [\u3400-\u9fff] [\u3400-\u9fff·・]*'+'\n'
     if chinese:
         grammar+=r'onset ::= [^\x00-\x1f\x7f-\x9f\u2028\u2029\x5b\x5d\x7b\x7d|｜#A-Za-z]'+'\n'
     if chinese or bounded:
@@ -1510,6 +1518,12 @@ _BATCH_MARKER = re.compile(r'ZXV[A-Z]|QX[0-9]+|__RPT_[0-9]+__|\[V[0-9]+\]|⟦[0-
 def game_batch_prompt(texts, contexts, source, target, retry=False):
     kinds = {ctx['kind'] for ctx in contexts}
     hint = _BATCH_HINTS.get(next(iter(kinds)), '') if len(kinds) == 1 else ''
+    if kinds == {'name'} and target in ('zh-CN','zh-TW') and source in ('auto','en'):
+        direction = ('请把以下游戏角色名翻译成'+LANGUAGES[target]+'。外国人名用汉字音译，称呼和匿名角色按身份意译，'
+                     'Thoughts 表示内心独白。每行保留编号和竖线，只输出中文译名，不要重复原文或解释。')
+        if retry:
+            direction = '把每个名字都译成'+LANGUAGES[target]+'，逐行只输出编号、竖线和汉字译名。匿名角色按身份翻译。'
+        return '\n'.join([direction, *('%03d|%s' % (n,t) for n,t in enumerate(texts,1))])
     if kinds == {'choice'} and not retry:
         hint = '将以下对话选项翻译为'+LANGUAGES[target]+'，只输出译文。'+hint
     direction = hint + (('→ '+target) if retry else (LANGUAGES[target]+'：'))
@@ -1526,7 +1540,24 @@ def copied_choice(text, value):
                         'stay','continue','cancel','ask','skip','do nothing','try again'} and original==action(value)
 
 
-def game_batch_rows(raw, texts, contexts, target, isolate_ui=False):
+def _speaker_needs_han(text):
+    visible = _BATCH_MARKER.sub('', text).strip()
+    return (not re.search(r'[\u3400-\u9fff]', visible)
+            and re.search('[A-Za-z]{2}', visible) is not None
+            and not _speaker_code(visible))
+
+
+def _speaker_code(value):
+    return re.fullmatch(r"(?:[A-Za-z]|[A-Za-z]{2}[-_]?[0-9]+|[A-Z]\.(?:[A-Z]\.)+|NPC|MC|PC|AI|TV|DJ|CEO|VIP|FBI|CIA|GPS|USA|UK|UFO|ID)(?:[ -]?#?[0-9]+)?",value) is not None
+
+
+def _speaker_rows(texts,contexts):
+    return {i for i,(s,c) in enumerate(zip(texts,contexts))
+            if c['kind']=='name' and _speaker_needs_han(s) and len(s)<=96
+            and re.fullmatch(r"[A-Za-z][A-Za-z .’'_-]*",s) and not _BATCH_MARKER.search(s)}
+
+
+def game_batch_rows(raw, texts, contexts, target, isolate_ui=False, source='auto'):
     lines = raw.strip().splitlines()
     if len(lines)!=len(texts) or len(contexts)!=len(texts):
         raise ValueError('INVALID_OUTPUT')
@@ -1542,6 +1573,11 @@ def game_batch_rows(raw, texts, contexts, target, isolate_ui=False):
             raise ValueError('INVALID_OUTPUT')
         value = match[2].strip()
         kind = context['kind']
+        speaker = kind=='name' and source in ('en','auto') and target in ('zh-CN','zh-TW')
+        if speaker and value.startswith(text):
+            suffix=value[len(text):].strip()
+            if suffix.startswith(('→','->','=>')):
+                value=suffix[1 if suffix[0]=='→' else 2:].strip()
         error = None
         if (not value or len(value)>8000 or '\0' in value
                 or isolate_ui and _CHAPTER_CONTROL.search(line)
@@ -1551,6 +1587,10 @@ def game_batch_rows(raw, texts, contexts, target, isolate_ui=False):
                 or prompt_boundary_mismatch(text,value) or label_leak(text,value,kind)
                 or value.startswith('{"previous":') and not text.startswith('{"previous":')):
             error = 'INVALID_OUTPUT'
+        elif speaker:
+            value = _speaker_translation(text,value,target)
+            if not value:
+                error = 'TARGET_LANGUAGE'
         elif (target_script_mismatch(text,value,target,kind)
                 or target in ('zh-CN','zh-TW') and kind in ('menu','ui','choice')
                 and (copied_action(text,value) or kind=='choice' and copied_choice(text,value))):
@@ -1582,6 +1622,36 @@ _ANONYMOUS_ZH = {
 }
 
 
+_SPEAKER_ROLES = {
+    'dad':('爸爸','爸爸'), 'mom':('妈妈','媽媽'), 'mum':('妈妈','媽媽'),
+    'father':('父亲','父親'), 'mother':('母亲','母親'), 'auntie':('阿姨','阿姨'),
+    'narrator':('旁白','旁白'), 'storyteller':('讲述者','講述者'),
+    'thoughts':('内心独白','內心獨白'), 'unknown':('未知人物','未知人物'),
+    'officer':('警官','警官'), 'waiter':('服务员','服務生'), 'chef':('厨师','廚師'),
+    'jock':('运动员','運動員'), 'girl':('女孩','女孩'), 'boy':('男孩','男孩'),
+    'guy':('男人','男人'), 'guard':('守卫','守衛'), 'stranger':('陌生人','陌生人'),
+}
+
+
+def _speaker_translation(text,value,target):
+    if _speaker_code(text):
+        return text
+    # Apply only to the whole display label, including its exact number.
+    role=re.fullmatch(r'([A-Za-z]+)([ ]*#?[0-9]+)?',text)
+    if role:
+        key=role[1].casefold()
+        fixed=_ANONYMOUS_ZH[target].get(key)
+        if key in _SPEAKER_ROLES:
+            fixed=_SPEAKER_ROLES[key][target=='zh-TW']
+        if fixed:
+            return fixed+(role[2] or '')
+    if _speaker_needs_han(text) and not re.search(r'[\u3400-\u9fff]',value):
+        return None
+    if re.search(r'→|->|=>',value) and not re.search(r'→|->|=>',text):
+        return None
+    return value
+
+
 def translate_game_batch(backend, texts, contexts, source, target, event, stream=None, report=None, isolate_ui=False):
     if (not contexts or len(texts)!=len(contexts) or not 0<len(texts)<=256
             or any(not isinstance(t,str) or not t.strip() or len(t)>1000 or len(t.splitlines())>1
@@ -1597,19 +1667,15 @@ def translate_game_batch(backend, texts, contexts, source, target, event, stream
         if isolate_ui:
             # The same literal mask constraints as story dialogue apply to an
             # intact UI string. No player text is interpolated into the grammar.
-            grammar=chapter_grammar(texts,False,None,target in ('zh-CN','zh-TW'))
+            speakers = _speaker_rows(texts,contexts) if source in ('en','auto') and target in ('zh-CN','zh-TW') else None
+            grammar=chapter_grammar(texts,False,None,target in ('zh-CN','zh-TW'),speakers)
             prompt = ChapterPrompt(prompt,grammar,'\n'.join(texts))
             prompt.retry = bool(attempt)
         try:
             raw = (stream or chapter_stream)(backend,prompt,len(texts),event,report or (lambda _done: None))
             if event.is_set():
                 raise TranslationCancelled()
-            values = game_batch_rows(raw,texts,contexts,target,isolate_ui)
-            if source in ('en','auto') and target in _ANONYMOUS_ZH:
-                names = _ANONYMOUS_ZH[target]
-                for i,(text,ctx) in enumerate(zip(texts,contexts)):
-                    if values[i] and ctx['kind']=='name':
-                        values[i] = names.get(text.strip().casefold(),values[i])
+            values = game_batch_rows(raw,texts,contexts,target,isolate_ui,source)
             if not isolate_ui:
                 return values
             # Never merge from a failed frame. A numbered fragment validated

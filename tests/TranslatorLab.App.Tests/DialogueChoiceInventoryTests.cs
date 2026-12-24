@@ -39,7 +39,9 @@ public sealed class DialogueChoiceInventoryTests
     [InlineData("menu", "No", "否", false)]
     [InlineData("menu", "{b}Refuse{/b} (cost)", "{b}Refuse{/b}（消耗）", true)]
     [InlineData("menu", "Press F", "Press F", false)]
-    [InlineData("name", "Wait", "Wait", false)]
+    // Copied name drafts now have their own check, independent of the menu rule.
+    [InlineData("name", "Wait", "Wait", true)]
+    [InlineData("name", "V", "V", false)]
     [InlineData("ui", "Skip", "Skip", false)]
     public void CheckCopiedMachineChoices(string kind,string source,string translated,bool rejected)
     {

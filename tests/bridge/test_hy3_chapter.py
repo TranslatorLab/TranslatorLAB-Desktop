@@ -310,7 +310,9 @@ class ChapterTransportTests(unittest.TestCase):
         self.assertEqual([],worker.chapter_rows(raw,texts,'ja')[1])
         with self.assertRaisesRegex(ValueError,'TARGET_LANGUAGE'):
             worker.game_batch_rows('001|Enable All',['Enable All'],[{'kind':'menu'}],'zh-TW')
-        self.assertEqual(['Enable All'],worker.game_batch_rows('001|Enable All',['Enable All'],[{'kind':'name'}],'zh-CN'))
+        with self.assertRaisesRegex(ValueError,'TARGET_LANGUAGE'):
+            worker.game_batch_rows('001|Enable All',['Enable All'],[{'kind':'name'}],'zh-CN')
+        self.assertEqual(['MC'],worker.game_batch_rows('001|MC',['MC'],[{'kind':'name'}],'zh-CN'))
 
     def test_copied_paragraph_and_distant_title_references(self):
         paragraph="But you said the train would stop at every station. The sign says otherwise. That means we still need to change trains."

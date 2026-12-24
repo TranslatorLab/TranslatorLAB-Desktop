@@ -133,6 +133,61 @@ public sealed class ChapterSpeakerBatchTests : IAsyncDisposable
         Assert.Equal(3,_groups.Count);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ThoughtsFollowTheSameTranslatedOwnerEvenAcrossBatches(bool live)
+    {
+        var owner=Name("Mira",24);
+        var thought=Name("Mira's thoughts",25,"character-display");
+        var initial=Name("V",26);
+        var inner=Name("V’s Thoughts",27,"character-display");
+        var fillers=Enumerable.Range(1,23).Select(i=>Name("Actor "+i,i)).ToArray();
+        await Run([..fillers,owner,thought,initial,inner,Say("We are here.")],input=>
+        {
+            if(input.Contexts==null) return ["我们到了。"];
+            Assert.DoesNotContain(input.Texts,t=>t.EndsWith("thoughts",StringComparison.OrdinalIgnoreCase));
+            return input.Texts.Select(s=>s switch { "Mira"=>"米拉", "V"=>"V", _=>"演员"+s[6..] }).ToArray();
+        },warm:true,live:live);
+        Assert.Equal("米拉的内心独白",Read(thought));
+        Assert.Equal("V的内心独白",Read(inner));
+        Assert.Single(_finished.Where(x=>x==thought));
+        Assert.Single(_finished.Where(x=>x==inner));
+    }
+
+    [Fact]
+    public async Task PriorManualNameCanSupplyUntranslatedThoughts()
+    {
+        Seed(Name("Mira"),"美拉",quality:TranslationResultQuality.Curated);
+        var thought=Name("Mira's thoughts",context:"character-display");
+        await Run([thought,Say("We are here.")],input=>
+        {
+            Assert.Null(input.Contexts);
+            return ["我们到了。"];
+        },warm:true);
+        Assert.Equal("美拉的内心独白",Read(thought));
+    }
+
+    [Fact]
+    public async Task CopiedNameIsRejectedWithoutDiscardingValidSibling()
+    {
+        _settings.SequentialTranslation=true;
+        var dad=Name("Dad");
+        var good=Name("Mira",2);
+        var requests=0;
+        await Run([dad,good,Say("At the shop.")],input=>
+        {
+            if(input.Contexts==null)return ["在商店里。"];
+            if(++requests==1)return ["Dad","米拉"];
+            Assert.Null(Read(dad));
+            Assert.Equal("米拉",Read(good));
+            Assert.Equal("Dad",Assert.Single(input.Texts));
+            return ["爸爸"];
+        },warm:true);
+        Assert.Equal(2,requests);
+        Assert.Equal("爸爸",Read(dad));
+    }
+
     [Fact]
     public async Task DisplayOnlyAliasesShareANameBatchWithoutBecomingStoryTerms()
     {

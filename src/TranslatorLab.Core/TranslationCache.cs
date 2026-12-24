@@ -97,6 +97,7 @@ internal sealed partial class TranslationCache
         string CanonicalKey,
         string Translation,
         TranslationResultQuality Quality,
+        bool UntranslatedDraft,
         bool IsContextual);
 
     private static readonly JsonSerializerOptions JsonOptions = new()
@@ -1201,6 +1202,8 @@ internal sealed partial class TranslationCache
             var canonical = Key(parts[0], parts[1], parts[2], parts.Length == 5 ? parts[3] : "", parts[^1]);
             candidates.Add(new NameMigrationCandidate(
                 pair.Key, canonical, pair.Value, quality,
+                UntranslatedDraft: quality == TranslationResultQuality.MachineDraft
+                    && HasDefiniteDraftError(parts[0], parts[1], parts[2], parts[^1], pair.Value),
                 IsContextual: parts.Length == 5 && pair.Key != canonical));
         }
 
@@ -1219,6 +1222,9 @@ internal sealed partial class TranslationCache
                 .ToDictionary(static values => values.Key, static values => values.Count());
             var selected = group
                 .OrderByDescending(static candidate => candidate.Quality)
+                // A legacy, already-translated spelling must survive when a
+                // same-quality global echo would otherwise win and be removed.
+                .ThenBy(static candidate => candidate.UntranslatedDraft)
                 .ThenBy(static candidate => candidate.IsContextual)
                 .ThenByDescending(candidate => sameResultCounts[(candidate.Quality, candidate.Translation)])
                 .ThenBy(static candidate => candidate.RawKey, StringComparer.Ordinal)
