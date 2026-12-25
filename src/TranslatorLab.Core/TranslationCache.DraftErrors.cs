@@ -11,6 +11,9 @@ internal sealed partial class TranslationCache
     {
         // Keep current publication, inherited rows and backed-up draft
         // repairs aligned. Human edits may intentionally retain a spelling.
+        if (sourceLanguage is "auto" or "en" && targetLanguage is "zh-CN" or "zh-TW"
+            && kind is "ui" or "menu" && source.Length is >= 5 and <= 1200 && translation.Length is >0 and <=2400
+            && MissingChineseLabel(source,translation)) return true;
         if (kind == "name" && SpeakerNamePolicy.ChineseTarget(sourceLanguage, targetLanguage))
             return SpeakerNamePolicy.IsUntranslated(source, translation, targetLanguage);
         if (sourceLanguage is "en" or "auto" && targetLanguage is "zh-CN" or "zh-TW"
@@ -66,6 +69,21 @@ internal sealed partial class TranslationCache
             default:
                 return false;
         }
+    }
+
+    // Multi-word questions/clauses on a menu cannot be satisfied by a
+    // reordered Latin sentence. Keep names, shortcuts and brand labels legal.
+    private static readonly Regex LabelClause = new(
+        @"\b(?:what|where|when|which|whose|why|how|o\s+que|não|você|como|onde|quem)\b",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
+    private static readonly Regex LabelWord = new(@"[a-zA-ZÀ-ÖØ-öø-ÿ]+",RegexOptions.NonBacktracking);
+
+    private static bool MissingChineseLabel(string source,string translated)
+    {
+        if (translated.Any(c=>c is >= '\u3400' and <= '\u9fff') || !LabelClause.IsMatch(source)) return false;
+        var label=RenPyBaseLanguageProbe.Visible(source);
+        return LabelClause.IsMatch(label) && LabelWord.Matches(label).Count>=3
+            && LabelWord.Matches(RenPyBaseLanguageProbe.Visible(translated)).Count>=2;
     }
 
     private static readonly Regex BareMask = DraftPattern(@"(?:^|[^a-z0-9])v[0-9]{3,7}(?:$|[^a-z0-9])");

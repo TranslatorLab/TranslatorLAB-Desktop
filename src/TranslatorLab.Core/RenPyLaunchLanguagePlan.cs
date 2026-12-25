@@ -22,6 +22,27 @@ internal sealed record RenPyLaunchLanguagePlan(RenPySourceLanguageLayer? Layer,
         {
             var existing = RenPyLanguageInventory.SourceHint(languages, sourceLanguage);
             if (existing is null) throw;
+            // A compiled layer can be safe to read even though it cannot be
+            // reconstructed as an executable source-language fallback.
+            var aliases=RenPySourceLanguageLayer.LanguageAliases(sourceLanguage);
+            if (languages.Count(i=>!i.Managed && aliases.Contains(i.Name))==1
+                && languages.Any(i=>i.Name==existing && i.CompiledFiles>0))
+            {
+                var code=sourceLanguage.Split('-','_')[0].ToLowerInvariant();
+                try
+                {
+                    if (code is "en" or "ja" &&
+                        RenPySourceLanguageLayer.ReadForAuto(gameDirectory,code,existing,cancellationToken) is { } readable)
+                    {
+                        var catalog=readable.TextOnlyForExport();
+                        return new(catalog,existing,null,languages) { Selection=choice with { Layer=catalog } };
+                    }
+                }
+                catch (Exception e) when (e is InvalidDataException or IOException or UnauthorizedAccessException)
+                {
+                    // Keep the runtime-only notice for unsafe or unreadable input.
+                }
+            }
             // A TL file need not be reconstructible by our conservative exporter
             // to be usable by its own engine. Let Ren'Py load that language and
             // capture the live AST. Do not index the wrong base-language catalog.

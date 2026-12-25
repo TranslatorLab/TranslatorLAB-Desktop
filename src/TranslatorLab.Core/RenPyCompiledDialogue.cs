@@ -13,6 +13,7 @@ internal static class RenPyCompiledDialogue
         public string? Expression;
         public string? Dialogue;
         public int DialogueLine;
+        public int DialogueIndex = -1;
         public Symbol? Type { get; }=type;
         public int Offset { get; }=offset;
     }
@@ -27,7 +28,7 @@ internal static class RenPyCompiledDialogue
         public List<object?>? Positional,Keywords;
         public int Line,ScreenLine;
         public string? Say, Speaker;
-        public string? Old, New, Language, Id;
+        public string? Old, New, Language, Id, Alternate;
         public List<object?>? Choices;
         public List<object?>? TranslationBody;
     }
@@ -53,6 +54,8 @@ internal static class RenPyCompiledDialogue
         public bool DisplayOnly { get; init; }
         public string? Original { get; init; }
         public string? TranslationId { get; init; }
+        public string? Language { get; init; }
+        public string? Alternate { get; init; }
     }
 
     internal static IReadOnlyList<string> Read(byte[] data,CancellationToken token) =>
@@ -62,7 +65,8 @@ internal static class RenPyCompiledDialogue
     // Return structured rows only after validating the entire graph.
     internal static IReadOnlyList<Visible> ReadVisible(byte[] data,CancellationToken token,bool includeMarkers=false,
         List<(string Name,string Body,int Line)>? chatDefinitions=null,bool includeCharacters=false,
-        RenPySourceReader.CharacterDefinitions? characterScope=null,string characterSource="",string? translationLanguage=null)
+        RenPySourceReader.CharacterDefinitions? characterScope=null,string characterSource="",string? translationLanguage=null,
+        bool catalogLanguages=false)
     {
         var stack=new List<object?>();
         var marks=new Stack<int>();
@@ -158,12 +162,13 @@ internal static class RenPyCompiledDialogue
                         || key=="index" && !ReferenceEquals(stack[j+1],PythonNone)))
                         fields.NonPlainDefinition=true;
                     if(key=="what")fields.Say=stack[j+1] as string;
-                    if (translationLanguage != null)
+                    if (translationLanguage != null || catalogLanguages)
                     {
                         if (key=="old") fields.Old=stack[j+1] as string;
                         if (key=="new") fields.New=stack[j+1] as string;
                         if (key=="language") fields.Language=stack[j+1] as string;
                         if (key=="identifier") fields.Id=stack[j+1] as string;
+                        if (key=="alternate") fields.Alternate=stack[j+1] as string;
                         if (key=="block") fields.TranslationBody=stack[j+1] as List<object?>;
                     }
                     if(includeCharacters && key=="who")
@@ -353,6 +358,29 @@ internal static class RenPyCompiledDialogue
                         speech.DialogueLine=fields.Line;
                         break;
                     }
+                    // In the base scan a Say is encountered before the Translate that
+                    // owns it. Tag the original row in place once its parent is known.
+                    // Never count a localized subtree as a second base-language story.
+                    if (catalogLanguages && type.Name=="Translate" && fields.TranslationBody is { } bodyRows)
+                    {
+                        foreach(var statement in bodyRows)
+                        {
+                            if (++operations>4000000) throw Bad();
+                            if (statement is not Node {DialogueIndex: >=0} child) continue;
+                            int i=child.DialogueIndex;
+                            result[i]=result[i] with {Language=fields.Language,TranslationId=fields.Id,Alternate=fields.Alternate};
+                        }
+                        break;
+                    }
+                    if (catalogLanguages && type.Name=="TranslateString" && fields.Language is { Length: >0 }
+                        && fields.Old is {Length:>0 and <=8192})
+                    {
+                        int before=result.Count;
+                        Add(fields.New,"ui",fields.Line);
+                        if (result.Count>before)
+                            result[^1]=result[^1] with {Language=fields.Language,Original=fields.Old};
+                        break;
+                    }
                     if (translationLanguage!=null && type.Name=="Translate" && fields.Language==translationLanguage
                         && fields.TranslationBody is { } statements)
                     {
@@ -379,7 +407,14 @@ internal static class RenPyCompiledDialogue
                     }
                     if(type.Name is "Say" or "TranslateSay")
                     {
+                        int index=result.Count;
                         Add(fields.Say,"dialogue",fields.Line);
+                        if (catalogLanguages && index<result.Count)
+                        {
+                            ((Node)stack[^1]!).DialogueIndex=index;
+                            if (type.Name=="TranslateSay")
+                                result[index]=result[index] with {Language=fields.Language,TranslationId=fields.Id,Alternate=fields.Alternate};
+                        }
                         if (includeCharacters && characterScope!=null && fields.Say!=null &&
                             fields.Speaker is { Length: >1 and <=512 } quoted && quoted.Contains('[') &&
                             quotedTemplates.Count<8192)

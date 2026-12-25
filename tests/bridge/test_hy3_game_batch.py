@@ -62,6 +62,18 @@ class DynamicBatchTests(unittest.TestCase):
         self.assertIn('1000|x', worker.chapter_request(['x']*1000,'zh-CN'))
         self.assertIn('001|[V001]x', worker.chapter_request(['[V001]x'],'zh-CN'))
 
+    def test_latin_menu_clause_retries_the_entire_batch_in_chinese(self):
+        texts = ['WHAT SAM SEES','O QUE ELA VÊ','F1']
+        contexts = [{'kind':'ui'}]*3
+        copied = '001|SAM SEES WHAT\n002|ELA VÊ O QUÊ\n003|F1'
+        self.assertEqual([None,None,'F1'],worker.game_batch_rows(copied,texts,contexts,'zh-CN',True))
+        stream = unittest.mock.Mock(side_effect=[copied,'001|萨姆看到的东西\n002|她看到的东西\n003|F1'])
+        values=worker.translate_game_batch(None,texts,contexts,'en','zh-CN',self.event,stream,isolate_ui=True)
+        self.assertEqual(['萨姆看到的东西','她看到的东西','F1'],values)
+        self.assertEqual(2,stream.call_count)
+        self.assertIn('简体中文',stream.call_args.args[1])
+        self.assertFalse(worker.missing_chinese_label('New York City','New York City'))
+
     def test_one_request_preserves_all_kinds_and_context(self):
         req = {'prompt_profile':'game-batch-v1', 'contexts':self.contexts}
         self.assertEqual(self.contexts, worker.request_contexts(req, 'hy-mt3', len(self.texts)))

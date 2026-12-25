@@ -4,8 +4,13 @@ namespace TranslatorLab.App;
 
 internal sealed partial class RenPySourceLanguageLayer
 {
-    internal RenPySourceLanguageLayer TextOnlyForExport() =>
-        new(LanguageName,SourceLanguage,[]) { Strings=Strings,CatalogEntries=CatalogEntries };
+    internal RenPySourceLanguageLayer TextOnlyForExport()
+    {
+        var result=new RenPySourceLanguageLayer(LanguageName,SourceLanguage,[]) { Strings=Strings,CatalogEntries=CatalogEntries };
+        result._originalLocations.UnionWith(_originalLocations);
+        result._originalTexts.UnionWith(_originalTexts);
+        return result;
+    }
 
     // The exporter still requires a fully reconstructible layer. Live and
     // offline AUTO only need text. No pickle node is converted to source code.

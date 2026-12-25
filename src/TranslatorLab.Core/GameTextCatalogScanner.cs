@@ -489,7 +489,7 @@ internal sealed class GameTextCatalogScanner
         CancellationToken cancellationToken)
     {
         var entries = new List<CatalogEntry>();
-        ScanRuntimeMisses(root, entries, cancellationToken);
+        ScanRuntimeMisses(root, entries, cancellationToken, engine);
 
         switch (engine)
         {
@@ -549,9 +549,10 @@ internal sealed class GameTextCatalogScanner
     private void ScanRuntimeMisses(
         string root,
         ICollection<CatalogEntry> entries,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        GameEngineKind engine)
     {
-        foreach (var entry in ReadRuntimeMisses(root, cancellationToken, _runtimeData))
+        foreach (var entry in ReadRuntimeMisses(root, cancellationToken, _runtimeData, engine))
         {
             entries.Add(entry);
             var template = RuntimeTextSource.Normalize(entry.Kind, entry.Text);
@@ -568,7 +569,8 @@ internal sealed class GameTextCatalogScanner
 
     internal static IReadOnlyList<CatalogEntry> ReadRuntimeMisses(
         string root,
-        CancellationToken cancellationToken = default, string? runtimeData = null)
+        CancellationToken cancellationToken = default, string? runtimeData = null,
+        GameEngineKind? engine = null)
     {
         var entries = new List<CatalogEntry>();
         var path = Path.Combine(runtimeData ?? Path.Combine(root, "LiveTranslatorData"), "runtime-misses.tsv");
@@ -639,6 +641,11 @@ internal sealed class GameTextCatalogScanner
                 var reportedSource = parts.Length == 3
                     ? NormalizeRuntimeIdentity(parts[2])
                     : string.Empty;
+                // Older misses may lack a source. Only a known Ren'Py project
+                // can discard those before numeric UI templates are generated.
+                if (RenPyCompiledMetadata.IsColorLiteral(kind, text)
+                    && (engine == GameEngineKind.RenPy
+                        || engine == null && RenPyCompiledMetadata.IsRenPyHistory(reportedSource))) continue;
                 var identity = string.Join('\u001e', kind, text, reportedSource);
                 if (!seen.Add(identity))
                 {
@@ -2186,6 +2193,13 @@ internal sealed class GameTextCatalogScanner
         return result;
     }
 
+    private static RenPySourceLanguageLayer? SelectManualSourceLayer(string directory,string language,CancellationToken token)
+    {
+        var plan=RenPyLaunchLanguagePlan.Inspect(directory,language,token,"");
+        if (plan.RuntimeOnly) throw new InvalidDataException(plan.Notice);
+        return plan.Layer;
+    }
+
     internal void ScanRenPy(
         string root,
         string dataDirectory,
@@ -2200,7 +2214,8 @@ internal sealed class GameTextCatalogScanner
         var layer = _sourceLayer ?? (_sourceLanguage=="auto"
             ? AutoLanguageResolved ? null : RenPyAutoLanguage.Inspect(dataDirectory,"auto","",cancellationToken).Layer
             : string.IsNullOrWhiteSpace(_sourceLanguage) ? null
-            : RenPySourceLanguageLayer.Load(dataDirectory, _sourceLanguage, cancellationToken));
+            : SelectManualSourceLayer(dataDirectory,_sourceLanguage,cancellationToken));
+        var overlay=new RenPyCatalogOverlay(layer);
         var baseEntries = new List<CatalogEntry>();
         var characterScope = new RenPySourceReader.CharacterDefinitions();
         foreach (var path in EnumerateFiles(dataDirectory, cancellationToken))
@@ -2214,11 +2229,11 @@ internal sealed class GameTextCatalogScanner
             }
             else if (extension.Equals(".rpyc", StringComparison.OrdinalIgnoreCase))
             {
-                ScanRenPyCompiledFile(root, path, baseEntries, cancellationToken, characterScope);
+                ScanRenPyCompiledFile(root, path, baseEntries, cancellationToken, characterScope, overlay);
             }
             else if (extension.Equals(".rpa", StringComparison.OrdinalIgnoreCase))
             {
-                ScanRenPyArchive(root, path, baseEntries, cancellationToken, characterScope);
+                ScanRenPyArchive(root, path, baseEntries, cancellationToken, characterScope, overlay);
             }
         }
         characterScope.Resolve((text,source,node) =>
@@ -2236,28 +2251,7 @@ internal sealed class GameTextCatalogScanner
         }
         CollectScreenAlternatives(characterScope,baseEntries,cancellationToken);
         RemovePairedOccurrences(baseEntries);
-        // A translated old/new string may belong to a menu or a character.
-        // Keep its base location and role so the selected layer participates
-        // in the same choice groups, rather than creating an extra UI key.
-        var mapped = layer!=null && _sourceLanguage=="auto"
-            ? layer.Strings.Where(s=>!string.IsNullOrWhiteSpace(s.Translation)
-                && RenPySourceLanguageLayer.IsCompatibleSourceText(s.Translation,layer.SourceLanguage)
-                && RenPyTextProtector.HasSameRenPyControls(s.Original,s.Translation))
-                .ToDictionary(s=>s.Original,s=>s.Translation,StringComparer.Ordinal) : null;
-        var replaced=new HashSet<string>(StringComparer.Ordinal);
-        foreach (var entry in baseEntries)
-        {
-            if (mapped!=null && entry.Kind is "menu" or "name" or "ui" &&
-                mapped.TryGetValue(entry.Text,out var translated))
-            {
-                entries.Add(entry with {Text=translated});
-                replaced.Add(translated);
-            }
-            else if (layer is null || layer.ShouldKeepBaseEntry(entry)) entries.Add(entry);
-        }
-        if (layer is not null)
-            foreach (var entry in layer.CatalogEntries)
-                if (entry.Context!="translate:strings" || !replaced.Contains(entry.Text)) entries.Add(entry);
+        overlay.Apply(baseEntries,entries,cancellationToken);
     }
 
     // Loose bytecode can accompany archived source (and vice versa). Prefer
@@ -2361,7 +2355,8 @@ internal sealed class GameTextCatalogScanner
         string archivePath,
         ICollection<CatalogEntry> entries,
         CancellationToken cancellationToken,
-        RenPySourceReader.CharacterDefinitions characterScope)
+        RenPySourceReader.CharacterDefinitions characterScope,
+        RenPyCatalogOverlay overlay)
     {
         var archiveSource = RelativeSource(root, archivePath);
         try
@@ -2446,7 +2441,7 @@ internal sealed class GameTextCatalogScanner
                     else
                     {
                         ScanRenPyCompiledBytes(content, source, entries, cancellationToken,
-                            !index.ContainsKey(pair.Key[..^1]), characterScope);
+                            !index.ContainsKey(pair.Key[..^1]), characterScope, overlay);
                     }
                 }
                 catch (Exception exception) when (IsRecoverableCatalogException(exception))
@@ -2472,7 +2467,8 @@ internal sealed class GameTextCatalogScanner
         string path,
         ICollection<CatalogEntry> entries,
         CancellationToken cancellationToken,
-        RenPySourceReader.CharacterDefinitions characterScope)
+        RenPySourceReader.CharacterDefinitions characterScope,
+        RenPyCatalogOverlay overlay)
     {
         var source = RelativeSource(root, path);
         try
@@ -2487,7 +2483,7 @@ internal sealed class GameTextCatalogScanner
                 File.ReadAllBytes(path),
                 source,
                 entries,
-                cancellationToken, !File.Exists(path[..^1]), characterScope);
+                cancellationToken, !File.Exists(path[..^1]), characterScope, overlay);
         }
         catch (Exception exception) when (IsRecoverableCatalogException(exception))
         {
@@ -2530,7 +2526,8 @@ internal sealed class GameTextCatalogScanner
         ICollection<CatalogEntry> entries,
         CancellationToken cancellationToken,
         bool includeStructure,
-        RenPySourceReader.CharacterDefinitions characterScope)
+        RenPySourceReader.CharacterDefinitions characterScope,
+        RenPyCatalogOverlay overlay)
     {
         HashSet<string>? structured = null;
         foreach (var (slot, payload) in ReadRpc2Payloads(bytes, source))
@@ -2550,6 +2547,19 @@ internal sealed class GameTextCatalogScanner
                     pickle = payload;
                 }
 
+                // RPC2 slot 2 contains the engine's assigned dialogue IDs.
+                // Join only on this file's exact line and text, never by ordinal.
+                if (includeStructure && structured!=null && slot==2 && overlay.HasLayer)
+                {
+                    try
+                    {
+                        overlay.IndexIds(source,RenPyCompiledDialogue.ReadVisible(pickle,cancellationToken,catalogLanguages:true));
+                    }
+                    catch (Exception error) when (IsRecoverableCatalogException(error))
+                    {
+                        // Retain slot 1 if no safe metadata is available.
+                    }
+                }
                 if (includeStructure && structured is null && slot is null or 1 or 2)
                 {
                     try
@@ -2558,7 +2568,14 @@ internal sealed class GameTextCatalogScanner
                             && RenPyCompiledChat.IsCandidate(source) ? [] : null;
                         var visible = RenPyCompiledDialogue.ReadVisible(pickle, cancellationToken, chatDefinitions:chats,
                             includeCharacters: !IsRenPyTranslationOutput(source[(source.LastIndexOf('!') + 1)..]),
-                            characterScope:characterScope,characterSource:source);
+                            characterScope:characterScope,characterSource:source,catalogLanguages:true);
+                        if (overlay.HasLayer) overlay.IndexIds(source,visible);
+                        if (visible.Any(v=>v.Language!=null))
+                        {
+                            structured=new(StringComparer.Ordinal);
+                            overlay.Collect(source,visible,structured);
+                            visible=visible.Where(v=>v.Language==null).ToArray();
+                        }
                         // A slot containing only definitions must not hide the actual
                         // dialogue AST or a compiled chat in a later payload.
                         foreach (var actor in visible.Where(r => r.Kind == "name"))
@@ -2576,7 +2593,7 @@ internal sealed class GameTextCatalogScanner
                         }
                         if (rows.Count > 0)
                         {
-                            structured = new(StringComparer.Ordinal);
+                            structured ??= new(StringComparer.Ordinal);
                             string? lastPosition = null;
                             int sequence = 0;
                             foreach (var row in rows)
@@ -2608,6 +2625,7 @@ internal sealed class GameTextCatalogScanner
                 foreach (var (offset, text, marked, spoken) in ExtractSafePickleStrings(
                              pickle, source, payloadNode, cancellationToken))
                 {
+                    if (structured?.Contains(text)==true) continue;
                     // Deferred parse errors can themselves quote a text call.
                     // Isolate the whole report before looking for nested literals.
                     if (DiagnosticTextPolicy.IsRenPyParseReport(text))
@@ -2617,7 +2635,7 @@ internal sealed class GameTextCatalogScanner
                     }
                     if (marked < 0)
                     {
-                        ScanRenPyCompiledCodeContainer(text, offset, source, entries, mixed:true, displayCalls:marked==-2);
+                        ScanRenPyCompiledCodeContainer(text, offset, source, entries, overlay.Language, mixed:true, displayCalls:marked==-2);
                         continue;
                     }
                     if (marked > 0)
@@ -2645,7 +2663,7 @@ internal sealed class GameTextCatalogScanner
                             text,
                             offset,
                             source,
-                            entries))
+                            entries, overlay.Language))
                     {
                         continue;
                     }
@@ -2701,7 +2719,7 @@ internal sealed class GameTextCatalogScanner
         string text,
         int offset,
         string source,
-        ICollection<CatalogEntry> entries, bool mixed=false, bool displayCalls=false)
+        ICollection<CatalogEntry> entries, string? language, bool mixed=false, bool displayCalls=false)
     {
         var quoted = ExtractQuotedTexts(text);
         if (!LooksLikeRenPyCodeContainer(text, quoted))
@@ -2709,6 +2727,7 @@ internal sealed class GameTextCatalogScanner
             return false;
         }
 
+        var paired=PairedDisplayFields(text,quoted,language);
         var sourceName = Path.GetFileName(source);
         var isVisibleCollection =
             RenPyVisibleCollectionAssignmentRegex.IsMatch(text);
@@ -2750,6 +2769,8 @@ internal sealed class GameTextCatalogScanner
             }
 
             var field = ReadRenPyLiteralField(text, value.Start);
+            bool localized=paired!=null && paired.Contains(field);
+            if (localized && !field.EndsWith("_"+language,StringComparison.OrdinalIgnoreCase)) continue;
             if (mixed)
             {
                 // Marked arguments were already checked by the statement reader.
@@ -2779,7 +2800,7 @@ internal sealed class GameTextCatalogScanner
             }
 
             var normalized = NormalizeText(value.Text);
-            if (BareIdentifierRegex.IsMatch(normalized)
+            if (!localized && BareIdentifierRegex.IsMatch(normalized)
                 && ((field.Length == 0 && !isVisibleCollection)
                     || (field.Length > 0
                         && !RenPyVisibleLiteralFields.Contains(field))))
@@ -2800,6 +2821,42 @@ internal sealed class GameTextCatalogScanner
         // never be displayed as one string. Suppress it even when every inner
         // literal was a control value.
         return true;
+    }
+
+    // Some bonus screens register display strings as sibling keyword
+    // arguments. Match a single flat call only, ignoring parentheses in prose.
+    // No cross-call matching, no inference from an isolated suffix.
+    private static HashSet<string>? PairedDisplayFields(string text,IReadOnlyList<QuotedText> quoted,string? language)
+    {
+        if (language is not ("en" or "ja") || quoted.Count is <2 or >128 || text.Length>16384
+            || !text.Contains("_"+language,StringComparison.OrdinalIgnoreCase)) return null;
+        var fields=new Dictionary<string,List<string>>(StringComparer.OrdinalIgnoreCase);
+        int end=0;
+        for (int i=0;i<quoted.Count;i++)
+        {
+            var q=quoted[i];
+            var gap=text.AsSpan(end,q.Start-end);
+            if (i==0)
+            {
+                int start=gap.IndexOf('(');
+                if (start<=0 || !BareIdentifierRegex.IsMatch(gap[..start].Trim().ToString())) return null;
+                gap=gap[(start+1)..];
+            }
+            if (gap.IndexOfAny("()[]{}#;")>=0) return null;
+            end=q.End;
+            if (!gap.TrimEnd().EndsWith("=") || string.IsNullOrWhiteSpace(q.Text)) continue;
+            var field=ReadRenPyLiteralField(text,q.Start);
+            int split=field.LastIndexOf('_');
+            if (split<=0 || field[(split+1)..] is not ("en" or "pt" or "ja" or "fr" or "es" or "it" or "ru" or "de")) continue;
+            var stem=field[..split];
+            if (!IsRenPyVisibleField(stem) && stem is not ("titulo" or "resumo" or "texto" or "descricao")) continue;
+            if (!fields.TryGetValue(stem,out var siblings)) fields.Add(stem,siblings=[]);
+            siblings.Add(field);
+        }
+        var tail=text.AsSpan(end).TrimEnd();
+        if (!tail.EndsWith(")") || tail[..^1].IndexOfAny("()[]{}#;")>=0) return null;
+        return fields.Where(p=>p.Value.Count>1 && p.Value.Contains(p.Key+"_"+language)
+            && p.Value.Distinct().Count()==p.Value.Count).SelectMany(p=>p.Value).ToHashSet(StringComparer.Ordinal);
     }
 
     private static bool IsRenPyMappingKeyLiteral(string text, QuotedText value)
@@ -3865,6 +3922,8 @@ internal sealed class GameTextCatalogScanner
         }
     }
 
+    internal static bool IsRenPyVisibleField(string field) => RenPyVisibleLiteralFields.Contains(field);
+
     private static void AddCandidate(
         ICollection<CatalogEntry> entries,
         string kind,
@@ -3875,6 +3934,9 @@ internal sealed class GameTextCatalogScanner
         bool rpgMakerEvent = false, int storyChapter = 0, int storySequence = 0, bool renPyDisplay = false, int choiceMenu = 0)
     {
         var normalized = NormalizeText(text);
+        if (RenPyCompiledMetadata.IsColorLiteral(kind, normalized)
+            && (renPyDisplay || context.StartsWith("compiled-literal:", StringComparison.Ordinal)
+                && !IsRenPyVisibleField(context[(context.LastIndexOf(':') + 1)..]))) return;
         // The engine displays the prose after indexed control codes. Retain
         // each code verbatim in the catalog key and in the translation request.
         if ((rpgMakerEvent && !IsStructurallyValidText(normalized))

@@ -1515,6 +1515,18 @@ def translate_chapter(backend,texts,target,terms,event,report,stream=None,known=
 _BATCH_MARKER = re.compile(r'ZXV[A-Z]|QX[0-9]+|__RPT_[0-9]+__|\[V[0-9]+\]|⟦[0-9]+⟧', re.IGNORECASE)
 
 
+_LABEL_CLAUSE = re.compile(r'\b(?:what|where|when|which|whose|why|how|o\s+que|não|você|como|onde|quem)\b',re.I)
+_LABEL_WORD = re.compile(r'[a-zA-ZÀ-ÖØ-öø-ÿ]+')
+
+
+def missing_chinese_label(text, value):
+    if re.search(r'[\u3400-\u9fff]', value):
+        return False
+    src = _BATCH_MARKER.sub(' ', text)
+    return bool(_LABEL_CLAUSE.search(src) and len(_LABEL_WORD.findall(src)) >= 3
+                and len(_LABEL_WORD.findall(_BATCH_MARKER.sub(' ', value))) >= 2)
+
+
 def game_batch_prompt(texts, contexts, source, target, retry=False):
     kinds = {ctx['kind'] for ctx in contexts}
     hint = _BATCH_HINTS.get(next(iter(kinds)), '') if len(kinds) == 1 else ''
@@ -1524,6 +1536,8 @@ def game_batch_prompt(texts, contexts, source, target, retry=False):
         if retry:
             direction = '把每个名字都译成'+LANGUAGES[target]+'，逐行只输出编号、竖线和汉字译名。匿名角色按身份翻译。'
         return '\n'.join([direction, *('%03d|%s' % (n,t) for n,t in enumerate(texts,1))])
+    if kinds <= {'menu','ui'} and target in ('zh-CN','zh-TW') and source in ('auto','en') and retry:
+        hint = hint+'把游戏界面文字逐行译成'+LANGUAGES[target]+'，保留编号和占位符，只输出中文译文。'
     if kinds == {'choice'} and not retry:
         hint = '将以下对话选项翻译为'+LANGUAGES[target]+'，只输出译文。'+hint
     direction = hint + (('→ '+target) if retry else (LANGUAGES[target]+'：'))
@@ -1593,7 +1607,8 @@ def game_batch_rows(raw, texts, contexts, target, isolate_ui=False, source='auto
                 error = 'TARGET_LANGUAGE'
         elif (target_script_mismatch(text,value,target,kind)
                 or target in ('zh-CN','zh-TW') and kind in ('menu','ui','choice')
-                and (copied_action(text,value) or kind=='choice' and copied_choice(text,value))):
+                and (copied_action(text,value) or kind=='choice' and copied_choice(text,value)
+                     or source in ('auto','en') and missing_chinese_label(text,value))):
             error = 'TARGET_LANGUAGE'
         if isolate_ui and not error and target in ('zh-CN','zh-TW') and kind in ('menu','ui','choice'):
             # English indefinite articles occasionally survive in front of an

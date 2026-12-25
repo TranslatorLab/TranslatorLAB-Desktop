@@ -4,13 +4,28 @@ namespace TranslatorLab.App;
 
 internal static class RenPyCompiledMetadata
 {
-    // Only low-confidence unmarked pickle literals. Never suppress an
-    // explicit translation call, visible field, story line or runtime miss.
-    private static readonly Regex Color = new(@"\A#[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?\z");
+    // Match a whole RGB or RGBA value only. A menu number, colored text
+    // or a sentence containing a hex code is still ordinary visible text.
+    internal static bool IsColorLiteral(string kind, string text)
+    {
+        if (kind is not ("ui" or "script") || text.Length is not (4 or 5 or 7 or 9) || text[0] != '#')
+            return false;
+        foreach (var c in text.AsSpan(1))
+            if (!char.IsAsciiHexDigit(c)) return false;
+        return true;
+    }
+
+    internal static bool IsRenPyHistory(string source) =>
+        source.StartsWith("renpy-", StringComparison.OrdinalIgnoreCase)
+        || source.StartsWith("renpy:", StringComparison.OrdinalIgnoreCase)
+        || source.Contains(".rpy:", StringComparison.OrdinalIgnoreCase)
+        || source.Contains(".rpyc:", StringComparison.OrdinalIgnoreCase);
+
+    // Other metadata checks apply only to unmarked pickle literals.
     private static readonly Regex Identifier = new(@"\A_?[a-z][a-z0-9]*(?:_[a-z0-9]+)+(?:_%[ds])?\z");
     private static readonly Regex ResourceFormat = new(@"\A_?[a-z][a-z0-9]*(?:[-_](?:[a-z0-9]+|\{\}))+\z");
     private static readonly Regex LoopBinding = new(
-        @"\A_[a-z][a-z0-9_]*,\s*\(_[a-z][a-z0-9_]*(?:,\s*_[a-z][a-z0-9_]*)+\)\s*=\s*_sl2_i\z");
+        @"\A_?[a-z][a-z0-9_]*,\s*\(_?[a-z][a-z0-9_]*(?:,\s*_?[a-z][a-z0-9_]*)+\)\s*=\s*_sl2_i\z");
 
     // Only complete script expressions from the unbound pickle fallback.
     // Do not search for operators or asset names inside player-facing text.
@@ -26,11 +41,18 @@ internal static class RenPyCompiledMetadata
     private static readonly Regex ResourceKey = new(
         @"\Af[""'][a-z][a-z0-9_]*_\{" + Variable + @"\}[""']\z", RegexOptions.CultureInvariant);
 
+    private static readonly Regex DictionaryLookup = new(
+        @"\A" + Variable + @"\[(?:""[a-z_][a-z_0-9]*""|'[a-z_][a-z_0-9]*')\]\.get\(" + Variable + @"\)\z",
+        RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
+
     internal static bool IsUnboundExpression(string kind, string text) =>
-        ResourceKey.IsMatch(text) || (kind == "script" && ScriptExpression.IsMatch(text));
+        ResourceKey.IsMatch(text) || DictionaryLookup.IsMatch(text) || (kind == "script" && ScriptExpression.IsMatch(text));
 
     internal static bool IsControl(CatalogEntry entry)
     {
+        if (IsColorLiteral(entry.Kind, entry.Text)
+            && entry.Source.EndsWith("LiveTranslatorData/runtime-misses.tsv", StringComparison.OrdinalIgnoreCase)
+            && IsRenPyHistory(entry.Context)) return true;
         if (entry.Kind is not ("ui" or "script") || entry.StoryChapter != 0
             || !entry.Node.StartsWith("pickle@0x", StringComparison.Ordinal)
             || !(entry.Source.EndsWith(".rpyc", StringComparison.OrdinalIgnoreCase)
@@ -40,16 +62,18 @@ internal static class RenPyCompiledMetadata
         if (context.StartsWith("compiled-literal:", StringComparison.Ordinal))
         {
             var field = context[(context.LastIndexOf(':') + 1)..];
+            if (IsColorLiteral(entry.Kind, text) && !GameTextCatalogScanner.IsRenPyVisibleField(field)) return true;
             if (field is "img" or "image" or "slot" or "_save_name")
                 return text.Contains("{}",StringComparison.Ordinal) && ResourceFormat.IsMatch(text);
             if (field.Length != 0) return false;
         }
         else if (!context.StartsWith("compiled:", StringComparison.Ordinal)) return false;
         else if (IsUnboundExpression(entry.Kind, text)) return true;
+        if (IsColorLiteral(entry.Kind, text)) return true;
         if (entry.Kind == "script") return LoopBinding.IsMatch(text);
         return text is "[Skip()]" or "[Rollback()]" or "[QuickSave()]" or "[QuickLoad()]"
                 or "{u}" or "{/u}" or "{i}" or "{/i}" or "{b}" or "{/b}"
-            || Color.IsMatch(text) || Identifier.IsMatch(text)
+            || Identifier.IsMatch(text)
             || (text.StartsWith("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ", StringComparison.Ordinal)
                 && text.All(char.IsLetter));
     }
