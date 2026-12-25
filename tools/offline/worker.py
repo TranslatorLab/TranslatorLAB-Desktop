@@ -872,7 +872,7 @@ def copied_action(src,value):
     return prefix==rendered and not re.search(r'[\u3400-\u9fff]',prefix)
 
 
-def chapter_grammar(texts, bounded=False, refs=None, chinese=False, speaker_rows=None):
+def chapter_grammar(texts, bounded=False, refs=None, chinese=False, speaker_rows=None, ui_rows=None):
     # A single deterministic path for the IDs. Do not generate alternatives
     # over all possible rows or repeat an unbounded "ID | any contents" rule.
     # Only numeric IDs and already validated masks enter the grammar.
@@ -891,6 +891,19 @@ def chapter_grammar(texts, bounded=False, refs=None, chinese=False, speaker_rows
         tags = _CHAPTER_TAG.findall(src)
         if speaker_rows and i-1 in speaker_rows and not tags:
             pieces.append('speaker')
+        elif ui_rows and i-1 in ui_rows:
+            # Constrain only a translatable span. The mask sequence, leading
+            # codes, currency, numeric slots and other spans remain unchanged.
+            spans = _CHAPTER_TAG.split(src)
+            for n,part in enumerate(spans):
+                if n==ui_rows[i-1]:
+                    if re.match(r'^[A-Z0-9]{2,}\s*[·:]',part.lstrip()):
+                        pieces.append('uiprefix')
+                    pieces.append('uihan')
+                elif part:
+                    pieces.append(span(part))
+                if n<len(tags):
+                    pieces.append('"'+tags[n]+'"')
         elif tags:
             # A free span excludes brackets, so a marker cannot be consumed
             # twice or skipped. Keep adjacent formatting markers adjacent.
@@ -920,6 +933,8 @@ def chapter_grammar(texts, bounded=False, refs=None, chinese=False, speaker_rows
             +r'body ::= [^\x00-\x1f\x7f-\x9f\u2028\u2029\x5b\x5d\x7b\x7d|｜]+'+'\n'
             +r'span ::= [^\x00-\x1f\x7f-\x9f\u2028\u2029\x5b\x5d\x7b\x7d|｜]*'+'\n')
 
+    if ui_rows:
+        grammar+=r'uihan ::= [\u3400-\u9fff] span'+'\n'+r'uiprefix ::= [A-Z0-9]+ [ ]* [·:：] [ ]*'+'\n'
     if speaker_rows:
         # A name box has no room for an echoed source, arrow or explanation.
         # Only ordinary Latin labels use this rule. IDs and masks stay free.
@@ -1519,6 +1534,28 @@ _LABEL_CLAUSE = re.compile(r'\b(?:what|where|when|which|whose|why|how|o\s+que|n�
 _LABEL_WORD = re.compile(r'[a-zA-ZÀ-ÖØ-öø-ÿ]+')
 
 
+_UI_PROSE = re.compile(
+    r'\b(?:a|an|the|he|she|his|her|you|your|its|their|we|they|of|to|in|with|at|for|from|on|off|is|are|before|after|when|what|where|how|while|not|missing|failed|unable|asleep|awake|last|first)\b',re.I)
+
+
+def _ui_han_span(text):
+    # Keep isolated names, links, hotkeys, product names and values free.
+    # On long batches a model may copy an entire run of English descriptions
+    # after a short title. Require a Chinese onset on one actual prose span.
+    if re.search(r'://|www\.|[\u3400-\u9fff]',text):
+        return None
+    best=None
+    length=0
+    for n,part in enumerate(_CHAPTER_TAG.split(text)):
+        words=_LABEL_WORD.findall(part)
+        if (len(words)<2 or not re.match(r'^[A-Za-z]',part.lstrip())
+                or not _UI_PROSE.search(part)):
+            continue
+        if len(words)>length:
+            best,length=n,len(words)
+    return best
+
+
 def missing_chinese_label(text, value):
     if re.search(r'[\u3400-\u9fff]', value):
         return False
@@ -1536,8 +1573,8 @@ def game_batch_prompt(texts, contexts, source, target, retry=False):
         if retry:
             direction = '把每个名字都译成'+LANGUAGES[target]+'，逐行只输出编号、竖线和汉字译名。匿名角色按身份翻译。'
         return '\n'.join([direction, *('%03d|%s' % (n,t) for n,t in enumerate(texts,1))])
-    if kinds <= {'menu','ui'} and target in ('zh-CN','zh-TW') and source in ('auto','en') and retry:
-        hint = hint+'把游戏界面文字逐行译成'+LANGUAGES[target]+'，保留编号和占位符，只输出中文译文。'
+    if kinds <= {'menu','ui'} and target in ('zh-CN','zh-TW') and source in ('auto','en'):
+        hint = hint+'把所有游戏界面文字和说明逐行译成'+LANGUAGES[target]+'，只输出中文译文，保留编号、代号和占位符。'
     if kinds == {'choice'} and not retry:
         hint = '将以下对话选项翻译为'+LANGUAGES[target]+'，只输出译文。'+hint
     direction = hint + (('→ '+target) if retry else (LANGUAGES[target]+'：'))
@@ -1605,12 +1642,17 @@ def game_batch_rows(raw, texts, contexts, target, isolate_ui=False, source='auto
             value = _speaker_translation(text,value,target)
             if not value:
                 error = 'TARGET_LANGUAGE'
+        elif (isolate_ui and source in ('auto','en') and target in ('zh-CN','zh-TW') and kind=='ui'
+              and _ui_han_span(text) is not None and not re.search(r'[\u3400-\u9fff]',value)):
+            error = 'TARGET_LANGUAGE'
         elif (target_script_mismatch(text,value,target,kind)
                 or target in ('zh-CN','zh-TW') and kind in ('menu','ui','choice')
                 and (copied_action(text,value) or kind=='choice' and copied_choice(text,value)
                      or source in ('auto','en') and missing_chinese_label(text,value))):
             error = 'TARGET_LANGUAGE'
         if isolate_ui and not error and target in ('zh-CN','zh-TW') and kind in ('menu','ui','choice'):
+            if kind=='ui' and source in ('auto','en') and re.fullmatch(r'to be continued(?:\.{1,3}|…+)?',text,re.I):
+                value=('未完待续' if target=='zh-CN' else '未完待續')+text[len('to be continued'):]
             # English indefinite articles occasionally survive in front of an
             # otherwise fully translated Chinese noun phrase. Never strip a
             # key name, a variable, or an "A" grade.
@@ -1683,7 +1725,12 @@ def translate_game_batch(backend, texts, contexts, source, target, event, stream
             # The same literal mask constraints as story dialogue apply to an
             # intact UI string. No player text is interpolated into the grammar.
             speakers = _speaker_rows(texts,contexts) if source in ('en','auto') and target in ('zh-CN','zh-TW') else None
-            grammar=chapter_grammar(texts,False,None,target in ('zh-CN','zh-TW'),speakers)
+            ui_rows = {}
+            if source in ('auto','en') and target in ('zh-CN','zh-TW'):
+                for i,(text,ctx) in enumerate(zip(texts,contexts)):
+                    if ctx['kind']=='ui' and (n:=_ui_han_span(text)) is not None:
+                        ui_rows[i]=n
+            grammar=chapter_grammar(texts,False,None,target in ('zh-CN','zh-TW'),speakers,ui_rows)
             prompt = ChapterPrompt(prompt,grammar,'\n'.join(texts))
             prompt.retry = bool(attempt)
         try:

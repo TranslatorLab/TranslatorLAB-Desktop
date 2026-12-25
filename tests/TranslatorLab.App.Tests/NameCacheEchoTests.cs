@@ -28,6 +28,18 @@ public sealed class NameCacheEchoTests : IDisposable
         return bytes;
     }
 
+    [Fact]
+    public void RequeueNativeUiProseButKeepManualLabelsLinksAndShortcuts()
+    {
+        string Key(string label)=>TranslationCache.Key("auto","zh-CN","ui",RenPyNativeLanguageContext.Scope("english",""),label);
+        Write(FileName,(Key("The road home"),"Road to home",0),(Key("The end"),"THE END",0),
+            (Key("The last train"),"The last train",200),(Key("A"),"A",0),
+            (Key("See https://example.org for details"),"example.org",0));
+        var cache=new TranslationCache(FileName);
+        Assert.Equal(2,cache.RejectedDraftErrorCount);
+        Assert.Equal(3,cache.Count);
+    }
+
     [Theory]
     [InlineData("en", "zh-CN", "Alice")]
     [InlineData("auto", "zh-CN", "Alice → 爱丽丝")]

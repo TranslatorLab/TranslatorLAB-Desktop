@@ -62,6 +62,22 @@ class DynamicBatchTests(unittest.TestCase):
         self.assertIn('1000|x', worker.chapter_request(['x']*1000,'zh-CN'))
         self.assertIn('001|[V001]x', worker.chapter_request(['[V001]x'],'zh-CN'))
 
+    def test_descriptive_interface_rows_force_a_chinese_span_without_losing_slots(self):
+        rows=['A cabin in the woods','18:12[V001]The quiet road','F11','New York City']
+        contexts=[{'kind':'ui'}]*len(rows)
+        echo='001|A cabin in the woods\n002|18:12[V001]The quiet road\n003|F11\n004|New York City'
+        response='001|林中小屋\n002|18:12[V001]寂静的小路\n003|F11\n004|New York City'
+        stream=unittest.mock.Mock(side_effect=[echo,response])
+        translated=worker.translate_game_batch(None,rows,contexts,'auto','zh-CN',self.event,stream,isolate_ui=True)
+        self.assertEqual(['林中小屋','18:12[V001]寂静的小路','F11','New York City'],translated)
+        self.assertEqual(2,stream.call_count)
+        self.assertEqual(2,stream.call_args.args[1].grammar.splitlines()[0].count('uihan'))
+
+    def test_continuation_card_preserves_end_punctuation(self):
+        for target,expected in [('zh-CN','未完待续...'),('zh-TW','未完待續...')]:
+            rows=worker.game_batch_rows('001|接続待续...', ['TO BE CONTINUED...'], [{'kind':'ui'}],target,True)
+            self.assertEqual([expected],rows)
+
     def test_latin_menu_clause_retries_the_entire_batch_in_chinese(self):
         texts = ['WHAT SAM SEES','O QUE ELA VÊ','F1']
         contexts = [{'kind':'ui'}]*3

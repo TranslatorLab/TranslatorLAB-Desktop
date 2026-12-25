@@ -293,12 +293,32 @@ internal sealed partial class TranslationCache
         return true;
     }
 
+    // A native English layer supplies stronger evidence than a language
+    // preference alone. Only requeue unreviewed Latin prose in that scope.
+    private static readonly Regex EnglishUiClause = new(
+        @"\b(?:a|an|the|he|she|his|her|you|your|its|their|we|they|of|to|in|with|at|for|from|on|off|is|are|before|after|while|not|missing|failed|unable|awake|asleep|last|first)\b",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
+    private static bool EnglishUiDraft(string[] parts,string value)
+    {
+        if (parts.Length!=5 || parts[2]!="ui" || parts[0] is not ("en" or "auto") || parts[1] is not ("zh-CN" or "zh-TW")
+            || parts[4].Length is <5 or >1200 || value.Length>2400 || value.Any(c=>c is >= '\u3400' and <= '\u9fff')
+            || !RenPyNativeLanguageContext.TryRead(parts[3],out var lang,out _)
+            || !RenPySourceLanguageLayer.LanguageAliases("en").Contains(lang)
+            || parts[4].Contains("://",StringComparison.Ordinal) || parts[4].Contains("www.",StringComparison.OrdinalIgnoreCase)) return false;
+        var text=RenPyBaseLanguageProbe.Visible(parts[4]);
+        if (!EnglishUiClause.IsMatch(text) || !LabelWord.IsMatch(RenPyBaseLanguageProbe.Visible(value))) return false;
+        return LabelWord.Matches(text).Count>=3 || text.Equals("the end",StringComparison.OrdinalIgnoreCase)
+            || text.StartsWith("missing ",StringComparison.OrdinalIgnoreCase)
+            || text.EndsWith(", asleep",StringComparison.OrdinalIgnoreCase)
+            || text.EndsWith(", awake",StringComparison.OrdinalIgnoreCase);
+    }
+
     // A bare number may be a jersey or seat number. Only consult old script
     // locations for this exact candidate, never to supply translation history.
     private static bool HasCachedDraftError(string[] parts, string? value, CacheDocument? document)
     {
         if (parts.Length is not (4 or 5) || string.IsNullOrWhiteSpace(value)) return false;
-        if (HasDefiniteDraftError(parts[0], parts[1], parts[2], parts[^1], value)) return true;
+        if (HasDefiniteDraftError(parts[0], parts[1], parts[2], parts[^1], value) || EnglishUiDraft(parts,value)) return true;
         if (document == null || parts[1] != "es" || !IsAgeAnswer(parts[^1], value, out _)
             || !TryScriptLine(parts, out var line)) return false;
         var questions = document.AgeQuestions.Value;
