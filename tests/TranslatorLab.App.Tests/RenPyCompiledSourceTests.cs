@@ -73,11 +73,38 @@ public sealed class RenPyCompiledSourceTests : IDisposable
     }
 
     [Fact]
+    public void AWhitespaceVariantCannotDisplaceTheExactChoiceKey()
+    {
+        Write("tl/english/main",Node("TranslateSay","english","We should go home now.","main_1"));
+        Write("tl/english/label",Node("TranslateString","english","Stop here","Parar"));
+        Write("tl/english/other",Node("TranslateString","english","Take a break","Parar "));
+        File.WriteAllText(Path.Combine(Game,"screen.rpy"),"label test:\n    menu:\n        \"Parar\":\n            pass\n");
+        var rows=new List<CatalogEntry>();
+        new GameTextCatalogScanner(sourceLanguage:"auto").ScanRenPy(root,Game,rows,default);
+        Assert.Contains(rows,r=>r.Kind=="menu" && r.Text=="Stop here");
+        Assert.DoesNotContain(rows,r=>r.Kind=="menu" && r.Text=="Take a break");
+    }
+
+    [Fact]
     public void BrokenOrUnrelatedCompiledInputCannotAuthorizeOfflineTranslation()
     {
         Write("tl/english/a",[0,1,2,3]);
         Write("tl/english/b",Node("TranslateSay","french","What do we have here?","line_1"));
         Assert.True(RenPyLaunchLanguagePlan.Inspect(Game,"en").RuntimeOnly);
+    }
+
+    [Theory]
+    [InlineData("{font=demo.ttf}{size=38}{color=#EFEFEF}2{/color}{/size}{/font} comments","{font=demo.ttf}{size=38}{color=#EFEFEF}2{/color}{/size}{/font} 条评论")]
+    [InlineData("{{color=#ABC}}${0}{{/color}} tips","{{color=#ABC}}${0}{{/color}} 打赏")]
+    [InlineData("10 likes","10 个赞")]
+    [InlineData("5 tips",null)]
+    [InlineData("She likes",null)]
+    [InlineData("How many comments",null)]
+    [InlineData("10 tips for travel",null)]
+    public void MetricLabelsPreserveStyleAndAmount(string source,string? expected)
+    {
+        Assert.Equal(expected,RuntimeUiCounter.TranslateMetric(source,"zh-CN"));
+        Assert.Null(RuntimeUiCounter.TranslateMetric(source,"ja"));
     }
 
     [Fact]

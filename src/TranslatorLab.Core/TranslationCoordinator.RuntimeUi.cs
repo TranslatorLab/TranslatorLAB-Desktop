@@ -15,6 +15,39 @@ internal sealed record RuntimeUiCounter(string Source, string Variable, string T
         @"\A(?<label>[\p{L}][\p{L}\p{M} '’\-]{1,63})[:：] *\p{Sc}?[+-]?(?<slot>\[[A-Za-z_][A-Za-z_0-9]{0,63}\])%?\z",
         RegexOptions.CultureInvariant);
 
+    private static readonly Regex Metric = new(
+        @"\A(?<amount>[$€£¥]?(?:[0-9]+(?:[.,][0-9]+)*|\{0\})) +(?<unit>likes?|comments?|tips?)\z",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
+    private static readonly Regex MetricTag = new(
+        @"\{(?:font=[a-zA-Z0-9_ ./\-]+|size=[+-]?[0-9]{1,3}|color=#[0-9a-fA-F]{3,8}|[biu]|/(?:font|size|color|b|i|u))\}",
+        RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
+
+    // Only replace the trailing unit of a complete counter. Keep the original
+    // numeric slot, currency, escaped template braces and style bytes intact.
+    internal static string? TranslateMetric(string text,string target)
+    {
+        if (target is not ("zh-CN" or "zh-TW") || text.Length is < 5 or > 1024
+            || !(text.EndsWith("like",StringComparison.OrdinalIgnoreCase) || text.EndsWith("likes",StringComparison.OrdinalIgnoreCase)
+                || text.EndsWith("comment",StringComparison.OrdinalIgnoreCase) || text.EndsWith("comments",StringComparison.OrdinalIgnoreCase)
+                || text.EndsWith("tip",StringComparison.OrdinalIgnoreCase) || text.EndsWith("tips",StringComparison.OrdinalIgnoreCase))) return null;
+        var plain=text.Contains("{0}",StringComparison.Ordinal)
+            ? text.Replace("{{","{",StringComparison.Ordinal).Replace("}}","}",StringComparison.Ordinal) : text;
+        var match=Metric.Match(MetricTag.Replace(plain,""));
+        if (!match.Success) return null;
+        string unit=match.Groups["unit"].Value;
+        bool currency=char.GetUnicodeCategory(match.Groups["amount"].Value[0])==System.Globalization.UnicodeCategory.CurrencySymbol;
+        string? label=unit.ToLowerInvariant() switch
+        {
+            "like" or "likes" when !currency => target=="zh-CN" ? "个赞" : "個讚",
+            "comment" or "comments" when !currency => target=="zh-CN" ? "条评论" : "則留言",
+            "tip" or "tips" when currency => target=="zh-CN" ? "打赏" : "打賞",
+            _ => null
+        };
+        if (label==null) return null;
+        string result=text[..^unit.Length]+label;
+        return RenPyTextProtector.HasSameRenPyControls(text,result) ? result : null;
+    }
+
     internal static RuntimeUiCounter? Create(string source)
     {
         if (source.Length > 512 || !source.Contains('[')) return null;
@@ -87,21 +120,24 @@ internal sealed partial class TranslationCoordinator
         out CachedTranslation hit)
     {
         hit = default;
-        if (kind != "ui" || _runtimeUiCounters is not { Count: > 0 } counters
-            || ConfiguredResultQuality > TranslationResultQuality.MachineDraft
+        if (kind != "ui" || !_cache.UsesRenPySyntax || ConfiguredResultQuality > TranslationResultQuality.MachineDraft
             || layer != NativeIdentityContext("ui") || text.Length > 1024) return false;
-        if (text.AsSpan().IndexOfAny(':','：') < 0) return false;
-        var template = RuntimeTextSource.Normalize("ui", text);
-        if (!counters.TryGetValue(template, out var counter) || counter == null) return false;
         var source = _settings.SourceLanguage;
         var target = _settings.TargetLanguage;
-        if (!_cache.TryGetEntry(source, target, "ui", layer, counter.Source, out var original)
-            || original.Quality < TranslationResultQuality.MachineDraft
-            || counter.Bind(original.Text) is not { } bound) return false;
-        if (text != template)
+        string? bound=source is "auto" or "en" ? RuntimeUiCounter.TranslateMetric(text,target) : null;
+        if (bound==null)
         {
-            if (!RuntimeTextTemplate.TryApply(template, bound, text, out var rendered)) return false;
-            bound = rendered;
+            if (_runtimeUiCounters is not {Count:>0} counters || text.AsSpan().IndexOfAny(':','：') < 0) return false;
+            var template = RuntimeTextSource.Normalize("ui", text);
+            if (!counters.TryGetValue(template, out var counter) || counter == null) return false;
+            if (!_cache.TryGetEntry(source, target, "ui", layer, counter.Source, out var original)
+                || original.Quality < TranslationResultQuality.MachineDraft
+                || (bound=counter.Bind(original.Text))==null) return false;
+            if (text != template)
+            {
+                if (!RuntimeTextTemplate.TryApply(template, bound, text, out var rendered)) return false;
+                bound = rendered;
+            }
         }
         if (!_cache.CanPublishChapterLine(source, target, "ui", layer, text, bound)) return false;
         lock (_focusScheduleGate)

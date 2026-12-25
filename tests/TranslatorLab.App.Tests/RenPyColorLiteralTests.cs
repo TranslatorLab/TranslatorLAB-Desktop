@@ -41,6 +41,37 @@ public sealed class RenPyColorLiteralTests
         Assert.False(RenPyCompiledMetadata.IsControl(Compiled(text)));
     }
 
+    [Theory]
+    [InlineData("script", "[Language(_lin), Return()]")]
+    [InlineData("ui", "[Language(lang),Return()]")]
+    public void OnlyUnboundLanguageActionListsAreMetadata(string kind, string text)
+    {
+        var row = new CatalogEntry(kind, text, "compiled:menu.rpyc", "game/archive.rpa!menu.rpyc", "pickle@0xF06");
+        Assert.True(RenPyCompiledMetadata.IsUnboundExpression(kind, text));
+        Assert.True(RenPyCompiledMetadata.IsControl(row));
+        Assert.False(RenPyCompiledMetadata.IsControl(row with { Kind = "menu" }));
+        Assert.False(RenPyCompiledMetadata.IsControl(row with { Kind = "dialogue" }));
+        Assert.False(RenPyCompiledMetadata.IsControl(row with { Context = "compiled-marked" }));
+        Assert.False(RenPyCompiledMetadata.IsControl(row with { Text = "Select " + text }));
+        Assert.False(RenPyCompiledMetadata.IsControl(row with { Text = "[Language] Return" }));
+    }
+
+    [Theory]
+    [InlineData("game/archive.rpa!tl/english/common.rpyc")]
+    [InlineData("game/tl/en/common.rpy")]
+    public void UnpackingDiagnosticIsSpecificToTheEnginesCommonStrings(string source)
+    {
+        var row = new CatalogEntry("ui", "While unpacking {}, unknown type {}.", "translate:strings", source, "line:946");
+        Assert.True(RenPyCompiledMetadata.IsControl(row));
+        Assert.False(RenPyCompiledMetadata.IsControl(row with { Kind = "dialogue" }));
+        Assert.False(RenPyCompiledMetadata.IsControl(row with { Kind = "menu" }));
+        Assert.False(RenPyCompiledMetadata.IsControl(row with { Context = "translate:scene_a" }));
+        Assert.False(RenPyCompiledMetadata.IsControl(row with { Source = "game/tl/english/story.rpyc" }));
+        Assert.False(RenPyCompiledMetadata.IsControl(row with { Source = "game/common.rpyc" }));
+        Assert.False(RenPyCompiledMetadata.IsControl(row with { Text = "While unpacking {}, I found {}." }));
+        Assert.False(RenPyCompiledMetadata.IsControl(row with { Text = "Return" }));
+    }
+
     [Fact]
     public async Task ExcludesRenPyHistoryBeforeTemplateCreationAndFiltersOlderCatalogs()
     {

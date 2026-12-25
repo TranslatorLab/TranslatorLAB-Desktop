@@ -53,7 +53,9 @@ internal sealed class RenPyCatalogOverlay(RenPySourceLanguageLayer? layer)
             .Where(s=>!string.IsNullOrWhiteSpace(s.Translation)
                 && RenPySourceLanguageLayer.IsCompatibleSourceText(s.Translation,layer.SourceLanguage)
                 && RenPyTextProtector.HasSameRenPyControls(s.Original,s.Translation))
-            .GroupBy(s=>Normalize(s.Original),StringComparer.Ordinal)
+            // Distinct keys differing by whitespace can carry unrelated
+            // translations. Prefer the exact input key, as the engine does.
+            .GroupBy(s=>s.Original,StringComparer.Ordinal)
             .Where(g=>!g.Select(s=>s.Translation).Distinct().Skip(1).Any())
             .ToDictionary(g=>g.Key,g=>g.First().Translation,StringComparer.Ordinal);
         var blocks=selected.Where(e=>e.Kind=="dialogue" && e.Context.StartsWith("translate:",StringComparison.Ordinal))

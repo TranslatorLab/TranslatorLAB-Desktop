@@ -45,11 +45,27 @@ internal static class RenPyCompiledMetadata
         @"\A" + Variable + @"\[(?:""[a-z_][a-z_0-9]*""|'[a-z_][a-z_0-9]*')\]\.get\(" + Variable + @"\)\z",
         RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
 
+    // A screen action list can be inferred as UI or script depending on
+    // whitespace. Match the complete expression only in the pickle fallback.
+    private static readonly Regex LanguageActions = new(
+        @"\A\[\s*Language\(\s*" + Variable + @"\s*\)\s*,\s*Return\(\s*\)\s*\]\z",
+        RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
+    private static readonly Regex CommonStrings = new(
+        @"(?:\A|[!/])tl/[A-Za-z_][A-Za-z0-9_]*/common\.rpyc?\z",
+        RegexOptions.CultureInvariant | RegexOptions.IgnoreCase | RegexOptions.NonBacktracking);
+
     internal static bool IsUnboundExpression(string kind, string text) =>
-        ResourceKey.IsMatch(text) || DictionaryLookup.IsMatch(text) || (kind == "script" && ScriptExpression.IsMatch(text));
+        ResourceKey.IsMatch(text) || DictionaryLookup.IsMatch(text)
+        || kind is "ui" or "script" && text.StartsWith('[') && LanguageActions.IsMatch(text)
+        || kind == "script" && ScriptExpression.IsMatch(text);
 
     internal static bool IsControl(CatalogEntry entry)
     {
+        // This exact engine diagnostic also occurs as an old/new pair in
+        // common.rpy. Keep actual game text and all other strings in that file.
+        if (entry.Kind == "ui" && entry.StoryChapter == 0 && entry.Context == "translate:strings"
+            && entry.Text == "While unpacking {}, unknown type {}."
+            && CommonStrings.IsMatch(entry.Source)) return true;
         if (IsColorLiteral(entry.Kind, entry.Text)
             && entry.Source.EndsWith("LiveTranslatorData/runtime-misses.tsv", StringComparison.OrdinalIgnoreCase)
             && IsRenPyHistory(entry.Context)) return true;

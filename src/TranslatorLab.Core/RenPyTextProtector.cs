@@ -32,6 +32,7 @@ internal static class RenPyTextProtector
 
         void AppendSegment(string segment, bool allowNameBox)
         {
+            int literalBrackets = 0;
             for (var index = 0; index < segment.Length;)
             {
                 if (rpgMakerSyntax && allowNameBox
@@ -51,10 +52,21 @@ internal static class RenPyTextProtector
                 var tokenLength = rpgMakerSyntax ? RpgMakerTextSyntax.FontCodeLength(segment, index) : 0;
                 if (renPySyntax && QuotedSlot(segment,index))
                     tokenLength=4;
+                // A displayed bracket pair is written [[label]. Mask both
+                // delimiters, leaving the label visible in the same request.
+                // A real interpolation consumes its own closing ']' below.
+                else if (renPySyntax && segment[index]==']' && literalBrackets>0)
+                {
+                    literalBrackets--;
+                    tokenLength=1;
+                }
                 else if (renPySyntax && segment[index] is '[' or '{')
                 {
                     if (index+1<segment.Length && segment[index+1]==segment[index])
+                    {
+                        if (segment[index]=='[') literalBrackets++;
                         tokenLength=segment[index]=='{' ? Math.Max(2,RuntimeTextTemplate.ReadDoubledRenPyTag(segment,index)) : 2;
+                    }
                     else if (segment[index]=='[') tokenLength=ReadRenPyInterpolationLength(segment,index);
                     else
                     {
