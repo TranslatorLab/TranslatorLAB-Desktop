@@ -82,6 +82,44 @@ internal sealed record RuntimeUiCounter(string Source, string Variable, string T
     }
 }
 
+// Only standalone labels in an identified English menu. Never rewrite
+// words inside sentences, speaker names, shortcuts or script parameters.
+internal static class EnglishMenuLabel
+{
+    internal static string? Resolve(string layer,string text,string target)
+    {
+        if (target is not ("zh-CN" or "zh-TW") || text.Length is <2 or >24) return null;
+        bool tw=target=="zh-TW";
+        var label=text.ToLowerInvariant() switch
+        {
+            "save" => tw ? "存檔" : "存档",
+            "load" => tw ? "讀檔" : "读档",
+            "quick save" => tw ? "快速存檔" : "快速存档",
+            "quick load" => tw ? "快速讀檔" : "快速读档",
+            "auto" => tw ? "自動" : "自动",
+            "display" => tw ? "顯示" : "显示",
+            "screen" => tw ? "螢幕" : "屏幕",
+            "framerate" or "frame rate" => tw ? "影格率" : "帧率",
+            "powersave" or "power save" => tw ? "省電模式" : "省电模式",
+            "skip" => tw ? "跳過" : "跳过",
+            "prefs" or "preferences" => tw ? "偏好設定" : "偏好设置",
+            "yes" => "是",
+            "no" => "否",
+            "today" => "今天",
+            "tomorrow" => "明天",
+            "yesterday" => "昨天",
+            "well-being" => "身心健康",
+            "route" => tw ? "路線" : "路线",
+            "routes" => tw ? "路線" : "路线",
+            "two routes" => tw ? "兩條路線" : "两条路线",
+            "three routes" => tw ? "三條路線" : "三条路线",
+            _ => null
+        };
+        return label!=null && RenPyNativeLanguageContext.TryRead(layer,out var lang,out _)
+            && RenPySourceLanguageLayer.LanguageAliases("en").Contains(lang) ? label : null;
+    }
+}
+
 internal sealed partial class TranslationCoordinator
 {
     // Per game, never across catalog versions. Different variables yielding
@@ -124,7 +162,8 @@ internal sealed partial class TranslationCoordinator
             || layer != NativeIdentityContext("ui") || text.Length > 1024) return false;
         var source = _settings.SourceLanguage;
         var target = _settings.TargetLanguage;
-        string? bound=source is "auto" or "en" ? RuntimeUiCounter.TranslateMetric(text,target) : null;
+        string? bound=source is "auto" or "en"
+            ? EnglishMenuLabel.Resolve(layer,text,target) ?? RuntimeUiCounter.TranslateMetric(text,target) : null;
         if (bound==null)
         {
             if (_runtimeUiCounters is not {Count:>0} counters || text.AsSpan().IndexOfAny(':','：') < 0) return false;

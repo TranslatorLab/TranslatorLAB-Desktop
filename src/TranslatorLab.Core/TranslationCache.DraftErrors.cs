@@ -301,8 +301,10 @@ internal sealed partial class TranslationCache
     private static bool EnglishUiDraft(string[] parts,string value)
     {
         if (parts.Length!=5 || parts[2]!="ui" || parts[0] is not ("en" or "auto") || parts[1] is not ("zh-CN" or "zh-TW")
-            || parts[4].Length is <5 or >1200 || value.Length>2400 || value.Any(c=>c is >= '\u3400' and <= '\u9fff')
-            || !RenPyNativeLanguageContext.TryRead(parts[3],out var lang,out _)
+            || parts[4].Length is <2 or >1200 || value.Length>2400 || value.Any(c=>c is >= '\u3400' and <= '\u9fff')) return false;
+        if (string.Equals(parts[4],value.Trim(),StringComparison.OrdinalIgnoreCase)
+            && EnglishMenuLabel.Resolve(parts[3],parts[4],parts[1])!=null) return true;
+        if (parts[4].Length<5 || !RenPyNativeLanguageContext.TryRead(parts[3],out var lang,out _)
             || !RenPySourceLanguageLayer.LanguageAliases("en").Contains(lang)
             || parts[4].Contains("://",StringComparison.Ordinal) || parts[4].Contains("www.",StringComparison.OrdinalIgnoreCase)) return false;
         var text=RenPyBaseLanguageProbe.Visible(parts[4]);

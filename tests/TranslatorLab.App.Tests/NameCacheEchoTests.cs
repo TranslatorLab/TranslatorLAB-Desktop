@@ -29,6 +29,24 @@ public sealed class NameCacheEchoTests : IDisposable
     }
 
     [Fact]
+    public void StandardButtonsRepairOnlyUnreviewedEnglishInterfaceEchoes()
+    {
+        string layer=RenPyNativeLanguageContext.Scope("english","");
+        string Key(string text,string kind="ui")=>TranslationCache.Key("auto","zh-CN",kind,layer,text);
+        Write(FileName,(Key("LOAD"),"Load",0),(Key("YES"),"YES",0),(Key("NO"),"NO",200),
+            (Key("Skip","name"),"斯基普",0),(Key("Save"),"保留",0),(Key("K_UP"),"K_UP",0));
+        var cache=new TranslationCache(FileName);
+        Assert.Equal(2,cache.RejectedDraftErrorCount);
+        Assert.Equal(4,cache.Count);
+        Assert.Equal("存档",EnglishMenuLabel.Resolve(layer,"SAVE","zh-CN"));
+        Assert.Equal("讀檔",EnglishMenuLabel.Resolve(layer,"Load","zh-TW"));
+        Assert.Null(EnglishMenuLabel.Resolve(layer,"Save me","zh-CN"));
+        Assert.Null(EnglishMenuLabel.Resolve(layer,"[Save]","zh-CN"));
+        Assert.Null(EnglishMenuLabel.Resolve(layer,"Save","ja"));
+        Assert.Null(EnglishMenuLabel.Resolve(RenPyNativeLanguageContext.Scope("french",""),"Save","zh-CN"));
+    }
+
+    [Fact]
     public void RequeueNativeUiProseButKeepManualLabelsLinksAndShortcuts()
     {
         string Key(string label)=>TranslationCache.Key("auto","zh-CN","ui",RenPyNativeLanguageContext.Scope("english",""),label);
