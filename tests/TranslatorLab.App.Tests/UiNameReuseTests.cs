@@ -32,6 +32,114 @@ public sealed class UiNameReuseTests : IAsyncDisposable
 
     private string? Read(string text) => _cache.TryGet("auto","zh-CN","ui",_layer,text,out var value) ? value:null;
 
+    private string? ReadName(string text) => _cache.TryGet("auto","zh-CN","name",_layer,text,out var value) ? value:null;
+
+    [Fact]
+    public async Task ExistingStateDraftsFollowOwnerAcrossLiveCorrectionsWithoutClobberingManualLabels()
+    {
+        var owner=Name("Nina");
+        var state=Name("Nina, whispering");
+        var thought=Name("Nina's thoughts");
+        Seed(owner,"妮娜");
+        Seed(state,"尼娜，低语");
+        Seed(Label(state.Text),"尼娜，低语");
+        Seed(thought,"尼娜的内心独白");
+        _coordinator.AttachChapters([state,Label(state.Text),owner,thought,Label(thought.Text),
+            Label("{b}Nina, whispering{/b}")],_root,GameEngineKind.RenPy);
+        Assert.Equal("妮娜，低语",ReadName(state.Text));
+        Assert.Equal("妮娜，低语",Read(state.Text));
+        Assert.Equal("{b}妮娜，低语{/b}",Read("{b}Nina, whispering{/b}"));
+        Seed(owner,"小妮",TranslationResultQuality.Curated);
+        Assert.Equal("小妮，低语",ReadName(state.Text));
+        Assert.Equal("小妮，低语",Read(state.Text));
+        Assert.Equal("小妮的内心独白",ReadName(thought.Text));
+        Assert.Equal("小妮的内心独白",Read(thought.Text));
+        var live=_coordinator.RequestWithState("name",state.Text,priority:TranslationCoordinator.RequestPriority.Live);
+        Assert.Equal(TranslationCoordinator.RequestDisposition.CacheHit,live.Disposition);
+        Assert.Equal("小妮，低语",await live.Completion);
+        Seed(state,"阿妮，悄声",TranslationResultQuality.Curated);
+        Assert.Equal("阿妮，悄声",Read(state.Text));
+        Seed(Label(state.Text),"阿妮小声说",TranslationResultQuality.Curated);
+        Seed(owner,"小娜",TranslationResultQuality.Curated);
+        Assert.Equal("阿妮，悄声",ReadName(state.Text));
+        Assert.Equal("阿妮小声说",Read(state.Text));
+        Assert.Equal("小娜的内心独白",Read(thought.Text));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task NameStateNeverEntersASecondModelJobWhenOwnerIsAvailable(bool sequential)
+    {
+        _settings.SequentialTranslation=sequential;
+        var rows=new[]{Name("Nina, whispering"),Name("Nina"),Name("Nina (thinking)"),Name("Nina Shouting")};
+        var submissions=new List<string>();
+        _coordinator.AttachChapters(rows,_root,GameEngineKind.RenPy,submitGroup:(jobs,_,complete,_,_,_)=>
+        {
+            for (int i=0;i<jobs.Count;i++)
+            {
+                submissions.AddRange(jobs[i].Texts);
+                complete(i,jobs[i].Texts.Select(s=>s=="Nina" ? "妮娜":"其他").ToArray(),null);
+            }
+            return Task.CompletedTask;
+        });
+        await TranslationRuntime.PretranslateProjectAsync(rows,_coordinator,_cache,_settings,null,default);
+        Assert.Contains("Nina",submissions);
+        Assert.Contains("Nina Shouting",submissions);
+        Assert.DoesNotContain("Nina, whispering",submissions);
+        Assert.DoesNotContain("Nina (thinking)",submissions);
+        Assert.Equal("妮娜，低语",ReadName(rows[0].Text));
+        Assert.Equal("妮娜，思考中",ReadName(rows[2].Text));
+    }
+
+    [Fact]
+    public void UiOnlyStatesRequireAnExactDeclaredOwnerAndStayOutOfOtherLanguages()
+    {
+        var labels=new[]{"Hooded guy, whispering","Mr. North’s thoughts","North, whispering",
+            "Hooded guy, Mike","[Hooded guy], whispering","Hooded guy, come here","Nina, whispering"};
+        var rows=new[]{Name("Hooded guy"),Name("Mr. North"),Name("Nina")}.Concat(labels.Select(Label)).ToArray();
+        Seed(rows[0],"兜帽男");
+        Seed(rows[1],"诺斯先生");
+        Seed(rows[2],"妮娜",layer:RenPyNativeLanguageContext.Scope("french",""));
+        _coordinator.AttachChapters(rows,_root,GameEngineKind.RenPy);
+        Assert.Equal("兜帽男，低语",Read(labels[0]));
+        Assert.Equal("诺斯先生的内心独白",Read(labels[1]));
+        Assert.All(labels.Skip(2),s=>Assert.Null(Read(s)));
+        Assert.Null(ReadName(labels[0]));
+    }
+
+    [Fact]
+    public void ConflictingSpellingsAndUnknownOwnersAreNeverGuessed()
+    {
+        Seed(Name("Nina"),"妮娜");
+        Seed(Name("NINA"),"尼娜");
+        Seed(Name("Man in blue"),"蓝衣人");
+        var inner=Name("Man's thoughts");
+        Seed(inner,"男子的内心独白");
+        _coordinator.AttachChapters([Name("Nina"),Name("Man in blue"),inner,
+            Label(inner.Text),Label("Nina, shouting"),Label("Man, whispering")],_root,GameEngineKind.RenPy);
+        Assert.Null(Read("Nina, shouting"));
+        Assert.Null(Read("Man, whispering"));
+        Assert.Equal("男子的内心独白",Read(inner.Text));
+    }
+
+    [Theory]
+    [InlineData("Nina, whispering","zh-CN","，低语")]
+    [InlineData("Nina (Whispering)","zh-TW","，低語")]
+    [InlineData("Nina Whispering","zh-CN","，低语")]
+    [InlineData("Nina’s thoughts","zh-TW","的內心獨白")]
+    [InlineData("Nina (narrating)","zh-CN","，旁白")]
+    [InlineData("Nina, doctor","zh-CN",null)]
+    [InlineData("Nina's Mom","zh-CN",null)]
+    [InlineData("Nina, whispering","ja",null)]
+    [InlineData("Nina, John, whispering","zh-CN",null)]
+    public void StateSuffixesAreAnchoredAndLocalized(string source,string target,string? suffix)
+    {
+        var state=SpeakerNamePolicy.ParseState(source,target);
+        Assert.Equal(suffix,state?.Suffix);
+        if (suffix!=null) Assert.Equal("Nina",state?.Owner);
+    }
+
     [Fact]
     public async Task OfflineCachedNamesRepairOldDraftsAndPreserveIndependentEditsWithoutInference()
     {

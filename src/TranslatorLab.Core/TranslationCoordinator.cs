@@ -629,7 +629,8 @@ internal sealed partial class TranslationCoordinator : IAsyncDisposable
                 FocusGeneration: focusGeneration));
 
         CachedTranslation? existingTranslation = null;
-        if (TryReuseUiName(kind,context,sourceText,admissionCancellationToken,out var cached)
+        if (TryReuseSpeakerState(kind,context,sourceText,admissionCancellationToken,out var cached)
+            || TryReuseUiName(kind,context,sourceText,admissionCancellationToken,out cached)
             || _cache.TryGetEntry(
                 _settings.SourceLanguage,
                 _settings.TargetLanguage,
@@ -1277,6 +1278,7 @@ internal sealed partial class TranslationCoordinator : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
+        _cache.TranslationPublished-=OnSpeakerPublished;
         Interlocked.Exchange(ref _accepting, 0);
         _liveQueue.Writer.TryComplete();
         _lookaheadQueue.Writer.TryComplete();

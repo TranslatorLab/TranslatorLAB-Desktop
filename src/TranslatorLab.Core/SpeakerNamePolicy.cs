@@ -42,6 +42,37 @@ internal static class SpeakerNamePolicy
             && result.StartsWith(owner, StringComparison.OrdinalIgnoreCase);
     }
 
+    // Exact character captions only. A comma can also separate several
+    // actors, and an arbitrary possessive may be another person's name.
+    internal readonly record struct State(string Owner, string Suffix);
+    private static readonly Regex StateLabel = new(
+        @"\A(?<owner>[^,，()\r\n]+?)(?:[,，] *(?<mode>[A-Za-z]+)| +\((?<mode>[A-Za-z]+)\)| +(?<mode>whispering|thinking|thoughts))\z",
+        Options | RegexOptions.IgnoreCase);
+
+    internal static State? ParseState(string text, string target)
+    {
+        if (text.Length is < 5 or > 110 || target is not ("zh-CN" or "zh-TW")) return null;
+        if (!text.Contains(' ') && !text.Contains(',') && !text.Contains('，')) return null;
+        bool tw=target=="zh-TW";
+        if (ThoughtOwner(text) is {} person) return new(person,tw ? "的內心獨白" : "的内心独白");
+        var match=StateLabel.Match(text);
+        if (!match.Success) return null;
+        string owner=match.Groups["owner"].Value.Trim();
+        if (!TranslationCache.SimpleLabel(owner)) return null;
+        var suffix=match.Groups["mode"].Value.ToLowerInvariant() switch
+        {
+            "whispering" => tw ? "，低語" : "，低语",
+            "shouting" => "，大喊",
+            "thinking" => "，思考中",
+            "thoughts" => tw ? "的內心獨白" : "的内心独白",
+            "narrating" => "，旁白",
+            "asleep" => "，熟睡",
+            "awake" => "，清醒",
+            _ => null
+        };
+        return suffix==null ? null : new(owner,suffix);
+    }
+
     internal static string? ThoughtOwner(string source)
     {
         if (source.Length > 110 || !source.EndsWith("thoughts", StringComparison.OrdinalIgnoreCase)) return null;

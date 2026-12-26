@@ -13,6 +13,8 @@ internal sealed partial class TranslationCoordinator
 
     private void IndexSpeakers(IReadOnlyList<CatalogEntry> entries, GameEngineKind engine)
     {
+        _cache.TranslationPublished-=OnSpeakerPublished;
+        _speakerStateDependents.Clear();
         _speakerUiAliases.Clear();
         _speakerUiStates.Clear();
         _speakerLabels.Clear();
@@ -71,19 +73,20 @@ internal sealed partial class TranslationCoordinator
             .ToDictionary(g => g.Key, g => g.ToArray(),StringComparer.Ordinal);
         var separate = new List<(CatalogEntry Entry,GameTranslationContext Context)>();
         var initialLayer = NativeIdentityContext("name");
-        // A name and its thoughts label may be in different parallel batches.
-        // Defer only an exact possessive with a known, independent owner.
-        var thoughts = new Dictionary<string,string>(StringComparer.Ordinal);
+        // Wait for the independent owner even when its batch finishes last.
+        var states = new Dictionary<string,SpeakerNamePolicy.State>(StringComparer.Ordinal);
         if (SpeakerNamePolicy.ChineseTarget(_settings.SourceLanguage, _settings.TargetLanguage))
         {
             foreach (var (key, group) in aliases)
             {
-                if (SpeakerNamePolicy.ThoughtOwner(group[0].Entry.Text) is not { } owner) continue;
-                if (aliases.ContainsKey(owner.ToUpperInvariant()) || ChapterHit("name",initialLayer,owner,out _))
-                    thoughts.Add(key,owner);
+                var label=group[0].Entry.Text;
+                if (SpeakerNamePolicy.ParseState(label,_settings.TargetLanguage) is not {} state) continue;
+                if (SpeakerNamePolicy.ThoughtOwner(label)==null && !_speakerUiStates.Contains(label)) continue;
+                if (aliases.ContainsKey(state.Owner.ToUpperInvariant()) || ChapterHit("name",initialLayer,state.Owner,out _))
+                    states.Add(key,state);
             }
         }
-        var jobs = aliases.Where(pair => !thoughts.ContainsKey(pair.Key))
+        var jobs = aliases.Where(pair => !states.ContainsKey(pair.Key))
             .Select(pair => pair.Value[0]).Chunk(batchSize).Select(g => new GroupJob(-1,g));
         await RunGroupsAsync(jobs,live,(number,items) =>
         {
@@ -111,24 +114,22 @@ internal sealed partial class TranslationCoordinator
             }
             finished(-1,expanded);
         },token,yieldAdmission:yieldAdmission).ConfigureAwait(false);
-        if (thoughts.Count > 0 && initialLayer == NativeIdentityContext("name") && yieldAdmission?.Invoke()!=true)
+        if (states.Count > 0 && initialLayer == NativeIdentityContext("name") && yieldAdmission?.Invoke()!=true)
         {
             var resolved = new List<CatalogEntry>();
             var changed = false;
             lock (_focusScheduleGate)
             {
                 if (initialLayer != NativeIdentityContext("name")) return;
-                foreach (var (key, owner) in thoughts)
+                foreach (var (key, state) in states)
                 foreach (var row in aliases[key])
                 {
                     token.ThrowIfCancellationRequested();
                     var entry = row.Entry;
-                    if (ChapterHit("name",initialLayer,owner,out var translated)
-                        && TranslationCache.SimpleLabel(translated.Text))
+                    if (ComposeSpeakerState(initialLayer,state) is {} value)
                     {
-                        var value = translated.Text + (_settings.TargetLanguage=="zh-TW" ? "的內心獨白" : "的内心独白");
                         var result = _cache.Publish(_settings.SourceLanguage,_settings.TargetLanguage,
-                            "name",initialLayer,entry.Text,value,TranslationResultQuality.MachineDraft,false);
+                            "name",initialLayer,entry.Text,value,TranslationResultQuality.MachineDraft,true);
                         if (result.TextChanged)
                         {
                             changed = true;

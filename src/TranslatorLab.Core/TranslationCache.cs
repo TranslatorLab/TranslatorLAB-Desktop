@@ -120,7 +120,7 @@ internal sealed partial class TranslationCache
     private long _contentRevision;
     private long _mutationVersion;
     private long _savedVersion;
-    private event Action<CacheTranslationPublication>? TranslationPublished;
+    internal event Action<CacheTranslationPublication>? TranslationPublished;
 
     public TranslationCache(string path, RenPyNativeTranslationStore? nativeStore = null, bool repairRpgMakerText = false)
         : this(path, nativeStore, repairRpgMakerText, null) { }

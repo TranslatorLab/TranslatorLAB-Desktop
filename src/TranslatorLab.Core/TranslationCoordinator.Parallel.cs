@@ -259,12 +259,7 @@ internal sealed partial class TranslationCoordinator
                 if (update.TextChanged) Interlocked.Increment(ref _translated);
             }
         }
-        if (changes.Count > 0)
-        {
-            ScheduleCacheSave();
-            if (_speakerUiAliases.Count>0)
-                RefreshSpeakerUi(changes.Where(c=>c.Line.Entry.Kind=="name").Select(c=>c.Line.Source),layer,token);
-        }
+        if (changes.Count > 0) ScheduleCacheSave();
     }
 
     private IEnumerable<GroupJob> ChoiceJobs(

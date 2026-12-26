@@ -44,11 +44,6 @@ internal sealed partial class TranslationCoordinator
             };
             return new(subject,(person ? "" : lead)+match.Groups["sep"].Value,suffix,person ? lead : null);
         }
-        int pos=text.IndexOf(", ",StringComparison.Ordinal);
-        if (pos>0
-            && text[(pos+2)..].ToLowerInvariant() is "asleep" or "awake"
-            && UiSpeaker(text[..pos],out _) is {} owner)
-            return new(owner,"",text.EndsWith("asleep",StringComparison.OrdinalIgnoreCase) ? "，熟睡" : "，清醒");
         return null;
     }
 
@@ -76,7 +71,7 @@ internal sealed partial class TranslationCoordinator
             offset+=body.Index;
             text=body.Value;
         }
-        if (_speakerUiStates.Contains(text)) return text;
+        if (_speakerUiStates.Contains(text) || DeclaredSpeakerState(text)!=null) return text;
         return _speakerLabels.TryGetValue(text,out var declaration)
             && GameNameTerminology.IsUnambiguousLabel(declaration.Text)
             && EnglishMenuLabel.Resolve(NativeIdentityContext("ui"),text,_settings.TargetLanguage)==null
@@ -86,17 +81,24 @@ internal sealed partial class TranslationCoordinator
     private void IndexSpeakerUi(IReadOnlyList<CatalogEntry> entries)
     {
         if (_speakerLabels.Count==0 || !_cache.UsesRenPySyntax) return;
-        // A state is reusable only if the full label is independently
-        // present in the cast or name box, and its owner is a known name.
+        // Index only confirmed name records. UI-only captions may still
+        // compose from a declared owner without creating a new cast member.
         foreach (var row in entries)
         {
-            if (row.Kind!="name" || row.Text.Length>100 || row.Context is not ("character" or "character-display")
+            if (row.Kind!="name" || row.Context is not ("character" or "character-display")
                 && !row.Source.EndsWith("runtime-misses.tsv",StringComparison.OrdinalIgnoreCase)) continue;
             var label=TextIdentity.Canonicalize(row.Text);
-            var comma=label.IndexOf(", ",StringComparison.Ordinal);
-            var owner=comma>0 && label[(comma+2)..].ToLowerInvariant() is "whispering" or "shouting" or "thinking" or "asleep" or "awake"
-                ? label[..comma] : SpeakerNamePolicy.ThoughtOwner(label);
-            if (owner!=null && !owner.Contains(',') && UiSpeaker(owner,out _)!=null) _speakerUiStates.Add(label);
+            if (DeclaredSpeakerState(label) is not {} state)
+            {
+                // A named inner monologue can have no separately speaking
+                // owner. Reuse its exact record, never a longer partial match.
+                if (SpeakerNamePolicy.ThoughtOwner(label)!=null) _speakerUiStates.Add(label);
+                continue;
+            }
+            _speakerUiStates.Add(label);
+            if (!_speakerStateDependents.TryGetValue(state.Owner,out var dependents))
+                _speakerStateDependents[state.Owner]=dependents=new(StringComparer.Ordinal);
+            dependents.Add(label);
         }
         foreach (var row in entries)
         {
@@ -110,10 +112,15 @@ internal sealed partial class TranslationCoordinator
                 labels.Add(source);
             }
             Register(binding.Name);
+            if (DeclaredSpeakerState(binding.Name) is {} state) Register(state.Owner);
             if (binding.Lead!=null) Register(binding.Lead);
         }
         // Old UI echoes would otherwise count as complete and the bridge
         // would never ask for the corrected spelling.
+        _cache.TranslationPublished+=OnSpeakerPublished;
+        var layer=NativeIdentityContext("name");
+        foreach (var label in _speakerUiStates)
+            TryReuseSpeakerState("name",layer,label,_shutdown.Token,out _);
         RefreshSpeakerUi(_speakerUiAliases.Keys,NativeIdentityContext("ui"),_shutdown.Token);
     }
 
@@ -140,6 +147,8 @@ internal sealed partial class TranslationCoordinator
             string? Lookup(string name)
             {
                 bool state=_speakerUiStates.Contains(name);
+                if (!state && DeclaredSpeakerState(name) is {} uiOnly)
+                    return ComposeSpeakerState(layer,uiOnly);
                 CachedTranslation? candidate=state
                     ? _cache.TryGetEntry(source,target,"name",layer,name,out var exact) ? exact : null
                     : _cache.UniformName(source,target,layer,name);
