@@ -88,6 +88,8 @@ internal sealed partial class TranslationProgressTracker : IDisposable
     {
         text = TextIdentity.Canonicalize(text ?? string.Empty);
         if (text.Length == 0) return;
+        if (kind=="ui" && _cache.IsInterfaceMenuAlias(_sourceLanguage,_targetLanguage,context,text,out var layer))
+            (kind,context)=("menu",layer);
         var key = TranslationCache.Key(_sourceLanguage, _targetLanguage, kind, context, text);
         lock (_gate)
         {

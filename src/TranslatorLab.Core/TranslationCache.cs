@@ -89,6 +89,10 @@ internal sealed partial class TranslationCache
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public Dictionary<string,string>? ChoiceReviews { get; set; }
 
+        [JsonPropertyOrder(7)]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string[]? InterfaceMenus { get; set; }
+
         [JsonIgnore]
         public HashSet<string> ExplicitGeneratedKeys { get; set; } = new(StringComparer.Ordinal);
 
@@ -189,6 +193,9 @@ internal sealed partial class TranslationCache
         foreach (var key in _entries.Keys) IndexName(key);
         _sharedUi = document.SharedUi;
         _choiceReviews = document.ChoiceReviews ?? new(StringComparer.Ordinal);
+        if (UsesRenPySyntax && document.InterfaceMenus is { } buttons)
+            foreach (var key in buttons)
+                if (key is not null && IsInterfaceMenuKey(key)) _interfaceMenus.Add(key);
         _contentRevision = Math.Max(0, document.Revision);
         _mutationVersion = Math.Max(0, document.Revision);
         _savedVersion = document.RequiresSave
@@ -517,6 +524,8 @@ internal sealed partial class TranslationCache
         {
             if (TryGetSharedUi(sourceLanguage, targetLanguage, kind, context, text, out translation)) return true;
             var key = Key(sourceLanguage, targetLanguage, kind, context, text);
+            if (kind == "ui" && _interfaceMenus.Count>0)
+                key = InterfaceMenuFallback(sourceLanguage, targetLanguage, context, text, key);
             if (_entries.TryGetValue(key, out translation!) && IsSafeOwnedRenPyTranslation(key, translation)) return true;
             translation = null!;
             return false;
@@ -554,6 +563,8 @@ internal sealed partial class TranslationCache
                 return true;
             }
             var key = Key(sourceLanguage, targetLanguage, kind, context, text);
+            if (kind == "ui" && _interfaceMenus.Count>0)
+                key = InterfaceMenuFallback(sourceLanguage, targetLanguage, context, text, key);
             if (!_entries.TryGetValue(key, out var value) || !IsSafeOwnedRenPyTranslation(key, value))
             {
                 translation = default;
@@ -876,6 +887,7 @@ internal sealed partial class TranslationCache
         SharedUi = new Dictionary<string, string>(_sharedUi, StringComparer.Ordinal),
         RpgMakerTextSyntaxVersion = _rpgMakerTextSyntaxVersion,
         ChoiceReviews = _choiceReviews.Count==0 ? null : new(_choiceReviews,StringComparer.Ordinal),
+        InterfaceMenus = _interfaceMenus.Count==0 ? null : _interfaceMenus.ToArray(),
     };
 
     private async Task<CacheSaveResult> SaveCoreAsync(

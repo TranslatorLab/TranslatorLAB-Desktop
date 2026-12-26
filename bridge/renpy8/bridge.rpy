@@ -243,6 +243,36 @@ init 999 python hide:
                             or isinstance(revision, bool) or revision < 0
                             or _lt_text(revision) != after[1]):
                         return None
+                # Only screen buttons declared by this catalog have a UI alias.
+                # Rebuild from the authoritative menu value on every revision.
+                buttons = document.get("interfaceMenus")
+                if isinstance(buttons, _lt_python_list):
+                    for key in buttons:
+                        if not isinstance(key, _lt_text_types) or key not in entries:
+                            continue
+                        parts = key.split("\x1e")
+                        if (len(parts) not in (4, 5) or parts[2] != "menu"
+                                or parts[0] != self.source_language or parts[1] != self.target_language):
+                            continue
+                        if len(parts) == 5:
+                            scope = self._decode_native_context(parts[3])
+                            if scope is None or scope[1]:
+                                continue
+                        parts[2] = "ui"
+                        ui = "\x1e".join(parts)
+                        if ui not in entries:
+                            entries[ui] = entries[key]
+                            continue
+                        qualities = document.get("qualities")
+                        quality = qualities.get(ui) if isinstance(qualities, _lt_python_dict) else None
+                        if (isinstance(quality, _lt_integer_types) and not isinstance(quality, bool)
+                                and quality == 0 and self.target_language in ("zh-CN", "zh-TW")
+                                and isinstance(entries[ui], _lt_text_types)
+                                and isinstance(entries[key], _lt_text_types)
+                                and re.search(r"[\u3400-\u9fff]", entries[key])
+                                and entries[ui].replace(" ", "") == parts[-1].replace(" ", "")
+                                and self._cache_interpolation_compatible(parts[-1], entries[key])):
+                            entries[ui] = entries[key]
                 return entries, after, shared_ui
             except Exception:
                 return None
@@ -724,6 +754,18 @@ init 999 python hide:
         @classmethod
         def _compile_ui_numeric_template(cls, source, translation):
             try:
+                # FilePageNameInputValue and similar screens format a single
+                # anonymous Python field before passing the result to Text.
+                # Accept only a plain labelled numeric slot, never execute
+                # format strings or treat Ren'Py markup as a field.
+                if "{}" in source or "{}" in translation:
+                    for label in (source, translation):
+                        if (label.count("{}") != 1 or label.count("{") != 1
+                                or label.count("}") != 1 or "[" in label or "]" in label
+                                or not any(ch.isalpha() for ch in label)):
+                            return None
+                    source = source.replace("{}", "{0}")
+                    translation = translation.replace("{}", "{0}")
                 source_parsed = cls._parse_ui_numeric_template(source)
                 translation_parsed = cls._parse_ui_numeric_template(translation)
                 if source_parsed is None or translation_parsed is None:
@@ -1004,6 +1046,14 @@ init 999 python hide:
                 # actually changes, even if its internal generation advances.
                 if state is not None and state.get("progress_source") == text:
                     return False
+                # An already resolved numeric label is one template, not a
+                # new translation job for every displayed page or counter.
+                if (self.local_translation and self.directory_mode
+                        and re.search(r"[0-9]", text)
+                        and self._cache_key("ui", text) not in self.cache):
+                    numeric = self._cached_ui_numeric(text)
+                    if numeric and self._cache_interpolation_compatible(text, numeric):
+                        return False
                 progress_written = self._record_runtime_progress(
                     "ui", text, context, location)
                 # A file row locates progress but cannot carry the live context
@@ -2374,12 +2424,12 @@ init 999 python hide:
                     # never a guess from a language code or the active Chinese UI.
                     value = translate(text, language=language)
                     if isinstance(value, _lt_text_types) and "\x00" not in value:
-                        return self._source_layer_visible_text(value)
+                        return self._source_layer_visible_text(value, mapped=value != text)
             except Exception:
                 pass
             return self._source_layer_visible_text(text)
 
-        def _source_layer_visible_text(self, text):
+        def _source_layer_visible_text(self, text, mapped=False):
             # Partial native packs can expose a base-language UI string. Use
             # exact native table matches only, with the original controls intact.
             source = getattr(self, "source_renpy_language", "")
@@ -2387,11 +2437,17 @@ init 999 python hide:
                 return text
             resolved = getattr(self, "auto_source", "") or self.source_language.lower()
             japanese = resolved == "ja"
+            # A screen may interpolate a Latin-script base label after native
+            # translation. Explicit English has no AUTO hint. Only try the
+            # selected exact English table while that layer is actually active.
+            selected_english = (source and not mapped and self.source_language.lower() in ("en", "en-us", "en-gb")
+                                and source.lower() in ("english", "en", "eng", "en_us", "en_gb")
+                                and self._native_source_layer() == source)
             if (not source or (getattr(self, "native_language", "")
                                and not self._native_target_layer_active())
                     or not (resolved.startswith("en") or japanese)
                     or not isinstance(text, _lt_text_types) or not text.strip()
-                    or (not getattr(self, "auto_source", "") and not japanese
+                    or (not getattr(self, "auto_source", "") and not japanese and not selected_english
                         and re.search(u"[\u0400-\u052f]", text) is None)
                     or (self._already_chinese(text) and not re.search(u"[\u3040-\u30ff]", text))):
                 return text
@@ -3366,6 +3422,8 @@ init 999 python hide:
                 reference = binding.get("ref")
                 widget = reference() if callable(reference) else None
                 source = binding.get("source")
+                if binding.get("kind") == "dialogue":
+                    continue  # History is refreshed on cache changes only.
                 menu_binding = binding.get("kind") == "menu"
                 cached = (self._cached(binding["kind"], source, binding.get("context"))
                           if binding.get("kind") in ("menu", "name") else self._cached_ui(source, binding.get("system_menu", False)))
@@ -4045,6 +4103,24 @@ init 999 python hide:
                     return source, "", ""
             return plain, prefix, suffix
 
+        def _cached_history_dialogue(self, source):
+            # A history widget is neither a new UI string nor the current
+            # playhead. Require a real dialogue key, never a wildcard match.
+            text = self._canonical_key_text(source)
+            if (not text or ("dialogue\x1f" + text not in self.cache_by_text
+                             and ("dialogue", text) not in getattr(self, "_base_captions", {})
+                             and self._cache_key("dialogue", source) not in self.cache)):
+                return None
+            try:
+                if (renpy.get_screen("history") is not None and not self._system_menu_active()
+                        and any(getattr(row, "what", None) == source
+                                for row in getattr(renpy.store, "_history_list", ()))
+                        and self._cached_ui(source) is None):
+                    return self._cached("dialogue", source)
+            except Exception:
+                pass
+            return None
+
         def _observe_ui_widget(self, widget):
             if (getattr(widget, "_en_cn_dlss5_notice", False)
                     or not self._native_language_active() or self.ui_apply_depth
@@ -4102,12 +4178,9 @@ init 999 python hide:
                 self._source_layer_visible_text(self._ui_logical_source(parameter))
                 if isinstance(parameter, _lt_text_types) else None)
             actual_source = self._source_layer_visible_text(self._ui_logical_source(actual))
-            progress_source = (
-                actual_source
-                if self._eligible_ui_text(actual_source)
-                else parameter_source)
-            speaker = (self._speaker_source(widget, actual_source)
-                       if self._eligible_ui_text(actual_source) else None)
+            eligible_actual = self._eligible_ui_text(actual_source)
+            progress_source = actual_source if eligible_actual else parameter_source
+            speaker = self._speaker_source(widget, actual_source) if eligible_actual else None
             if speaker is not None:
                 label, prefix, suffix = speaker
                 binding = self._register_ui_binding(widget, generation, label, actual)
@@ -4125,7 +4198,15 @@ init 999 python hide:
                 else:
                     self._request("name", label, None, None, None, location, "current-screen", "live")
                 return
-            if self._eligible_ui_text(progress_source):
+            if eligible_actual:
+                history = self._cached_history_dialogue(actual_source)
+                if history is not None:
+                    binding = self._register_ui_binding(widget, generation, actual_source, actual)
+                    if binding is not None:
+                        binding["kind"] = "dialogue"
+                        self._apply_ui_binding(binding, history)
+                    return
+            if eligible_actual or self._eligible_ui_text(progress_source):
                 self._record_ui_progress_once(
                     widget, generation, progress_source, None,
                     source_hint or "renpy-visible-text")
@@ -4142,23 +4223,13 @@ init 999 python hide:
             if self._is_ui_translation_output(actual):
                 return
             source = actual_source
-            if source is None or not self._eligible_ui_text(source):
+            if not eligible_actual:
                 return
             binding = self._register_ui_binding(widget, generation, source, actual)
             if binding is None:
                 return
             binding["system_menu"] = self._system_menu_active()
             cached = self._cached_ui(source, binding["system_menu"])
-            if cached is None and not binding["system_menu"]:
-                # History is a screen, but an exact history entry is dialogue.
-                # Never send arbitrary system controls through the story cache.
-                try:
-                    if (renpy.get_screen("history") is not None
-                            and any(getattr(row, "what", None) == source
-                                    for row in getattr(renpy.store, "_history_list", ()))):
-                        cached = self._cached("dialogue", source)
-                except Exception:
-                    pass
             if cached is not None:
                 self._apply_ui_binding(binding, cached)
                 return
@@ -4265,7 +4336,7 @@ init 999 python hide:
                         self.ui_bindings.pop(widget_id, None)
                         continue
                     cached = (self._cached(binding["kind"], binding.get("source"), binding.get("context"))
-                              if binding.get("kind") in ("menu", "name") else self._cached_ui(binding.get("source"), binding.get("system_menu", False)))
+                              if binding.get("kind") in ("menu", "name", "dialogue") else self._cached_ui(binding.get("source"), binding.get("system_menu", False)))
                     binding["checked_state"] = self.cache_state
                     if cached is not None and cached != binding.get("translation"):
                         if not self._apply_ui_binding(binding, cached):

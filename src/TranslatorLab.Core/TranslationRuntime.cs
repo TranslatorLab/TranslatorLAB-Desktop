@@ -3030,7 +3030,10 @@ internal sealed partial class TranslationRuntime : IAsyncDisposable
             // A playable draft was previously counted as complete by lookahead.
             // Its still-pending refinement now belongs to the visible screen,
             // and must be promoted through the existing exact-key SingleFlight.
-            RequestCachedRefinement(kind, sourceText, context, source, observation.Location,
+            var owner = context;
+            if (_coordinator.RequiredDisplayQuality < _coordinator.RequiredResultQuality)
+                TryFindPlayableContext(kind, sourceText, context, out owner);
+            RequestCachedRefinement(kind, sourceText, owner, source, observation.Location,
                 TranslationCoordinator.RequestPriority.Live, generation);
             return;
         }
@@ -3080,38 +3083,10 @@ internal sealed partial class TranslationRuntime : IAsyncDisposable
             }
         }
 
-        if (CacheSatisfiesProvider(
-                _cache,
-                _coordinator.RequiredDisplayQuality,
-                _settings.SourceLanguage,
-                _settings.TargetLanguage,
-                kind,
-                context,
-                sourceText))
+        if (TryFindPlayableContext(kind, sourceText, context, out var cachedContext))
         {
             RequestCachedRefinement(
-                kind, sourceText, context, source, observation.Location,
-                TranslationCoordinator.RequestPriority.Live, generation);
-            completed.Add(dedupKey);
-            completedCatalogTexts.Add(textKey);
-            return;
-        }
-
-        var contextFree = ContextWithoutScene(context);
-        if (context != contextFree
-            && CacheSatisfiesProvider(
-                _cache,
-                _coordinator.RequiredDisplayQuality,
-                _settings.SourceLanguage,
-                _settings.TargetLanguage,
-                kind,
-                contextFree,
-                sourceText))
-        {
-            // Context-free catalog output can satisfy a contextual binding;
-            // two distinct non-empty contexts are never merged here.
-            RequestCachedRefinement(
-                kind, sourceText, contextFree, source, observation.Location,
+                kind, sourceText, cachedContext, source, observation.Location,
                 TranslationCoordinator.RequestPriority.Live, generation);
             completed.Add(dedupKey);
             completedCatalogTexts.Add(textKey);
@@ -3136,6 +3111,23 @@ internal sealed partial class TranslationRuntime : IAsyncDisposable
         _timeline.Record(
             "live_buffered",
             RuntimeCandidateTimelineFields(candidate, outcome: "current_screen"));
+    }
+
+    // Captures and predictions carry the script node, while offline chapters
+    // store a scene-free key in the same native language. A hit still belongs
+    // to the requested scene for deduplication. Refine only its actual owner.
+    private bool TryFindPlayableContext(string kind, string text, string context, out string owner)
+    {
+        bool Playable(string key) => CacheSatisfiesProvider(_cache, _coordinator.RequiredDisplayQuality,
+            _settings.SourceLanguage, _settings.TargetLanguage, kind, key, text);
+
+        owner = context;
+        if (Playable(context)) return true;
+        var layer = ContextWithoutScene(context);
+        if (layer == context || layer.Length == 0 && context.StartsWith(RenPyNativeLanguageContext.Prefix, StringComparison.Ordinal)
+            || !Playable(layer)) return false;
+        owner = layer;
+        return true;
     }
 
     private void RequestCachedRefinement(
@@ -3191,10 +3183,9 @@ internal sealed partial class TranslationRuntime : IAsyncDisposable
             if (completed.Contains(identity)) continue;
             if (FindContextCompatibleCandidate(candidates.Values, generation, entry.Kind, text, context) is not null)
                 continue;
-            if (CacheSatisfiesProvider(_cache, _coordinator.RequiredDisplayQuality,
-                _settings.SourceLanguage, _settings.TargetLanguage, entry.Kind, context, text))
+            if (TryFindPlayableContext(entry.Kind, text, context, out var cachedContext))
             {
-                RequestCachedRefinement(entry.Kind, text, context, entry.BranchPath ?? "route",
+                RequestCachedRefinement(entry.Kind, text, cachedContext, entry.BranchPath ?? "route",
                     entry.NodeId ?? "", TranslationCoordinator.RequestPriority.Lookahead, generation);
                 completed.Add(identity);
                 continue;

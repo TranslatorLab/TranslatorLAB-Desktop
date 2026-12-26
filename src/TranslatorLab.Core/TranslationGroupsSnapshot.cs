@@ -71,11 +71,23 @@ internal sealed partial class TranslationCoordinator
         // can share the same name key. Prefer the actual speaker in that case.
         var speakers = new HashSet<string>(StringComparer.Ordinal);
         var choices = new HashSet<string>(StringComparer.Ordinal);
+        var buttons = new HashSet<string>(StringComparer.Ordinal);
         foreach (var entry in entries)
         {
             token.ThrowIfCancellationRequested();
             if (CatalogSpeaker.IsSpeaker(entry)) speakers.Add(TextIdentity.Canonicalize(entry.Text));
             if (CatalogChoice.IsChoice(entry)) choices.Add(TextIdentity.Canonicalize(entry.Text));
+            else if (_cache.UsesRenPySyntax && entry.Kind == "menu"
+                && (entry.Context?.StartsWith("screen:",StringComparison.Ordinal)==true
+                    || entry.Context=="compiled-ast" && entry.StoryChapter < 0)
+                && !RenPyTextProtector.DisplayControlOnly(entry.Text))
+                buttons.Add(TextIdentity.Canonicalize(entry.Text));
+        }
+        if (_cache.UsesRenPySyntax)
+        {
+            buttons.ExceptWith(choices);
+            if (_cache.IndexInterfaceMenus(_settings.SourceLanguage,_settings.TargetLanguage,layer,buttons))
+                ScheduleCacheSave();
         }
         // Reuse the already ordered static index. Register once before a live
         // launch, even if no whole-project pass will ever be requested.

@@ -141,6 +141,8 @@ internal sealed partial class TranslationProgressTracker
 
     internal void RegisterGroupRow(string kind, string context, string text, bool native, bool speaker = true, bool choice = false)
     {
+        if (kind=="ui" && _cache.IsInterfaceMenuAlias(_sourceLanguage,_targetLanguage,context,text,out var layer))
+            (kind,context)=("menu",layer);
         var key = TranslationCache.Key(_sourceLanguage, _targetLanguage, kind, context, text);
         var initial = InitialText(key);
         lock (_gate)
