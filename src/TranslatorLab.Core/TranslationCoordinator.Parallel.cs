@@ -235,6 +235,8 @@ internal sealed partial class TranslationCoordinator
         for (int i = 0; i < item.Lines.Length; i++)
         {
             var row = item.Lines[i];
+            if (row.Names?.Any(term=>_cache.UniformName(_settings.SourceLanguage,_settings.TargetLanguage,
+                    layer,term.Source)?.Text!=term.Target)==true) continue;
             if (!output.TryGetValue(i.ToString(System.Globalization.CultureInfo.InvariantCulture), out var value)) continue;
             var text = RenPyTextProtector.Restore(value, row.Protected);
             if (string.IsNullOrWhiteSpace(text)
@@ -250,15 +252,22 @@ internal sealed partial class TranslationCoordinator
             if (layer != NativeIdentityContext("dialogue")) return;
             foreach (var (row,text) in changes)
             {
+                var previous=item.Job.Choice ? ChoiceHistory(row.Entry) : "";
                 var update = _cache.Publish(_settings.SourceLanguage, _settings.TargetLanguage, row.Entry.Kind, layer,
-                    row.Source, text, TranslationResultQuality.MachineDraft, replaceEqualQuality: false);
+                    row.Source, text, TranslationResultQuality.MachineDraft, replaceEqualQuality: previous.Length!=0,
+                    choiceHistory:previous);
                 if (update.TextChanged) Interlocked.Increment(ref _translated);
             }
         }
-        if (changes.Count > 0) ScheduleCacheSave();
+        if (changes.Count > 0)
+        {
+            ScheduleCacheSave();
+            if (_speakerUiAliases.Count>0)
+                RefreshSpeakerUi(changes.Where(c=>c.Line.Entry.Kind=="name").Select(c=>c.Line.Source),layer,token);
+        }
     }
 
-    private static IEnumerable<GroupJob> ChoiceJobs(
+    private IEnumerable<GroupJob> ChoiceJobs(
         (CatalogEntry Entry, GameTranslationContext Context)[] rows, int targetSize)
     {
         // Never split one known prompt merely to fill a slot. Legacy rows
@@ -267,6 +276,18 @@ internal sealed partial class TranslationCoordinator
         foreach (var group in rows.Select((row,i)=>(row,i)).GroupBy(x=>(
             x.row.Entry.Source, Id:x.row.Entry.ChoiceMenu>0 ? x.row.Entry.ChoiceMenu : -1-x.i)))
         {
+            // Independent prompts stay in separate rolling slots. Choices
+            // in one prompt share the same unnumbered context, including retries.
+            if (ChoiceHistory(group.First().row.Entry).Length!=0)
+            {
+                if (batch.Count!=0)
+                {
+                    yield return new GroupJob(-1,batch.ToArray(),true);
+                    batch.Clear();
+                }
+                yield return new GroupJob(-1,group.Select(x=>x.row).ToArray(),true);
+                continue;
+            }
             if (batch.Count!=0 && batch.Count+group.Count()>targetSize)
             {
                 yield return new GroupJob(-1,batch.ToArray(),true);
@@ -289,6 +310,21 @@ internal sealed partial class TranslationCoordinator
         {
             var rows=phase.Rows;
             var layer=NativeIdentityContext("dialogue");
+            // The name phase can fill a UI key after the initial cache scan.
+            if (rows[0].Entry.Kind=="ui" && _speakerLabels.Count>0)
+            {
+                var reused=new List<CatalogEntry>();
+                rows=rows.Where(row=>
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (!TryReuseUiName("ui",layer,row.Entry.Text,token,out _)) return true;
+                    phase.Completed(row.Entry);
+                    reused.Add(row.Entry);
+                    return false;
+                }).ToArray();
+                if (reused.Count>0) finished(-1,reused);
+                if (rows.Length==0) return;
+            }
             bool speakers=CatalogSchedule.Role(rows[0].Entry)=="name" && _localChapter!=null
                 && ConfiguredResultQuality==TranslationResultQuality.MachineDraft;
             Task Submit((CatalogEntry Entry,GameTranslationContext Context)[] items, int size,

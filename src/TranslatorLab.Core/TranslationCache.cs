@@ -85,6 +85,9 @@ internal sealed partial class TranslationCache
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
         public int RpgMakerTextSyntaxVersion { get; set; }
 
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public Dictionary<string,string>? ChoiceReviews { get; set; }
+
         [JsonIgnore]
         public HashSet<string> ExplicitGeneratedKeys { get; set; } = new(StringComparer.Ordinal);
 
@@ -184,6 +187,7 @@ internal sealed partial class TranslationCache
         _qualities = document.Qualities;
         foreach (var key in _entries.Keys) IndexName(key);
         _sharedUi = document.SharedUi;
+        _choiceReviews = document.ChoiceReviews ?? new(StringComparer.Ordinal);
         _contentRevision = Math.Max(0, document.Revision);
         _mutationVersion = Math.Max(0, document.Revision);
         _savedVersion = document.RequiresSave
@@ -593,6 +597,22 @@ internal sealed partial class TranslationCache
                 && !HasDefiniteDraftError(sourceLanguage, targetLanguage, kind, source, translation);
     }
 
+    // The bridge still sees the ordinary menu key. Store only digests to
+    // distinguish a previous context-free draft from one checked against
+    // this prompt. A failed/cancelled review leaves the last value intact.
+    private readonly Dictionary<string,string> _choiceReviews;
+    private static string ChoiceDigest(string text) =>
+        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
+
+    internal bool NeedsChoiceReview(string source,string target,string layer,string text,string previous)
+    {
+        if (previous.Length==0 || !TryGetEntry(source,target,"menu",layer,text,out var old)
+            || old.Quality!=TranslationResultQuality.MachineDraft) return false;
+        var key=ChoiceDigest(Key(source,target,"menu",layer,text));
+        lock (_gate)
+            return _choiceReviews.GetValueOrDefault(key)!=ChoiceDigest(previous+"\0"+old.Text);
+    }
+
     internal CachePublishResult Publish(
         string sourceLanguage,
         string targetLanguage,
@@ -601,7 +621,8 @@ internal sealed partial class TranslationCache
         string text,
         string translation,
         TranslationResultQuality quality,
-        bool replaceEqualQuality)
+        bool replaceEqualQuality,
+        string choiceHistory = "")
     {
         CachePublishResult result;
         CacheTranslationPublication publication;
@@ -620,6 +641,16 @@ internal sealed partial class TranslationCache
                 return new CachePublishResult(retained ? existing! : text,
                     retained ? QualityForKey(key) : quality, CandidateAccepted: false,
                     StateChanged: false, TextChanged: false, Revision: _contentRevision);
+            }
+            bool reviewed=kind=="menu" && choiceHistory.Length!=0 && quality==TranslationResultQuality.MachineDraft;
+            bool RecordReview()
+            {
+                if (!reviewed) return false;
+                var identity=ChoiceDigest(key);
+                var stamp=ChoiceDigest(choiceHistory+"\0"+translation);
+                if (_choiceReviews.GetValueOrDefault(identity)==stamp) return false;
+                _choiceReviews[identity]=stamp;
+                return true;
             }
             if (_entries.TryGetValue(key, out var current) && IsSafeOwnedRenPyTranslation(key, current))
             {
@@ -642,11 +673,13 @@ internal sealed partial class TranslationCache
                 var textChanged = !sameText;
                 if (!qualityChanged && !textChanged)
                 {
+                    var recorded=RecordReview();
+                    if (recorded) _mutationVersion++;
                     return new CachePublishResult(
                         current,
                         currentQuality,
                         CandidateAccepted: true,
-                        StateChanged: false,
+                        StateChanged: recorded,
                         TextChanged: false,
                         Revision: _contentRevision);
                 }
@@ -682,6 +715,7 @@ internal sealed partial class TranslationCache
                     Revision: _contentRevision);
             }
 
+            RecordReview();
             if (kind == "name") IndexName(key);
             publication = new CacheTranslationPublication(
                 key, IsDisplayable(translation, quality), _mutationVersion, quality);
@@ -746,6 +780,7 @@ internal sealed partial class TranslationCache
             }
 
             IndexName(key, true);
+            if (kind=="menu" && _choiceReviews.Count!=0) _choiceReviews.Remove(ChoiceDigest(key));
             _qualities.Remove(key);
             _mutationVersion++;
             _contentRevision++;
@@ -834,6 +869,7 @@ internal sealed partial class TranslationCache
         Qualities = new Dictionary<string, TranslationResultQuality>(_qualities, StringComparer.Ordinal),
         SharedUi = new Dictionary<string, string>(_sharedUi, StringComparer.Ordinal),
         RpgMakerTextSyntaxVersion = _rpgMakerTextSyntaxVersion,
+        ChoiceReviews = _choiceReviews.Count==0 ? null : new(_choiceReviews,StringComparer.Ordinal),
     };
 
     private async Task<CacheSaveResult> SaveCoreAsync(

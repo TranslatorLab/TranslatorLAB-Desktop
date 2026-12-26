@@ -1173,6 +1173,7 @@ internal sealed partial class TranslationRuntime : IAsyncDisposable
             if (NativeTextPolicy.IsAlreadyChinese(item.Entry.Text, settings.TargetLanguage, settings.SourceLanguage, coordinator.NativeSourceLanguageHint)
                 || CacheSatisfiesProvider(cache, coordinator.ConfiguredResultQuality, settings.SourceLanguage,
                     settings.TargetLanguage, item.Entry.Kind, identityContext, item.Entry.Text)
+                    && !coordinator.NeedsChoiceReview(item.Entry,identityContext)
                 || coordinator.TryReuseRuntimeUi(item.Entry.Kind, identityContext, item.Entry.Text, cancellationToken, out _)) cached++;
             else if (allowed is null) pending.Add(item);
             else

@@ -252,6 +252,15 @@ internal static class GameNameTerminology
     private static bool IsWordCharacter(char value) =>
         char.IsLetterOrDigit(value) || value is '_' or '\'' or '\u2019' or '-';
 
+    internal static bool IsUnambiguousLabel(string text)
+    {
+        if (text.Length>MaximumNameCharacters || AmbiguousSingleWords.Contains(text)
+            || text.ToLowerInvariant() is "gallery" or "collection" or "collections" or "album"
+                or "map" or "inventory" or "contacts" or "speaker" or "messages" or "home") return false;
+        var words=text.Split(' ');
+        return words.Length<=MaximumNameWords && words.All(word=>IsNameWord(word));
+    }
+
     private static bool IsNameWord(ReadOnlySpan<char> word)
     {
         if (word.Length is < 2 or > MaximumNameCharacters || word[0] is < 'A' or > 'Z') return false;

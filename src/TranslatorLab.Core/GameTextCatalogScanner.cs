@@ -34,6 +34,9 @@ internal sealed record CatalogEntry(
     public int StorySequence { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public int ChoiceMenu { get; init; }
+    // Local to one script. Zero denotes a catalog with no branch information.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public int ChoiceFlow { get; init; }
 }
 
 internal sealed record CatalogScanDiagnostic(
@@ -2324,7 +2327,7 @@ internal sealed class GameTextCatalogScanner
         using var iterator = lines.GetEnumerator();
         bool readNames = !IsRenPyTranslationOutput(source[(source.LastIndexOf('!') + 1)..]);
         var declarations = characterScope ?? new RenPySourceReader.CharacterDefinitions();
-        int chapter = 0, lastLine = -1, sequence = 0, choiceMenu = 0;
+        int chapter = 0, lastLine = -1, sequence = 0, choiceMenu = 0, choiceFlow = 0;
         RenPySourceReader.Scan(() => iterator.MoveNext() ? iterator.Current : null, initialContext,
             cancellationToken, (text, kind, context, number) =>
             {
@@ -2333,10 +2336,11 @@ internal sealed class GameTextCatalogScanner
                 lastLine = number;
                 AddCandidate(entries, kind, text, context, source, $"line:{lineOffset + number}",
                     storyChapter: story ? chapter : 0, storySequence: story ? sequence : 0, renPyDisplay:true,
-                    choiceMenu: kind=="menu" && story ? choiceMenu : 0);
+                    choiceMenu: kind=="menu" && story ? choiceMenu : 0, choiceFlow: story ? choiceFlow : 0);
             }, enterLabel: line => chapter = lineOffset + line,
             includeCharacterNames: readNames, characterScope:declarations, characterSource:source, characterOffset:lineOffset,
-            choiceMenu: line => choiceMenu = line > 0 ? lineOffset + line : 0);
+            choiceMenu: line => choiceMenu = line > 0 ? lineOffset + line : 0,
+            choiceFlow: line => choiceFlow = line > 0 ? lineOffset + line : 0);
         if (readNames && characterScope == null)
         {
             declarations.Resolve((text,file,node) => AddCandidate(entries,"name",text,"character",file,node), cancellationToken,
@@ -2609,6 +2613,7 @@ internal sealed class GameTextCatalogScanner
                                 entries.Add(new CatalogEntry(row.Kind, normalized, "compiled-ast", source, position)
                                 {
                                     StoryChapter = row.StoryChapter,
+                                    ChoiceFlow = row.ChoiceFlow,
                                     StorySequence = sequence,
                                     ChoiceMenu = row.Kind=="menu" && row.StoryChapter>=0 ? Math.Max(0,row.Line) : 0
                                 });
@@ -3931,7 +3936,7 @@ internal sealed class GameTextCatalogScanner
         string context,
         string source,
         string node,
-        bool rpgMakerEvent = false, int storyChapter = 0, int storySequence = 0, bool renPyDisplay = false, int choiceMenu = 0)
+        bool rpgMakerEvent = false, int storyChapter = 0, int storySequence = 0, bool renPyDisplay = false, int choiceMenu = 0, int choiceFlow = 0)
     {
         var normalized = NormalizeText(text);
         if (RenPyCompiledMetadata.IsColorLiteral(kind, normalized)
@@ -3960,7 +3965,7 @@ internal sealed class GameTextCatalogScanner
             normalized,
             SanitizeProvenance(context),
             source.Replace('\\', '/'),
-            SanitizeProvenance(node)) { StoryChapter = storyChapter, StorySequence = storySequence, ChoiceMenu = choiceMenu });
+            SanitizeProvenance(node)) { StoryChapter = storyChapter, StorySequence = storySequence, ChoiceMenu = choiceMenu, ChoiceFlow = choiceFlow });
     }
 
     private static IReadOnlyList<CatalogEntry> NormalizeEntries(

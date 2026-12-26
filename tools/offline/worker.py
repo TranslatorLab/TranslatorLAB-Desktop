@@ -1575,6 +1575,33 @@ def game_batch_prompt(texts, contexts, source, target, retry=False):
         return '\n'.join([direction, *('%03d|%s' % (n,t) for n,t in enumerate(texts,1))])
     if kinds <= {'menu','ui'} and target in ('zh-CN','zh-TW') and source in ('auto','en'):
         hint = hint+'把所有游戏界面文字和说明逐行译成'+LANGUAGES[target]+'，只输出中文译文，保留编号、代号和占位符。'
+    if kinds == {'choice'} or (kinds == {'menu'} and all(c.get('related') and c.get('previous') for c in contexts)):
+        # History is reference-only. Never number it, add it to the output
+        # grammar, or give a neighbouring prompt the wrong question.
+        refs = [tuple(' '.join(line.replace('|',' ').replace('｜',' ').split())[:240] for line in c.get('previous','').splitlines()
+                      if line.strip())[-4:] for c in contexts]
+        if any(refs):
+            if all(r==refs[0] for r in refs):
+                reference = '\n'.join(refs[0])
+            else:
+                reference = '\n'.join('第%d项的前文 %s' % (n,' '.join(r))
+                                      for n,r in enumerate(refs,1) if r)
+            if len(reference)<=4096:
+                direction = ('结合上文，把下列游戏选项翻译成'
+                             +LANGUAGES[target]+'。回答要呼应提问，动作要切合场景，简洁自然。只输出译文，保留编号、竖线和括号内代号。')
+                if target in ('zh-CN','zh-TW') and source in ('auto','en'):
+                    # Distinguish actions described in dialogue from touch
+                    # controls. Hints never supply a row or a numbered answer.
+                    context = reference.casefold()
+                    if (re.search(r'\btap(?:ping)? (?:the )?mat\b',context) and any(re.search(r'\btap\b',t,re.I) for t in texts)
+                            and re.search(r'\b(let go|submit|submission|hold|wrestling)\b',context)):
+                        direction += '这里是格斗场景，tap 表示拍垫认输。'
+                    if ('keep going' in context and 'stop' in context
+                            and any('keep going' in t.casefold() for t in texts) and not re.search(
+                            r'\b(?:walk|run|drive|move|road|path|car|walking|running|driving|moving)\b',context)):
+                        direction += '继续当前行为时，keep going 只译为继续，不要擅自添加走路的意思。'
+                return '\n'.join(['对话上文（仅供参考，不翻译）',reference,direction,
+                                  *('%03d|%s' % (n,t) for n,t in enumerate(texts,1))])
     if kinds == {'choice'} and not retry:
         hint = '将以下对话选项翻译为'+LANGUAGES[target]+'，只输出译文。'+hint
     direction = hint + (('→ '+target) if retry else (LANGUAGES[target]+'：'))

@@ -34,7 +34,7 @@ internal sealed partial class TranslationCoordinator
             if (input.Length > 1000) continue;
             var kind = choice ? "choice" : CatalogSchedule.Role(row.Entry);
             texts.Add(input);
-            contexts.Add(new(Kind:kind));
+            contexts.Add(new(Kind:kind,Previous:choice ? ChoiceHistory(row.Entry) : ""));
             slots.Add((i, location, visible, row.Masked[..start], row.Masked[end..]));
         }
 

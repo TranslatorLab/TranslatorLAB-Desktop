@@ -118,7 +118,7 @@ internal static partial class RenPySourceReader
         Action<string,string,string,int> emit,Action<string,int>? emitSystemButton=null,
         Action<int>? enterLabel=null, bool includeCharacterNames=false,
         CharacterDefinitions? characterScope=null, string characterSource="", int characterOffset=0,
-        Action<int>? choiceMenu=null)
+        Action<int>? choiceMenu=null,Action<int>? choiceFlow=null)
     {
         int skipped=0;
         HashSet<string>? sayLabels = null;
@@ -138,11 +138,23 @@ internal static partial class RenPySourceReader
         var modes=new Stack<(int Indent,string Separator)>();
         modes.Push((-1,"\n\n"));
         var hover = new ScreenHover();
-        var menus = new Stack<(int Indent, int Line)>();
+        var menus = new Stack<(int Indent, int Line, int Flow)>();
+        int flow=0, previousIndent=-1;
         foreach(var statement in ReadStatements(readLine,token))
         {
             var (n,indent,line,strings)=statement;
             if(line.Length==0){skipped++;continue;}
+            // A dedent joins paths whose last spoken line may be different.
+            // Keep a menu's incoming flow while giving each option body its own.
+            if (flow==0 || indent<previousIndent || line is "return" or "else:"
+                || line.StartsWith("label ",StringComparison.Ordinal)
+                || line.StartsWith("if ",StringComparison.Ordinal) || line.StartsWith("elif ",StringComparison.Ordinal)
+                || line.StartsWith("while ",StringComparison.Ordinal) || line.StartsWith("jump ",StringComparison.Ordinal)
+                || line.StartsWith("return ",StringComparison.Ordinal)
+                || line.StartsWith("call ",StringComparison.Ordinal) && !line.StartsWith("call screen ",StringComparison.Ordinal))
+                flow=n;
+            previousIndent=indent;
+            choiceFlow?.Invoke(flow);
             if (indent == 0) initIndent = PlainInit.IsMatch(line) ? 0 : -1;
             if (includeCharacterNames && characterScope!=null && (indent==0 || initIndent==indent) &&
                 line.Contains("config.save_directory",StringComparison.Ordinal) && SaveSetting.IsMatch(line) &&
@@ -230,7 +242,7 @@ internal static partial class RenPySourceReader
             while (menus.Count > 0 && indent <= menus.Peek().Indent) menus.Pop();
             if (screen<0 && (line=="menu:" || line.StartsWith("menu ",StringComparison.Ordinal)
                 || line.StartsWith("menu(",StringComparison.Ordinal)) && line.EndsWith(':'))
-                menus.Push((indent,n));
+                menus.Push((indent,n,flow));
             if (includeCharacterNames) hover.Observe(statement,screen,context,initIndent>0 && initIndent==indent,emit,token);
             if (includeCharacterNames && characterScope != null && strings.Count != 0)
                 TrackScreenAlternatives(statement, screen >= 0, story, characterScope, characterSource, characterOffset, token);
@@ -367,7 +379,15 @@ internal static partial class RenPySourceReader
                 DecodeMarked(literal.Body) is { } decoded)
                 literal=literal with {Body=decoded,Raw=true};
             if (kind=="menu")
-                choiceMenu?.Invoke(choice && menus.TryPeek(out var menu) ? menu.Line : 0);
+            {
+                bool option=menus.TryPeek(out var menu) && choice;
+                choiceMenu?.Invoke(option ? menu.Line : 0);
+                if (option)
+                {
+                    choiceFlow?.Invoke(menu.Flow);
+                    flow=n;
+                }
+            }
             Emit(literal,kind,n,button);
             if (includeCharacterNames && story && kind == "dialogue" && actor == "\"\"" &&
                 strings[0] is { Raw:false, Triple:false } who && who.Offset == m.Groups["actor"].Index &&

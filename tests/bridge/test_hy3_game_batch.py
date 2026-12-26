@@ -32,6 +32,36 @@ class DynamicBatchTests(unittest.TestCase):
                 self.assertNotIn('untrusted',lines[0])
                 self.assertEqual(['001|Men','002|Women',"003|Mira's Thoughts"],lines[1:])
 
+    def test_choice_history_is_untranslated_and_shared_across_siblings(self):
+        refs='Omitted.\nThat was yesterday.\nReady?\nAre you sure?\nDo you trust me?'
+        opts=['I do.',"Not yet."]
+        for retry in (False, True):
+            prompt=worker.game_batch_prompt(opts,[dict(kind='choice',previous=refs)]*2,'en','zh-CN',retry)
+            self.assertNotIn('Omitted.',prompt)
+            self.assertEqual(1,prompt.count('Do you trust me?'))
+            self.assertEqual(['001|I do.','002|Not yet.'],[line for line in prompt.splitlines() if '|' in line])
+            self.assertIn('简体中文',prompt)
+        stream=unittest.mock.Mock(return_value='001|我信。\n002|还没有。')
+        result=worker.translate_game_batch(None,opts,[dict(kind='choice',previous=refs)]*2,
+                                           'en','zh-CN',self.event,stream,isolate_ui=True)
+        self.assertEqual(['我信。','还没有。'],result)
+        self.assertNotIn('trust',stream.call_args.args[1].grammar)
+
+    def test_live_choice_prompt_does_not_number_previous_dialogue_or_show_neighbors(self):
+        ctx=dict(kind='menu',previous='001|An earlier line.\nWas it clear?',related='Private neighbor')
+        prompt=worker.game_batch_prompt(['Yes'],[ctx],'auto','fr')
+        self.assertIn('Was it clear?',prompt)
+        self.assertNotIn('Private neighbor',prompt)
+        self.assertEqual(1,prompt.count('001|'))
+        self.assertNotIn('Was it clear?',worker.game_batch_prompt(['Save'],[dict(ctx,kind='ui')],'auto','fr'))
+
+    def test_action_hint_does_not_apply_to_travel_or_touch_commands(self):
+        def choice(source,prior):
+            return worker.game_batch_prompt([source],[dict(kind='choice',previous=prior)],'en','zh-CN')
+        self.assertNotIn('拍垫',choice('Tap here','Tap the map to select a stop.'))
+        self.assertIn('拍垫',choice('Tap','Tap the mat to submit.'))
+        self.assertNotIn('走路',choice('Keep going','Keep going down the road or stop.'))
+
     def test_anonymous_speaker_number_is_not_lost_in_validated_english_name_rows(self):
         texts=['Man','Women','Woman','Men','Men','Men in Blue']
         contexts=[dict(self.contexts[0],kind=k) for k in ['name']*4+['dialogue','name']]

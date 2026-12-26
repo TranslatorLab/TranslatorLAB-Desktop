@@ -13,6 +13,8 @@ internal sealed partial class TranslationCoordinator
 
     private void IndexSpeakers(IReadOnlyList<CatalogEntry> entries, GameEngineKind engine)
     {
+        _speakerUiAliases.Clear();
+        _speakerUiStates.Clear();
         _speakerLabels.Clear();
         _speakerWords.Clear();
         _speakerAttempts.Clear();
@@ -47,6 +49,7 @@ internal sealed partial class TranslationCoordinator
             foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(text,@"[A-Za-z]+"))
                 _speakerWords.Add(m.Value);
         }
+        if (engine==GameEngineKind.RenPy) IndexSpeakerUi(entries);
     }
 
     private bool MentionsSpeaker(string text) => _speakerWords.Count != 0 &&

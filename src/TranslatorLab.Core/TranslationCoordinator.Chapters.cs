@@ -52,6 +52,7 @@ internal sealed partial class TranslationCoordinator
         IndexSpeakers(entries,engine);
         _chapterDirectory = directory;
         _chapters = new StoryChapterIndex(entries, engine).Chapters;
+        IndexChoiceHistory(catalogToken);
         for (int n = 0; n < _chapters.Count; n++)
         {
             foreach (var e in _chapters[n])
@@ -156,7 +157,7 @@ internal sealed partial class TranslationCoordinator
     private ChapterLine[] MaskChapter(IReadOnlyList<CatalogEntry> chapter, bool story = true)
     {
         int serial = 0;
-        var terms = story ? ResolveChapterSpeakers(chapter) : null;
+        var terms = story ? ResolveChapterSpeakers(chapter) : ChoiceNameTerms(chapter);
         var namePattern = terms == null ? null : string.Join("|",terms.Keys.OrderByDescending(x=>x.Length).Select(Regex.Escape));
         return chapter.Select(e =>
         {
@@ -174,12 +175,13 @@ internal sealed partial class TranslationCoordinator
             if (!story && p.RenPySyntax && e.Kind=="ui" && p.Text.Contains("/color}",StringComparison.Ordinal)
                 && p.Tokens.Values.Any(token=>token.StartsWith("{color=",StringComparison.Ordinal)))
                 pattern += @"|/color\}";
-            if (namePattern != null && e.Kind is "dialogue" or "menu")
+            if (namePattern != null && (story ? e.Kind is "dialogue" or "menu" : CatalogChoice.IsChoice(e)))
             {
                 // Placeholder underscores are delimiters, not part of a name.
                 var control = Regex.Escape(p.PlaceholderPrefix) + @"[0-9]+__";
+                var possessive = !story && e.Kind=="menu" ? @"|(?=['’]s\b)" : "";
                 pattern += @"|(?:(?<![\w'’-])|(?<=" + control + "))(?:" + namePattern +
-                    @")(?:(?![\w'’-])|(?=" + control + "))";
+                    @")(?:(?![\w'’-])|(?=" + control + ")" + possessive + ")";
             }
             var masked = Regex.Replace(p.Text, pattern, m =>
             {
@@ -192,6 +194,19 @@ internal sealed partial class TranslationCoordinator
                 else tags.Add((id, m.Value));
                 return id;
             });
+            // A choice containing only a name still needs a visible row.
+            // Do not suppress it by turning the entire line into a marker.
+            if (!story && e.Kind=="menu" && names!=null && !ChapterTag.Replace(masked,"").Any(char.IsLetter))
+            {
+                names=null;
+                tags.Clear();
+                masked=Regex.Replace(p.Text,Regex.Escape(p.PlaceholderPrefix)+@"[0-9]+__|\r\n?|\n",m=>
+                {
+                    var id=FormattableString.Invariant($"[V{++serial:D3}]");
+                    tags.Add((id,m.Value));
+                    return id;
+                });
+            }
             return new ChapterLine(e, source, p, masked, tags, names);
         }).ToArray();
     }

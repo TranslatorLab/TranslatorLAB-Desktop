@@ -8,12 +8,17 @@ namespace TranslatorLab.App;
 internal static class RenPyCompiledDialogue
 {
     private sealed record Symbol(string Module,string Name);
+    private sealed class Statements : List<object?>
+    {
+        public int Flow;
+    }
     private sealed class Node(Symbol? type,int offset)
     {
         public string? Expression;
         public string? Dialogue;
         public int DialogueLine;
         public int DialogueIndex = -1;
+        public int FlowStart, FlowCount;
         public Symbol? Type { get; }=type;
         public int Offset { get; }=offset;
     }
@@ -51,6 +56,7 @@ internal static class RenPyCompiledDialogue
     internal readonly record struct Visible(string Text,string Kind,int Line,int Offset)
     {
         public int StoryChapter { get; init; }
+        public int ChoiceFlow { get; init; }
         public bool DisplayOnly { get; init; }
         public string? Original { get; init; }
         public string? TranslationId { get; init; }
@@ -181,8 +187,24 @@ internal static class RenPyCompiledDialogue
                     if(key=="items")fields.Choices=stack[j+1] as List<object?>;
                 }
             }
-            if(!dict && stack[i-1] is List<object?> list)
-                for(int j=i;j<stack.Count;j++)list.Add(stack[j]);
+            if(!dict && stack[i-1] is Statements list)
+                for(int j=i;j<stack.Count;j++)
+                {
+                    list.Add(stack[j]);
+                    // Nested branches are distinct statement lists. Bind a menu
+                    // to its own siblings only, never to the last option body
+                    // encountered while reading its serialized children.
+                    if (stack[j] is not Node { Type: {Module:"renpy.ast"} type } node) continue;
+                    if (node.FlowCount>0)
+                    {
+                        if (list.Flow==0) list.Flow=node.Offset+1;
+                        for (int k=node.FlowStart;k<node.FlowStart+node.FlowCount;k++)
+                            result[k]=result[k] with {ChoiceFlow=list.Flow};
+                        node.FlowCount=0;
+                    }
+                    if (type.Name is "Label" or "Menu" or "If" or "While" or "Jump" or "Return" or "Call")
+                        list.Flow=0;
+                }
             stack.RemoveRange(i,stack.Count-i);
         }
         void Add(string? text,string kind,int line,bool screenButton=false,bool displayOnly=false)
@@ -243,7 +265,7 @@ internal static class RenPyCompiledDialogue
                     stack.Add(constructor is {Module:"renpy.ast" or "renpy.python" or "renpy.astsupport",Name:"PyExpr"} ? tuple?.First as string : null);
                     break;
                 case (byte)'0':Pop();break;
-                case (byte)']':case 0x8f:stack.Add(new List<object?>());break;
+                case (byte)']':case 0x8f:stack.Add(new Statements());break;
                 case (byte)'}':stack.Add(new Fields());break;
                 case (byte)'a':Merge(stack.Count-1,false);break;
                 case (byte)'s':Merge(stack.Count-2,true);break;
@@ -409,6 +431,11 @@ internal static class RenPyCompiledDialogue
                     {
                         int index=result.Count;
                         Add(fields.Say,"dialogue",fields.Line);
+                        if (index<result.Count && stack[^1] is Node spokenNode)
+                        {
+                            spokenNode.FlowStart=index;
+                            spokenNode.FlowCount=1;
+                        }
                         if (catalogLanguages && index<result.Count)
                         {
                             ((Node)stack[^1]!).DialogueIndex=index;
@@ -427,9 +454,13 @@ internal static class RenPyCompiledDialogue
                     if(type.Name=="Menu" && fields.Choices!=null)
                     {
                         if((operations+=fields.Choices.Count)>4000000)throw Bad();
+                        int first=result.Count;
                         foreach(var choice in fields.Choices)
                             if (choice is TupleValue { First:string text } item)
                                 Add(text,item.IsCaption ? "dialogue" : "menu",fields.Line);
+                        var menuNode=(Node)stack[^1]!;
+                        menuNode.FlowStart=first;
+                        menuNode.FlowCount=result.Count-first;
                     }
                     break;
                 case (byte)'.':

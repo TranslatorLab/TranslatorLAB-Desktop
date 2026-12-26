@@ -629,13 +629,14 @@ internal sealed partial class TranslationCoordinator : IAsyncDisposable
                 FocusGeneration: focusGeneration));
 
         CachedTranslation? existingTranslation = null;
-        if (_cache.TryGetEntry(
+        if (TryReuseUiName(kind,context,sourceText,admissionCancellationToken,out var cached)
+            || _cache.TryGetEntry(
                 _settings.SourceLanguage,
                 _settings.TargetLanguage,
                 kind,
                 context,
                 sourceText,
-                out var cached)
+                out cached)
             || TryAdapterDraft(kind, context, sourceText, out cached)
             || TryReuseRuntimeUi(kind, context, sourceText, admissionCancellationToken, out cached))
         {
