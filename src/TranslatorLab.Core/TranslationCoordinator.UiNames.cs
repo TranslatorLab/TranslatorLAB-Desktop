@@ -50,9 +50,7 @@ internal sealed partial class TranslationCoordinator
     private Dictionary<string,string>? ChoiceNameTerms(IReadOnlyList<CatalogEntry> batch)
     {
         if (_speakerLabels.Count==0 || !_cache.UsesRenPySyntax || !CanReuseLocalRows) return null;
-        // Strip English possessives only in the lookup, never in the payload.
-        var captions=batch.Where(CatalogChoice.IsChoice)
-            .Select(row=>row with { Text=Regex.Replace(row.Text,@"(?<=[A-Za-z])['’]s\b","") }).ToArray();
+        var captions=batch.Where(CatalogChoice.IsChoice).ToArray();
         if (captions.Length==0 || ResolveChapterSpeakers(captions) is not {} terms) return null;
         foreach (var name in terms.Keys.ToArray())
             if (UiSpeaker(name,out _)==null) terms.Remove(name);

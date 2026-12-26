@@ -235,8 +235,6 @@ internal sealed partial class TranslationCoordinator
         for (int i = 0; i < item.Lines.Length; i++)
         {
             var row = item.Lines[i];
-            if (row.Names?.Any(term=>_cache.UniformName(_settings.SourceLanguage,_settings.TargetLanguage,
-                    layer,term.Source)?.Text!=term.Target)==true) continue;
             if (!output.TryGetValue(i.ToString(System.Globalization.CultureInfo.InvariantCulture), out var value)) continue;
             var text = RenPyTextProtector.Restore(value, row.Protected);
             if (string.IsNullOrWhiteSpace(text)
@@ -247,11 +245,14 @@ internal sealed partial class TranslationCoordinator
             changes.Add((row, text));
         }
         lock (_focusScheduleGate)
+        lock (_cache.NameCommitGate)
         {
             token.ThrowIfCancellationRequested();
             if (layer != NativeIdentityContext("dialogue")) return;
             foreach (var (row,text) in changes)
             {
+                if (row.Names?.Any(term=>_cache.UniformName(_settings.SourceLanguage,_settings.TargetLanguage,
+                    layer,term.Source)?.Text!=term.Target)==true) continue;
                 var previous=item.Job.Choice ? ChoiceHistory(row.Entry) : "";
                 var update = _cache.Publish(_settings.SourceLanguage, _settings.TargetLanguage, row.Entry.Kind, layer,
                     row.Source, text, TranslationResultQuality.MachineDraft, replaceEqualQuality: previous.Length!=0,

@@ -176,7 +176,7 @@ internal sealed partial class TranslationCoordinator
             {
                 token.ThrowIfCancellationRequested();
                 if (entry.Kind is "dialogue" or "menu" && MentionsSpeaker(entry.Text) && MissingLine(entry,layer))
-                    prose.Add(new TranslationRequestItem("",entry.Kind,entry.Text));
+                    prose.Add(new TranslationRequestItem("",entry.Kind,SpeakerLookupText(entry.Text)));
             }
             // The existing terminology parser already handles word boundaries,
             // ambiguous words and interpolation. Keep its exact candidate rules.
@@ -236,12 +236,15 @@ internal sealed partial class TranslationCoordinator
                 }
     }
 
+    private string SpeakerLookupText(string text) => _cache.UsesRenPySyntax && text.IndexOfAny(['\'', '’'])>=0
+        ? System.Text.RegularExpressions.Regex.Replace(text,@"(?<=[A-Za-z])['’]s\b","") : text;
+
     private Dictionary<string,string>? ResolveChapterSpeakers(IReadOnlyList<CatalogEntry> chapter)
     {
         if (_speakerLabels.Count == 0) return null;
         var layer = NativeIdentityContext("name");
         var names = GameNameTerminology.ResolveWithLookup(_settings,
-            chapter.Select(e => new TranslationRequestItem("",e.Kind,e.Text)).ToArray(),
+            chapter.Select(e => new TranslationRequestItem("",e.Kind,SpeakerLookupText(e.Text))).ToArray(),
             s => _speakerLabels.ContainsKey(s)
                 ? _cache.UniformName(_settings.SourceLanguage,_settings.TargetLanguage,layer,s) : null);
         var eligible = names.Where(n => n.Target.Length <= Math.Min(32,n.Source.Length*2)

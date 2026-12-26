@@ -1098,6 +1098,21 @@ def invented_row_list(source, answer):
     return len(re.findall(r'(?<![0-9０-９])[0-9０-９]{3,6}\s*[-—－]\s*[\u3400-\u9fff]',answer))>=2
 
 
+def leaked_next_id(source, answer, key):
+    # A model can copy the following row into a slot-bearing sentence,
+    # including its numeric anchor but dropping the separator. Reject the
+    # combined sentence before accepting a seemingly correct set of slots.
+    if not re.search(r'[0-9０-９]{3}',answer):
+        return False
+    if re.search(r'(?i)\d|\b(?:hundred|thousand|million|billion)\b',_CHAPTER_TAG.sub('',source)):
+        return False
+    body=_CHAPTER_TAG.sub(' ',answer)
+    for match in re.finditer(r'(?:^|[\s。！？!?])(\d{3,6})\s*[\u3400-\u9fff]',body):
+        if len(match[1])==max(3,len(str(key))) and int(match[1])==key:
+            return True
+    return False
+
+
 def empty_slot_sentence(src, body):
     if '[V' not in src or any(c.isalnum() for c in body):
         return False
@@ -1495,6 +1510,9 @@ def translate_chapter(backend,texts,target,terms,event,report,stream=None,known=
                 raw='\n'.join('%03d|%s'%(i,line.split('|',1)[1]) for i,line in enumerate(decoded,1))
             if slots:raw=slots.restore(raw,missing)
             values,bad=parse_chapter(raw)
+            if ids and any(missing[i+1]!='#' and leaked_next_id(missing[i],values[i],ids[i+1])
+                           for i in range(len(ids)-1)):
+                raise ValueError('CHAPTER_ALIGNMENT')
             if (collapsed_output(missing,values) or
                     target in ('zh-CN','zh-TW') and shifted_chapter(missing,values)):
                 raise ValueError("CHAPTER_ALIGNMENT")
@@ -1979,6 +1997,12 @@ class GameGroup:
                     # all slots. Offline work never enters this start-up phase.
                     warming = not priority and self.focus_until > time.monotonic()
                     limit = min(self.slots,2) if warming else self.slots
+                    # Tiny CPU backends can block the next socket for longer
+                    # than its read deadline during a full chapter prefill.
+                    # Hold that job in the cancellable queue, before HTTP.
+                    if (not self.live and self.slots<=2 and self.backend.device=='cpu'
+                            and max(need,self.reserved)>=4096):
+                        limit=1
                     if self.active < limit and self.reserved+budget <= window:
                         self.active += 1
                         self.grants += 1

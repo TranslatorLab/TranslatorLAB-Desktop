@@ -85,6 +85,7 @@ internal sealed partial class TranslationCache
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
         public int RpgMakerTextSyntaxVersion { get; set; }
 
+        [JsonPropertyOrder(6)]
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public Dictionary<string,string>? ChoiceReviews { get; set; }
 
@@ -631,7 +632,12 @@ internal sealed partial class TranslationCache
         {
             var key = Key(sourceLanguage, targetLanguage, kind, context, text);
             if (quality == TranslationResultQuality.MachineDraft)
+            {
                 translation = GameGlossary.Correct(sourceLanguage,targetLanguage,kind,text,translation);
+                if (kind is "menu" or "dialogue" && LinkedNames is {} links && links.Language==sourceLanguage
+                    && links.Target==targetLanguage && links.Layer==IdentityContext("name",context))
+                    translation=links.RestoreEcho(kind,text,translation,this);
+            }
             if (LeakedLine(key, translation, quality) || !IsSafeOwnedRenPyTranslation(key, translation, quality)
                 || quality == TranslationResultQuality.MachineDraft
                     && HasDefiniteDraftError(sourceLanguage, targetLanguage, kind, text, translation))

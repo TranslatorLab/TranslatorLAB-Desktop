@@ -104,6 +104,37 @@ class CompactSlotTests(unittest.TestCase):
             self.assertIn('[V%03d]'%i,t)
             if i in known:self.assertEqual(t,sources[i])
 
+    def _chapter_with_next_id(self,repeat,calls):
+        sources=['Show [V001] the map, [V002]!', 'The train is leaving!']+[
+            'Open door %d.'%i for i in range(11)]
+        def send(model,prompt,count,event,report):
+            calls.append(prompt.ids[1])
+            self.assertEqual(count,len(sources))
+            for s in sources:self.assertIn(s,prompt)
+            leak=' %03d 火车要开了！'%prompt.ids[1] if repeat or len(calls)==1 else ''
+            values=['给[V001]看看地图！'+leak+'[V002]！','火车要开了！']+[
+                '打开%d号门。'%i for i in range(10)]+['#']
+            return '\n'.join('%03d|%s'%pair for pair in zip(prompt.ids,values))
+        return w.translate_chapter(None,sources,'zh-CN','',threading.Event(),None,send,[12])
+
+    def test_leaked_next_row_id_retries_whole_chapter_without_rejecting_numbers(self):
+        calls=[]
+        result=self._chapter_with_next_id(False,calls)
+        self.assertEqual(len(calls),2)
+        self.assertNotEqual(*calls)
+        self.assertEqual(result[:2],['给[V001]看看地图！[V002]！','火车要开了！'])
+        self.assertEqual(result[-1],'Open door 10.')
+        self.assertFalse(w.leaked_next_id('Take 630 steps.', '走 630 步就到了。',630))
+        self.assertFalse(w.leaked_next_id('Call [V630]!', '请给[V630]打电话！',630))
+        self.assertFalse(w.leaked_next_id('Check the sign.', '写着 520 米到站。',630))
+
+    def test_repeated_next_row_id_leak_rejects_chapter(self):
+        calls=[]
+        with self.assertRaisesRegex(ValueError,'CHAPTER_ALIGNMENT'):
+            self._chapter_with_next_id(True,calls)
+        self.assertEqual(len(calls),2)
+        self.assertNotEqual(*calls)
+
     def test_slot_and_period_are_not_a_sentence(self):
         self.assertTrue(w.empty_slot_sentence('Are you ready to go [V001]?', '？'))
         self.assertFalse(w.empty_slot_sentence('[V001]!', '！'))

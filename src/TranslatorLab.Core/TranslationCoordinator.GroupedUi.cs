@@ -9,6 +9,7 @@ internal sealed partial class TranslationCoordinator
     // or neighbouring source code. Each request row keeps one original ID.
     private OfflineUiPlan PrepareGroupedUi(ChapterLine[] lines, bool choice=false)
     {
+        var direct = new Dictionary<string,string>(StringComparer.Ordinal);
         var texts = new List<string>();
         var contexts = new List<GameTranslationContext>();
         var slots = new List<(int Index, LocationCodes? Location, string Visible, string Prefix, string Suffix)>();
@@ -23,6 +24,12 @@ internal sealed partial class TranslationCoordinator
             masked = masked[start..end];
             if (masked.Length is 0 or >1000) continue;
             var visible = ChapterTag.Replace(masked, " ");
+            if (row.Entry.Kind=="menu" && row.Names is { Count: >0 } && !visible.Any(char.IsLetter))
+            {
+                int index=0;
+                direct[i.ToString(CultureInfo.InvariantCulture)]=ChapterTag.Replace(row.Masked,_=>row.Markers[index++].Token);
+                continue;
+            }
             // A variable, wait, style, punctuation or line break on its own
             // has no language to generate. Never send a partial expression.
             if (!visible.Any(char.IsLetter) || visible.AsSpan().IndexOfAny("[]{}") >= 0
@@ -42,7 +49,7 @@ internal sealed partial class TranslationCoordinator
         {
             if (values.Count != slots.Count)
                 throw new InvalidDataException("界面译文数量与请求不符，本批未回填。");
-            var result = new Dictionary<string,string>(StringComparer.Ordinal);
+            var result = new Dictionary<string,string>(direct,StringComparer.Ordinal);
             for (int i = 0; i < slots.Count; i++)
             {
                 var (index,location,source,prefix,suffix) = slots[i];

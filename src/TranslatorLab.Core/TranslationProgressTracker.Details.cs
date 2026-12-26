@@ -224,7 +224,20 @@ internal sealed partial class TranslationProgressTracker
                         row.MutationVersion++;
                         UpdateGroupRow(row,true);
                     }
-                },token);
+                },token,related=>
+                {
+                    lock (gate)
+                    {
+                        foreach (var entry in state.Rows)
+                        {
+                            var key=TranslationCache.Key(source,target,entry.Kind,entry.Context,entry.Source);
+                            if (entry.Corrected || entry.Curated || entry.Native || entry.Permanent || entry.Refined
+                                || !related.TryGetValue(key,out var updated)) continue;
+                            entry.SetTranslation(updated);
+                            entry.MutationVersion++;
+                        }
+                    }
+                });
         },token);
     }
 }

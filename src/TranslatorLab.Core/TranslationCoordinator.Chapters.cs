@@ -53,6 +53,7 @@ internal sealed partial class TranslationCoordinator
         _chapterDirectory = directory;
         _chapters = new StoryChapterIndex(entries, engine).Chapters;
         IndexChoiceHistory(catalogToken);
+        IndexNameLinks(entries,catalogToken);
         for (int n = 0; n < _chapters.Count; n++)
         {
             foreach (var e in _chapters[n])
@@ -179,7 +180,7 @@ internal sealed partial class TranslationCoordinator
             {
                 // Placeholder underscores are delimiters, not part of a name.
                 var control = Regex.Escape(p.PlaceholderPrefix) + @"[0-9]+__";
-                var possessive = !story && e.Kind=="menu" ? @"|(?=['’]s\b)" : "";
+                var possessive = p.RenPySyntax || !story && e.Kind=="menu" ? @"|(?=['’]s\b)" : "";
                 pattern += @"|(?:(?<![\w'’-])|(?<=" + control + "))(?:" + namePattern +
                     @")(?:(?![\w'’-])|(?=" + control + ")" + possessive + ")";
             }
@@ -194,19 +195,6 @@ internal sealed partial class TranslationCoordinator
                 else tags.Add((id, m.Value));
                 return id;
             });
-            // A choice containing only a name still needs a visible row.
-            // Do not suppress it by turning the entire line into a marker.
-            if (!story && e.Kind=="menu" && names!=null && !ChapterTag.Replace(masked,"").Any(char.IsLetter))
-            {
-                names=null;
-                tags.Clear();
-                masked=Regex.Replace(p.Text,Regex.Escape(p.PlaceholderPrefix)+@"[0-9]+__|\r\n?|\n",m=>
-                {
-                    var id=FormattableString.Invariant($"[V{++serial:D3}]");
-                    tags.Add((id,m.Value));
-                    return id;
-                });
-            }
             return new ChapterLine(e, source, p, masked, tags, names);
         }).ToArray();
     }
@@ -460,6 +448,7 @@ internal sealed partial class TranslationCoordinator
             restored[i] = text;
         }
         lock (_focusScheduleGate)
+        lock (_cache.NameCommitGate)
         {
             token.ThrowIfCancellationRequested();
             if (layer != NativeIdentityContext("dialogue")) throw new InvalidDataException("当前游戏语言已切换。");

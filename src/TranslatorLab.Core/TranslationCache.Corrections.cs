@@ -30,7 +30,7 @@ internal sealed partial class TranslationCache
 
     // The live runtime holds a file lease and owns all pending cache changes.
     // A detached history view keeps only the validated path and syntax flags.
-    internal sealed class CorrectionSession
+    internal sealed partial class CorrectionSession
     {
         private readonly object _handoff = new();
         private readonly string _file;
@@ -84,7 +84,8 @@ internal sealed partial class TranslationCache
         }
 
         internal void Save(string source,string target,string kind,string context,string text,string prior,
-            TranslationResultQuality? quality,string translation,Action<string> updateHistory,CancellationToken token)
+            TranslationResultQuality? quality,string translation,Action<string> updateHistory,CancellationToken token,
+            Action<IReadOnlyDictionary<string,string>>? updateRelated=null)
         {
             if (!Supported || string.IsNullOrEmpty(kind) || kind is NativeUiCacheKind or CommonGameUiTranslations.CacheKind ||
                 new[]{source,target,kind,context,text}.Any(x=>x.Contains('\u001e')))
@@ -115,8 +116,9 @@ internal sealed partial class TranslationCache
                             CommitLive(live,key,value,prior,quality,source,target,kind,context,text,token);
                         else
                         {
-                            CommitHistory(key,value,prior,quality,token);
+                            var related=CommitHistory(key,value,prior,quality,token);
                             updateHistory(value);
+                            if (related.Count>0) updateRelated?.Invoke(related);
                         }
                     }
                 }
@@ -174,6 +176,16 @@ internal sealed partial class TranslationCache
                 snapshot=cache.SnapshotDocument();
                 version=cache._mutationVersion;
             }
+            List<Change> Plan(CacheDocument doc) => Follow(key,prior,value,doc.Entries,
+                id=>doc.Qualities.GetValueOrDefault(id,TranslationResultQuality.CodexFinal),
+                stamp=>doc.ChoiceReviews?.GetValueOrDefault(stamp),token);
+            var related=kind=="name" ? Plan(snapshot) : [];
+            var before=related.ToDictionary(change=>change.Key,change=>snapshot.Entries[change.Key],StringComparer.Ordinal);
+            foreach (var edit in related)
+            {
+                snapshot.Entries[edit.Key]=edit.Value;
+                if (edit.Stamp!=null) snapshot.ChoiceReviews![edit.Stamp]=edit.Review!;
+            }
             snapshot.Entries[key]=value;
             snapshot.Qualities[key]=TranslationResultQuality.Curated;
             snapshot.Revision=checked(snapshot.Revision+1);
@@ -181,11 +193,23 @@ internal sealed partial class TranslationCache
             CacheTranslationPublication publication=default;
             Stage(snapshot,commit=>
             {
+                lock (cache.NameCommitGate)
                 lock (cache._gate)
                 {
                     Verify();
+                    // A chapter may have finished while the file was being
+                    // serialized. Never commit stale drafts over a later edit.
+                    if (kind=="name" && cache._mutationVersion!=version &&
+                        (!Plan(cache.SnapshotDocument()).SequenceEqual(related) ||
+                         related.Any(change=>cache._entries.GetValueOrDefault(change.Key)!=before[change.Key])))
+                        throw Reject(TranslationCorrectionError.Stale);
                     token.ThrowIfCancellationRequested();
                     commit();
+                    foreach (var change in related)
+                    {
+                        cache._entries[change.Key]=change.Value;
+                        if (change.Stamp!=null) cache._choiceReviews[change.Stamp]=change.Review!;
+                    }
                     cache._entries[key]=value;
                     cache._qualities[key]=TranslationResultQuality.Curated;
                     if (kind=="name") cache.IndexName(key);
@@ -196,10 +220,12 @@ internal sealed partial class TranslationCache
                     publication=new(key,true,cache._mutationVersion,TranslationResultQuality.Curated);
                 }
             },token);
+            foreach (var change in related)
+                NotifyTranslationPublished(observers,new(change.Key,true,publication.MutationVersion,TranslationResultQuality.MachineDraft));
             NotifyTranslationPublished(observers,publication);
         }
 
-        private void CommitHistory(string key,string value,string prior,TranslationResultQuality? quality,
+        private Dictionary<string,string> CommitHistory(string key,string value,string prior,TranslationResultQuality? quality,
             CancellationToken token)
         {
             // Open only the already-persisted document. Reopening a runtime
@@ -224,11 +250,23 @@ internal sealed partial class TranslationCache
             TranslationResultQuality? actual=qualities[key] is { } saved
                 ? (TranslationResultQuality)saved.GetValue<int>() : current==null ? null : TranslationResultQuality.CodexFinal;
             Expect(current,actual,prior,quality);
+            var reviews=doc["choiceReviews"] as JsonObject;
+            var related=key.Split('\u001e')[2]=="name"
+                ? Follow(key,prior,value,entries.Select(p=>new KeyValuePair<string,string>(p.Key,p.Value?.GetValue<string>()??"")),
+                    id=>qualities[id] is {} savedQuality ? (TranslationResultQuality)savedQuality.GetValue<int>() : TranslationResultQuality.CodexFinal,
+                    stamp=>reviews?[stamp]?.GetValue<string>(),token)
+                : [];
+            foreach (var edit in related)
+            {
+                entries[edit.Key]=edit.Value;
+                if (edit.Stamp!=null) reviews![edit.Stamp]=edit.Review;
+            }
             entries[key]=value;
             qualities[key]=(int)TranslationResultQuality.Curated;
             if (doc["revision"] is not { } revision) throw Reject(TranslationCorrectionError.ReadOnly);
             doc["revision"]=checked(revision.GetValue<long>()+1);
             Stage(doc,commit=>commit(),token);
+            return related.ToDictionary(r=>r.Key,r=>r.Value,StringComparer.Ordinal);
         }
 
         private void Stage<T>(T snapshot,Action<Action> accept,CancellationToken token)

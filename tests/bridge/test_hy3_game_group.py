@@ -340,6 +340,30 @@ class RollingGroupTests(unittest.TestCase):
         run.priority_waiting=True
         self.assertTrue(run._defer(head,head,10000))
 
+    def test_offline_small_cpu_isolates_large_prefills_in_either_order(self):
+        for device,live,slots,first,second,blocked in [
+                ('cpu', False, 2, 4096, 1024, True),
+                ('cpu', False, 2, 1024, 4096, True),
+                ('cpu', False, 2, 4095, 1024, False),
+                ('cpu', False, 3, 4096, 1024, False),
+                ('cuda',False, 2, 4096, 1024, False),
+                ('cpu', True,  2, 4096, 1024, False)]:
+            with self.subTest(device=device,live=live,slots=slots,first=first,second=second):
+                model=backend()
+                model.device,model.slots=device,slots
+                run=worker.GameGroup(model,'hy-mt3',rolling([dict(texts=['One'])],live=live),threading.Event())
+                # Simulate completion at the first capacity wait, without a timer race.
+                def finish_first(timeout):
+                    self.assertEqual((1,first),(run.active,run.reserved))
+                    run.active=run.reserved=0
+                with patch.object(worker,'chapter_budget',side_effect=[(200,first),(200,second)]), \
+                        patch.object(run.capacity,'wait',side_effect=finish_first) as wait:
+                    run._reserve('First',1,False,False)
+                    run._reserve('Second',1,False,False)
+                self.assertEqual(int(blocked),wait.call_count)
+                self.assertEqual((1,second) if blocked else (2,first+second),(run.active,run.reserved))
+                self.assertFalse(run.waiters)
+
     def test_limited_backfill_keeps_slots_available_for_head(self):
         model=backend()
         model._http.side_effect=lambda path,body:{'tokens':range(4500 if body['content']=='Big' else 160)}
