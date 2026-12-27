@@ -50,7 +50,7 @@ internal static class RpgMakerTextSyntax
 
     private static readonly HashSet<string> NameCodes = new(StringComparer.OrdinalIgnoreCase)
     {
-        "N", "N1", "N2", "N3", "N4", "N5", "NC", "NR",
+        "NAME", "N", "N1", "N2", "N3", "N4", "N5", "NC", "NR",
         "ND", "ND1", "ND2", "ND3", "ND4", "ND5", "NDC", "NDR",
         "NT", "NT1", "NT2", "NT3", "NT4", "NT5", "NTC", "NTR",
     };
@@ -60,12 +60,58 @@ internal static class RpgMakerTextSyntax
     private static readonly Regex ResourceName = new(
         @"(?:https?://|[/\\]|\.(?:png|jpe?g|webp|gif|ogg|wav|mp3|ttf|otf|rpgmvp|rpgmvo)\b)",
         RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
-    private static readonly Regex IndexedDisplayCode = new(
-        @"(?<!\\)\\(?:[CIVNP]|FS|PX|PY)\[[0-9]+\]",
+    // Admission sees only the displayed text. Original bytes (including
+    // waits, audio names and common-event IDs) stay in the cache/template.
+    private static readonly Regex DisplayCode = new(
+        @"(?<!\\)\\(?:[A-Za-z]+\[[^\]\r\n]*\]|[.!|^><{}\x24]|[Gg]\b)|<(?:WordWrap|c:[0-9|, ]+)>",
         RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
 
-    internal static string EventVisibilityText(string text) =>
-        text.Contains('\\') ? IndexedDisplayCode.Replace(text, "").Trim() : text;
+    // A short exclamation between angle brackets is prose. Keep real
+    // plugin tags, attributes, asset names and empty frames opaque.
+    private static readonly Regex Exclamation = new(
+        @"\G<[\p{L}][\p{L} \-]{0,63}[!?！？。]+>", RegexOptions.CultureInvariant);
+
+    internal static int ExclamationLength(string source, int start) => Exclamation.Match(source, start).Length;
+
+    internal static string MessageValidationText(string kind, string context, string text) =>
+        kind == "dialogue" && context == "event:show-text" && text.Contains('\u0001')
+            ? text.Replace('\u0001', ' ') : text;
+
+    internal static string EventVisibilityText(string text)
+    {
+        if (!text.Contains('\\') && !text.Contains('<')) return VisibleBody(text);
+        // Strip only a recognized name box. A variable in a name box is not
+        // a literal name and is resolved by the engine at display time.
+        var plain = new System.Text.StringBuilder(text.Length);
+        for (int i = 0; i < text.Length;)
+        {
+            if (text[i] == '\\' && (i == 0 || text[i - 1] != '\\'))
+            {
+                if (TryReadNameBox(text, i, out var box)) { i += box.Length; continue; }
+                if (FontCodeLength(text, i) is > 0 and var length) { i += length; continue; }
+            }
+            plain.Append(text[i++]);
+        }
+        return VisibleBody(DisplayCode.Replace(plain.ToString(), "").Trim());
+
+        static string VisibleBody(string body)
+        {
+            // Repeated trailing slashes can be punctuation. Never accept a
+            // path by removing its directory separators or extension.
+            if (body.EndsWith("//", StringComparison.Ordinal)) body = body.TrimEnd('/');
+            return body.Length > 2 && body[0] == '<' && ExclamationLength(body, 0) == body.Length
+                ? body[1..^1] : body;
+        }
+    }
+
+    // GetInformation substitutes these fields before drawing the popup.
+    // Do not mistake the suffix of a regular identifier for a placeholder.
+    private static readonly Regex PopupToken = new(
+        @"\G(?<![A-Za-z0-9_])_(?:actor|aicon|class|name|icon|num|desc1|desc2)(?![A-Za-z0-9_])",
+        RegexOptions.CultureInvariant);
+
+    internal static int PopupTokenLength(string source, int start) => PopupToken.Match(source, start).Length;
+
     // The response guard deliberately targets ordinary prose, not every Latin
     // name/brand. Migration has stronger provenance: an old opaque token could
     // never have been an intentional per-word choice by its provider.
@@ -103,7 +149,7 @@ internal static class RpgMakerTextSyntax
         box = default;
         if (start >= source.Length || source[start] != '\\') return false;
         var opening = start + 1;
-        while (opening < source.Length && opening - start <= 3
+        while (opening < source.Length && opening - start <= 4
                && char.IsAsciiLetterOrDigit(source[opening])) opening++;
         if (opening >= source.Length || source[opening] != '<'
             || !NameCodes.Contains(source[(start + 1)..opening])) return false;

@@ -140,6 +140,11 @@ internal sealed class BridgeServer : IAsyncDisposable
         }
     }
 
+    // A database description can arrive over a capture or direct lookup.
+    // Page snapshots and route prediction have their own narrower contracts.
+    internal static bool IsTextKind(string? kind) =>
+        kind is "dialogue" or "menu" or "ui" or "name" or "description";
+
     internal static bool ValidLanguageSession(string? value) => value is { Length: > 0 and <= 64 }
         && value.All(character => char.IsAsciiLetterOrDigit(character) || character is '-' or '_');
     private readonly record struct AwaitingApplyReceipt(
@@ -511,7 +516,7 @@ internal sealed class BridgeServer : IAsyncDisposable
                             || string.IsNullOrEmpty(lookup.Text)
                             || lookup.Text.Length > MaximumTextLength
                             || ExceedsLength(lookup.Context, MaximumContextLength)
-                            || (lookup.Kind is not "dialogue" and not "menu" and not "ui" and not "name"))
+                            || !IsTextKind(lookup.Kind))
                         {
                             continue;
                         }
@@ -557,7 +562,7 @@ internal sealed class BridgeServer : IAsyncDisposable
                     }
 
                     if (string.Equals(lookup.Type, "capture", StringComparison.Ordinal)
-                        && (lookup.Kind is "dialogue" or "menu" or "ui" or "name"))
+                        && IsTextKind(lookup.Kind))
                     {
                         if (!AcceptsLanguage(lookup) || !languageState.AcceptsContext(lookup.Context)) continue;
                         DebugMessage?.Invoke($"捕获 [{lookup.Kind}] {lookup.Text}");
@@ -601,7 +606,7 @@ internal sealed class BridgeServer : IAsyncDisposable
                     if (!string.Equals(lookup.Type, "lookup", StringComparison.Ordinal)
                         || string.IsNullOrWhiteSpace(lookup.Id)
                         || lookup.Id.Length > MaximumMessageIdLength
-                        || (lookup.Kind is not "dialogue" and not "menu" and not "ui" and not "name"))
+                        || !IsTextKind(lookup.Kind))
                     {
                         continue;
                     }
@@ -872,7 +877,7 @@ internal sealed class BridgeServer : IAsyncDisposable
             ? $"（应用 {applied}/{total}，失败 {failed}）"
             : string.Empty;
         var identity = id.Length > 0 ? $" ID={id}" : string.Empty;
-        var kind = lookup.Kind is "dialogue" or "menu" or "ui" or "name"
+        var kind = IsTextKind(lookup.Kind)
             ? $" [{lookup.Kind}]"
             : string.Empty;
         var detail = reason.Length > 0 ? "，原因：" + reason : string.Empty;
@@ -880,12 +885,12 @@ internal sealed class BridgeServer : IAsyncDisposable
         var traceId = cacheReceipt ? null : receipt.TraceId;
         var text = lookup.Text.Length > 0 ? lookup.Text : receipt.Text;
         var context = lookup.Context.Length > 0 ? lookup.Context : receipt.Context;
-        var receiptKind = lookup.Kind is "dialogue" or "menu" or "ui" or "name"
+        var receiptKind = IsTextKind(lookup.Kind)
             ? lookup.Kind
             : receipt.Kind;
         var textId = cacheReceipt
             && text.Length > 0
-            && receiptKind is "dialogue" or "menu" or "ui" or "name"
+            && IsTextKind(receiptKind)
                 ? _coordinator.TextId(receiptKind, text, context)
                 : receipt.TextId;
         IReadOnlyDictionary<string, long> timelineCounts = cacheReceipt

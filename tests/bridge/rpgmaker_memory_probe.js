@@ -45,6 +45,16 @@ function runProbe(request) {
     context.Game_Interpreter.prototype.command102=function(){const command=this._list[this._index];context.$gameMessage.setChoices(command.parameters[0],command.parameters[1],command.parameters[2]);};
     context.Window_Base.prototype.drawText=function(text){return text;};
     context.Window_Base.prototype.drawTextEx=function(text){return text;};
+    if(request.windowDraws) {
+        context.Window_Base.prototype.drawActorName=function(actor){return this.drawText(actor.name());};
+        context.Window_Base.prototype.drawItemName=function(item){return this.drawText(item.name);};
+        context.Window_Command=class extends context.Window_Base {
+            addCommand(name,symbol,enabled,ext){return {name,symbol,enabled,ext};}
+        };
+        context.Window_ChoiceList=class extends context.Window_Command {};
+        context.Window_NameBox=class extends context.Window_Base {};
+        context.Window_Help=class extends context.Window_Base {};
+    }
     context.Window_Base.prototype.standardFontFace=function(){return request.originalFont||'GameFont';};
     context.Game_System.prototype.mainFontFace=function(){return request.originalFont||'GameFont';};
     context.$gameMessage=new context.Game_Message();
@@ -97,12 +107,24 @@ function runProbe(request) {
     }
     const window=new context.Window_Base(),system=new context.Game_System();
     const drawn=(request.drawTexts||[]).map(text=>window.drawText(text));
+    const windowDraws=(request.windowDraws||[]).map(({type,text})=>{
+        if(type==='actor')return window.drawActorName({name:()=>text});
+        if(type==='item')return window.drawItemName({name:text});
+        if(type==='help')return new context.Window_Help().drawTextEx(text);
+        if(type==='nameBox')return new context.Window_NameBox().drawTextEx(text);
+        if(type==='choice' || type==='command') {
+            const target=type==='choice'?new context.Window_ChoiceList():new context.Window_Command();
+            const row=target.addCommand(text,'original-action',false,71);
+            return {...row,drawn:target.drawTextEx(row.name)};
+        }
+        throw Error('unknown window type');
+    });
     const guardSlots=['source'];let active=true;
     const generationGuard=api.propertySetter(guardSlots,0,'source',()=>active,'message');active=false;
     const inactiveApplied=generationGuard('translation');
     return {trace,documentsUnchanged:before===JSON.stringify(documents),documents,texts:context.$gameMessage._texts,
         choices:context.$gameMessage._choices,defaultType:context.$gameMessage.defaultType,cancelType:context.$gameMessage.cancelType,
-        drawn,fontFace:window.standardFontFace(),mzFontFace:system.mainFontFace(),inactiveBindingRejected:!inactiveApplied&&guardSlots[0]==='source',
+        drawn,windowDraws,fontFace:window.standardFontFace(),mzFontFace:system.mainFontFace(),inactiveBindingRejected:!inactiveApplied&&guardSlots[0]==='source',
         messages:messages.slice(-1024),network:'in-memory',filesystem:'in-memory',modelInvoked:false};
 }
 module.exports={runProbe};

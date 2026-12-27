@@ -9,10 +9,10 @@ from test_rpgmaker_bridge import BRIDGE, NODE
 FIXTURE = pathlib.Path(__file__).with_name("rpgmaker_visible_display_fixture.js")
 
 
-def run(operations, bridge=BRIDGE, documents=None):
+def run(operations, bridge=BRIDGE, documents=None, engine="mv"):
     if not NODE:
         raise unittest.SkipTest("Node.js unavailable")
-    request = {"bridgePath": str(bridge), "operations": operations, "documents": documents or {}}
+    request = {"bridgePath": str(bridge), "operations": operations, "documents": documents or {}, "engine": engine}
     result = subprocess.run([NODE, str(FIXTURE)], input=json.dumps(request), encoding="utf-8",
                             capture_output=True, timeout=15, check=False)
     if result.returncode:
@@ -34,6 +34,20 @@ def cache_for(value, text, translation):
 
 
 class RpgMakerVisibleDisplayTests(unittest.TestCase):
+    def test_mz_late_paint_uses_independent_buffered_state_and_flushes_the_last_line(self):
+        begin = [{"type": "add", "text": "Good day."}, {"type": "add", "text": "Welcome!"},
+                 {"type": "start"}]
+        before = run(begin, engine="mz")
+        cache = cache_for(before, "Good day.", "你好。")
+        cache.update(cache_for(before, "Welcome!", "欢迎！"))
+        value = run(begin + [{"type": "cache", "entries": cache}], engine="mz")
+        state = value["states"][-1]
+        self.assertEqual("你好。欢迎！", state["messagePixels"])
+        self.assertEqual("Good day.\nWelcome!", state["messageNativeText"])
+        self.assertEqual(7, state["messageIndex"])
+        self.assertEqual(1, state["messageStarts"])
+        self.assertEqual(0, state["controlCalls"])
+
     def test_help_array_replacement_keeps_the_complete_current_page_and_choices(self):
         value = run([{"type": "add", "text": "Pick a destination"},
                      {"type": "choices", "choices": ["Home", "Academy"]},

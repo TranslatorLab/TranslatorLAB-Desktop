@@ -125,6 +125,10 @@ function runScreenProbe(request) {
     context.Window_ScrollText.prototype.refresh=function(){this.refreshes++;this.origin.y=-this.height;};
     context.SceneManager={_scene:{_messageWindow:messageWindow,_scrollTextWindow:scrollWindow,
         _windowLayer:{children:[messageWindow,choiceWindow,scrollWindow]}}};
+    if(request.engine==='mz') {
+        delete messageWindow._choiceWindow;
+        context.SceneManager._scene._choiceListWindow=choiceWindow;
+    }
     context.$gameMessage=new context.Game_Message();
     const documents=JSON.parse(JSON.stringify(request.documents||{})), originalDocuments=JSON.stringify(documents);
     vm.runInNewContext(fs.readFileSync(bridge,'utf8'),context,{filename:bridge});
@@ -136,6 +140,7 @@ function runScreenProbe(request) {
         captures:messages.filter(item=>item.type==='capture_screen').map(item=>JSON.parse(JSON.stringify(item))),
         rendered:messageWindow._textState&&messageWindow._textState.text,scrollText:scrollWindow._text,scrollOrigin:{...scrollWindow.origin},
         scrollStarts:scrollWindow.starts,scrollRefreshes:scrollWindow.refreshes,messageStarts:messageWindow.starts,
+        choiceRefreshes:choiceWindow.refreshes,
         defaultType:context.$gameMessage.defaultType,cancelType:context.$gameMessage.cancelType});}
     for(const operation of request.operations||[]){
         if(operation.type==='event'){

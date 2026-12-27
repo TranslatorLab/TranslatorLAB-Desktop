@@ -6,8 +6,23 @@ internal static class CatalogSpeaker
 {
     private static readonly HashSet<string> NonActorTables = new(StringComparer.OrdinalIgnoreCase)
     {
-        "Armors", "Classes", "Enemies", "Items", "Quests", "Skills", "States", "Weapons"
+        "Armors", "Classes", "Enemies", "Items", "MapInfos", "Quests", "Skills", "States", "Weapons"
     };
+
+    // Legacy RPG Maker bridges used the shared name kind for equipment,
+    // skills and quest labels. Only explicit table provenance is evidence.
+    // Never retype a runtime label by matching its text against a database.
+    internal static string NormalizeRpgMakerHistory(string kind, string location)
+    {
+        if (kind != "name") return kind;
+        var path = location.StartsWith("rpgm:", StringComparison.OrdinalIgnoreCase)
+            ? location[5..] : location;
+        int split = path.IndexOf(':');
+        if (split <= 0) return kind;
+        var table = path[..split];
+        if (table.EndsWith(".json", StringComparison.OrdinalIgnoreCase)) table = table[..^5];
+        return NonActorTables.Contains(table) ? "ui" : kind;
+    }
 
     internal static bool IsSpeaker(CatalogEntry entry)
     {
@@ -16,8 +31,9 @@ internal static class CatalogSpeaker
         var context = entry.Context ?? "";
         var node = entry.Node ?? "";
         var file = source[(source.LastIndexOfAny(['/', '\\']) + 1)..];
-        if (file.Equals("runtime-misses.tsv", StringComparison.OrdinalIgnoreCase)
-            || file.Equals("Actors.json", StringComparison.OrdinalIgnoreCase)
+        if (file.Equals("runtime-misses.tsv", StringComparison.OrdinalIgnoreCase))
+            return NormalizeRpgMakerHistory(entry.Kind, context) == "name";
+        if (file.Equals("Actors.json", StringComparison.OrdinalIgnoreCase)
             || context is "character" or "event:show-text" or "event:change-name" or "event:change-nickname")
             return true;
         // The ordered catalog can omit Context. File and position evidence

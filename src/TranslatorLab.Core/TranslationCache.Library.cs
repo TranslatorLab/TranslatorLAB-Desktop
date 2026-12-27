@@ -192,6 +192,13 @@ internal sealed partial class TranslationCache
             if (_libraryLayer != null && !RenPyNativeLanguageContext.TryRead(context, out _, out _))
                 context = RenPyNativeLanguageContext.Scope(_libraryLayer, context);
             if (Recall(source, target, entry.Kind, context, entry.Text)) count++;
+            // RPG Maker's static contexts describe provenance. Offline results
+            // use a scene-free key. Restore that key alongside any exact hit,
+            // never copy a contextual value into another branch or role.
+            if (UsesRpgMakerTextSyntax && context.Length > 0
+                && entry.Kind is "dialogue" or "menu" or "ui" or "description"
+                && !context.StartsWith(RenPyNativeLanguageContext.Prefix, StringComparison.Ordinal)
+                && RecallMemory(source, target, entry.Kind, "", entry.Text)) count++;
         }
         return count;
     }

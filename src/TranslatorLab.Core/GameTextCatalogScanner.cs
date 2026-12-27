@@ -51,7 +51,7 @@ internal sealed record CatalogScanDiagnostic(
 /// bridges still own dynamic/AST-only coverage and may feed misses back through
 /// LiveTranslatorData/runtime-misses.tsv for the next catalog pass.
 /// </summary>
-internal sealed class GameTextCatalogScanner
+internal sealed partial class GameTextCatalogScanner
 {
     private const int CatalogSchemaVersion = 1;
     private const int MaximumTextFileBytes = 64 * 1024 * 1024;
@@ -351,10 +351,6 @@ internal sealed class GameTextCatalogScanner
         @"^Map\d+$",
         RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
 
-    private static readonly Regex ObviousJavaScriptTextCallRegex = new(
-        @"(?ix)(?<![A-Za-z0-9_$])(?:\$gameMessage\s*\.\s*add|addText|drawText(?:Ex)?|showText|setText|setMessage|setTitle|setHelp|setTooltip)\s*\(\s*(?:""(?<double>(?:\\.|[^""\\])*)""|'(?<single>(?:\\.|[^'\\])*)'|`(?<tick>(?:\\.|[^`\\])*)`)",
-        RegexOptions.Compiled | RegexOptions.CultureInvariant);
-
     private static readonly IReadOnlyDictionary<ushort, OperandType> IlOperandTypes =
         typeof(OpCodes)
             .GetFields(BindingFlags.Public | BindingFlags.Static)
@@ -644,6 +640,11 @@ internal sealed class GameTextCatalogScanner
                 var reportedSource = parts.Length == 3
                     ? NormalizeRuntimeIdentity(parts[2])
                     : string.Empty;
+                if (engine is GameEngineKind.RpgMakerMv or GameEngineKind.RpgMakerMz)
+                {
+                    if (!BridgeServer.IsTextKind(kind)) continue;
+                    kind = CatalogSpeaker.NormalizeRpgMakerHistory(kind, reportedSource);
+                }
                 // Older misses may lack a source. Only a known Ren'Py project
                 // can discard those before numeric UI templates are generated.
                 if (RenPyCompiledMetadata.IsColorLiteral(kind, text)
@@ -1538,10 +1539,12 @@ internal sealed class GameTextCatalogScanner
             }
         }
 
+        var enabled = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var disabled = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var pluginsFile = Path.Combine(webRoot, "js", "plugins.js");
         if (File.Exists(pluginsFile))
         {
-            ScanRpgMakerPluginParameters(root, pluginsFile, entries, cancellationToken);
+            ScanRpgMakerPluginParameters(root, pluginsFile, entries, enabled, disabled, cancellationToken);
         }
 
         var pluginDirectory = Path.Combine(webRoot, "js", "plugins");
@@ -1556,6 +1559,11 @@ internal sealed class GameTextCatalogScanner
                          ".js",
                          StringComparison.OrdinalIgnoreCase)))
         {
+            var plugin = Path.ChangeExtension(Path.GetRelativePath(pluginDirectory, path), null).Replace('\\', '/');
+            // With a manifest, loose .js files can be obsolete copies or
+            // examples. Keep the standalone fallback for projects without it.
+            if ((enabled.Count != 0 || disabled.Count != 0) && !enabled.Contains(plugin)
+                || plugin.Equals("TranslatorLab_RPGMaker", StringComparison.OrdinalIgnoreCase)) continue;
             ScanObviousJavaScriptTextCalls(root, path, entries, cancellationToken);
         }
     }
@@ -1616,6 +1624,7 @@ internal sealed class GameTextCatalogScanner
         {
             case JsonValueKind.Object:
                 if (element.TryGetProperty("code", out var codeElement)
+                    && codeElement.ValueKind == JsonValueKind.Number
                     && codeElement.TryGetInt32(out var code)
                     && element.TryGetProperty("parameters", out var parameters)
                     && parameters.ValueKind == JsonValueKind.Array)
@@ -1626,15 +1635,12 @@ internal sealed class GameTextCatalogScanner
                         jsonPath,
                         source,
                         entries);
+                    // Remaining command fields describe the editor or control flow.
+                    return;
                 }
 
                 foreach (var property in element.EnumerateObject())
                 {
-                    if (string.Equals(property.Name, "parameters", StringComparison.Ordinal)
-                        && element.TryGetProperty("code", out _))
-                    {
-                        continue;
-                    }
 
                     var propertyPath = JsonPropertyPath(jsonPath, property.Name);
                     if (string.Equals(databaseName, "Quests", StringComparison.OrdinalIgnoreCase)
@@ -1646,23 +1652,12 @@ internal sealed class GameTextCatalogScanner
 
                     if (IsRpgMakerVisibleProperty(databaseName, property.Name))
                     {
-                        AddJsonStringLeaves(
-                            property.Value,
-                            propertyPath,
-                            string.Equals(databaseName, "Quests", StringComparison.OrdinalIgnoreCase)
-                                && string.Equals(property.Name, "desc", StringComparison.OrdinalIgnoreCase)
-                                    ? "description"
-                                    : InferKind(property.Name, string.Empty, "ui"),
-                            $"{databaseName}:{property.Name}",
-                            source,
-                            entries,
-                            parseNestedJsonStrings: false,
-                            depth: 0,
-                            // Match the RPG Maker bridge's scanSystemValue.
-                            // A field path such as terms.messages.actorDamage
-                            // denotes a UI label, not a line of story dialogue.
-                            fixedKind: jsonPath == "$" && RpgVisibleArrayProperties.Contains(property.Name)
-                                ? "ui" : null);
+                        // Use the field's display role even for one-word labels and
+                        // templates. The generic guesser treats message1 as a dialogue.
+                        var kind = RpgMakerFieldKind(databaseName, property.Name);
+                        AddJsonStringLeaves(property.Value, propertyPath, kind,
+                            $"{databaseName}:{property.Name}", source, entries,
+                            parseNestedJsonStrings: false, depth: 0, fixedKind: kind);
                     }
                     else
                     {
@@ -1749,7 +1744,7 @@ internal sealed class GameTextCatalogScanner
                         text,
                         "Quests:steps",
                         source,
-                        $"{jsonPath}[{index}][0]");
+                        $"{jsonPath}[{index}][0]", rpgMakerEvent: true);
                 }
             }
 
@@ -1772,7 +1767,8 @@ internal sealed class GameTextCatalogScanner
                 AddJsonArrayString(parameters, 4, "name", "event:show-text", source, jsonPath, entries);
                 break;
             case 401:
-                AddJsonArrayString(parameters, 0, "dialogue", "event:show-text", source, jsonPath, entries);
+                if (TryGetJsonArrayElement(parameters, 0, out var line) && line.ValueKind == JsonValueKind.String)
+                    AddRpgMakerLine(line.GetString()!, "event:show-text", source, $"{jsonPath}.parameters[0]", entries);
                 break;
             case 102:
                 if (TryGetJsonArrayElement(parameters, 0, out var choices)
@@ -1799,7 +1795,8 @@ internal sealed class GameTextCatalogScanner
 
                 break;
             case 402:
-                AddJsonArrayString(parameters, 1, "menu", "event:choice-branch", source, jsonPath, entries);
+                // Only command 102 presents a choice. 402 repeats its editor
+                // caption and can still contain an old or unrelated label.
                 break;
             case 105:
                 // Scrolling-text header; the visible continuation is code 405.
@@ -1816,8 +1813,11 @@ internal sealed class GameTextCatalogScanner
             case 325:
                 AddJsonArrayString(parameters, 1, "description", "event:change-profile", source, jsonPath, entries);
                 break;
-            case 355:
             case 356:
+                if (TryGetJsonArrayElement(parameters, 0, out var mvCommand) && mvCommand.ValueKind == JsonValueKind.String)
+                    ScanRpgMakerMvCommand(mvCommand.GetString()!, source, $"{jsonPath}.parameters[0]", entries);
+                break;
+            case 355:
             case 655:
                 foreach (var parameter in parameters.EnumerateArray())
                 {
@@ -1837,15 +1837,8 @@ internal sealed class GameTextCatalogScanner
                 // MZ plugin command: plugin id, command id, editor label, args.
                 if (TryGetJsonArrayElement(parameters, 3, out var arguments))
                 {
-                    AddJsonStringLeaves(
-                        arguments,
-                        $"{jsonPath}.parameters[3]",
-                        "plugin",
-                        "event:plugin-command",
-                        source,
-                        entries,
-                        parseNestedJsonStrings: true,
-                        depth: 0);
+                    ScanRpgMakerPluginFields(arguments, $"{jsonPath}.parameters[3]", "",
+                        "event:plugin-command", source, entries);
                 }
 
                 break;
@@ -1864,14 +1857,13 @@ internal sealed class GameTextCatalogScanner
         if (TryGetJsonArrayElement(array, index, out var value)
             && value.ValueKind == JsonValueKind.String)
         {
-            AddCandidate(
-                entries,
-                kind,
-                value.GetString(),
-                context,
-                source,
-                $"{jsonPath}.parameters[{index}]",
-                rpgMakerEvent: true);
+            var text = value.GetString()!;
+            if (kind == "name")
+            {
+                AddRpgMakerName(text, context, source, $"{jsonPath}.parameters[{index}]", entries);
+                return;
+            }
+            AddCandidate(entries, kind, text, context, source, $"{jsonPath}.parameters[{index}]", rpgMakerEvent: true);
         }
     }
 
@@ -1895,6 +1887,8 @@ internal sealed class GameTextCatalogScanner
         string root,
         string path,
         ICollection<CatalogEntry> entries,
+        HashSet<string> enabled,
+        HashSet<string> disabled,
         CancellationToken cancellationToken)
     {
         try
@@ -1936,28 +1930,18 @@ internal sealed class GameTextCatalogScanner
                     continue;
                 }
 
-                if (plugin.TryGetProperty("status", out var status)
-                    && status.ValueKind == JsonValueKind.False)
-                {
-                    pluginIndex++;
-                    continue;
-                }
-
                 var pluginName = plugin.TryGetProperty("name", out var name)
                                  && name.ValueKind == JsonValueKind.String
                     ? SanitizeProvenance(name.GetString() ?? string.Empty)
                     : $"plugin-{pluginIndex}";
-                if (plugin.TryGetProperty("parameters", out var parameters))
+                if (plugin.TryGetProperty("status", out var status) && status.ValueKind == JsonValueKind.False)
+                    disabled.Add(pluginName);
+                else
                 {
-                    AddJsonStringLeaves(
-                        parameters,
-                        $"$[{pluginIndex}].parameters",
-                        "plugin",
-                        $"plugin:{pluginName}",
-                        source,
-                        entries,
-                        parseNestedJsonStrings: true,
-                        depth: 0);
+                    enabled.Add(pluginName);
+                    if (plugin.TryGetProperty("parameters", out var parameters))
+                        ScanRpgMakerPluginFields(parameters, $"$[{pluginIndex}].parameters", "",
+                            $"plugin:{pluginName}", source, entries);
                 }
 
                 pluginIndex++;
@@ -2014,7 +1998,8 @@ internal sealed class GameTextCatalogScanner
                         text,
                         context,
                         source,
-                        jsonPath);
+                        jsonPath,
+                        rpgMakerEvent: fixedKind != null);
                 }
 
                 break;
@@ -2096,46 +2081,17 @@ internal sealed class GameTextCatalogScanner
 
             var source = RelativeSource(root, path);
             var lineNumber = 0;
+            bool blockComment = false;
             foreach (var line in File.ReadLines(path))
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 lineNumber++;
-                AddObviousJavaScriptText(
-                    line,
-                    $"plugin:{Path.GetFileNameWithoutExtension(path)}",
-                    source,
-                    $"line:{lineNumber}",
-                    entries);
+                AddObviousJavaScriptText(line, $"plugin:{Path.GetFileNameWithoutExtension(path)}",
+                    source, $"line:{lineNumber}", entries, ref blockComment);
             }
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
-        }
-    }
-
-    private static void AddObviousJavaScriptText(
-        string javaScript,
-        string context,
-        string source,
-        string node,
-        ICollection<CatalogEntry> entries)
-    {
-        foreach (Match match in ObviousJavaScriptTextCallRegex.Matches(javaScript))
-        {
-            var group = match.Groups["double"].Success
-                ? match.Groups["double"]
-                : match.Groups["single"].Success
-                    ? match.Groups["single"]
-                    : match.Groups["tick"];
-            var text = UnescapeQuotedText(group.Value);
-            if (text.Contains("${", StringComparison.Ordinal))
-            {
-                // Template literals with interpolation are dynamic; their
-                // final value is learned through runtime-misses.tsv.
-                continue;
-            }
-
-            AddCandidate(entries, InferKind(context, text, "plugin"), text, context, source, node);
         }
     }
 
@@ -3674,7 +3630,8 @@ internal sealed class GameTextCatalogScanner
                 || engine == GameEngineKind.RenPy && IsRenPyTranslationOutput(Path.GetRelativePath(root, path))
                 || engine is GameEngineKind.RpgMakerMv or GameEngineKind.RpgMakerMz
                    && extension.Equals(".json", StringComparison.OrdinalIgnoreCase)
-                || rpgMakerWebRoot is not null && IsRpgMakerTilesetDescription(rpgMakerWebRoot, path)
+                || rpgMakerWebRoot is not null && (IsRpgMakerTilesetDescription(rpgMakerWebRoot, path)
+                    || IsRpgMakerReadme(root, rpgMakerWebRoot, path))
                 || ShouldSkipOrdinaryFile(root, path))
             {
                 continue;
@@ -3944,13 +3901,14 @@ internal sealed class GameTextCatalogScanner
                 && !IsRenPyVisibleField(context[(context.LastIndexOf(':') + 1)..]))) return;
         // The engine displays the prose after indexed control codes. Retain
         // each code verbatim in the catalog key and in the translation request.
-        if ((rpgMakerEvent && !IsStructurallyValidText(normalized))
-            || !IsPlayerVisibleCandidate(rpgMakerEvent ? RpgMakerTextSyntax.EventVisibilityText(normalized) : normalized)
-                // System.terms.params is a table of displayed attributes.
-                // Preserve abbreviated labels without accepting identifiers
-                // such as store.player in arbitrary script or JSON fields.
-                && !(kind == "ui" && string.Equals(context,"System:terms",StringComparison.OrdinalIgnoreCase)
+        var checkedText = rpgMakerEvent ? RpgMakerTextSyntax.MessageValidationText(kind, context, normalized) : normalized;
+        if ((rpgMakerEvent && !IsStructurallyValidText(checkedText))
+            || !IsPlayerVisibleCandidate(rpgMakerEvent ? RpgMakerTextSyntax.EventVisibilityText(checkedText) : checkedText)
+                // Only established attribute tables admit abbreviations
+                // such as M.Defense and M.Evade, never arbitrary identifiers.
+                && !(kind == "ui" && (string.Equals(context,"System:terms",StringComparison.OrdinalIgnoreCase)
                     && node.StartsWith("$.terms.params[",StringComparison.Ordinal)
+                    || rpgMakerEvent && context == "plugin:ItemDescription")
                     && Regex.IsMatch(normalized,@"\A[A-Z]\.[A-Z][a-z]{1,16}\z",RegexOptions.CultureInvariant)
                     && !TechnicalFileExtensions.Contains(Path.GetExtension(normalized)))
                 && !(choiceMenu>0 && kind=="menu" && RenPyTextProtector.DisplayControlOnly(normalized))
@@ -3983,7 +3941,7 @@ internal sealed class GameTextCatalogScanner
             }
 
             var text = NormalizeText(entry.Text);
-            if (!IsStructurallyValidText(text))
+            if (!IsStructurallyValidText(RpgMakerTextSyntax.MessageValidationText(entry.Kind, entry.Context, text)))
             {
                 continue;
             }

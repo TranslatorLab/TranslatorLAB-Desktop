@@ -159,6 +159,144 @@ public sealed class RpgMakerCatalogFilteringTests
         Assert.DoesNotContain(occurrences, entry => entry.Source.Contains("backup", StringComparison.Ordinal));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void MessageRolesAndEscapesFollowVisibleSlots(bool mz)
+    {
+        using var f = new FixtureDirectory();
+        f.Write("data/Map001.json", """
+            {"events":[null,{"name":"EV004","pages":[{"list":[
+              {"code":101,"parameters":["FaceAsset",1,1,2,"Hazel"]},
+              {"code":401,"parameters":["\\N<Amber>"]},
+              {"code":401,"parameters":["\\N<\\V[2]>"]},
+              {"code":401,"parameters":["\\NC<\\C[2]Sora\\C[0]>Hello!"]},
+              {"code":401,"parameters":["Wait\\!"]},
+              {"code":401,"parameters":["\\SE[Door2]\\CE[501]Click."]},
+              {"code":401,"parameters":["\\SE[Door2]\\CE[501]\\|"]},
+              {"code":401,"parameters":["<WordWrap>"]},
+              {"code":401,"parameters":["\\I[3]Assets/UI/file.png"]},
+              {"code":102,"parameters":[["\\C[1]Stay\\C[0]","Leave"]]},
+              {"code":402,"parameters":[0,"A stale choice"]},
+              {"code":324,"parameters":[1,"Traveler"]},
+              {"code":325,"parameters":[1,"Scout"]}
+            ]}]}]}
+            """);
+        f.Write("data/Skills.json","""[null,{"name":"\\I[8]Heal","description":"Heal","message1":" restores %1 HP!"}]""");
+        f.Write("data/States.json","""[null,{"name":"Poison","message4":" recovered."}]""");
+        f.Write("data/Actors.json","""[null,{"name":"Amber","nickname":"Rose","profile":"Medic"}]""");
+        f.Write("data/Items.json","""[null,{"name":"Amber","description":"\\C[1]Herb\\C[0]"}]""");
+        f.Write("data/Quests.json","""[null,{"name":"Rescue","desc":"Search","steps":[["Find",true],["<Empty>"]]}]""");
+        f.Write("data/MapInfos.json","""[null,{"name":"Editor Name"}]""");
+        var rows = new GameTextCatalogScanner().ScanDirectory(f.Path, Engine(mz));
+        var byKind = rows.ToLookup(e=>e.Kind, e=>e.Text);
+        Assert.Equal(new[]{"Amber","Hazel","Rose","Sora","Traveler"}, byKind["name"].Distinct().Order());
+        Assert.Equal(new[]{"Find","Heal","Medic","Scout","Search",@"\C[1]Herb\C[0]"}.Order(), byKind["description"].Order());
+        Assert.Equal(new[]{"Amber","Poison","Rescue",@"\I[8]Heal","restores %1 HP!","recovered."}.Order(),byKind["ui"].Order());
+        Assert.Equal(new[]{@"\NC<\C[2]Sora\C[0]>Hello!",@"Wait\!",@"\SE[Door2]\CE[501]Click."}.Order(),byKind["dialogue"].Order());
+        Assert.Equal(new[]{@"\C[1]Stay\C[0]","Leave"}.Order(),byKind["menu"].Order());
+        Assert.Equal(5, Assert.Single(new StoryChapterIndex(rows,Engine(mz)).Chapters).Count);
+    }
+
+    [Fact]
+    public void PluginFieldsAreTypedNestedAndIgnoreEditorSettings()
+    {
+        using var f = new FixtureDirectory();
+        f.Write("data/Custom.json","""[{"code":"item","text":"Go north."}]""");
+        f.Write("data/CommonEvents.json","""
+            [null,{"list":[{"code":357,"parameters":["PluginId","cmd","Editor Label",
+              {"buttonText":"Save","speaker":"Sage","file":"sword","InternalId":"Shop","Text Color":"blue"}]}]}]
+            """);
+        f.Write("js/plugins.js","""
+            var $plugins = [
+             {"name":"Test","status":true,"parameters":{"HelpText":"Learn","WindowTitle":"Forest","VoiceFile":"Actor1",
+              "Icon":"Arrow","img":"sun","ShowText":"true","skill":{"name":"Skill3","volume":90},
+              "SpotList":"[\"{\\\"SpotName\\\":\\\"Beach\\\",\\\"Description\\\":\\\"Visit the coast.\\\"}\"]"}},
+             {"name":"ItemDescription","status":true,"parameters":{"mev":"M.Evade","cri":"A.Png","mrf":"store.player"}},
+             {"name":"Disabled","status":false,"parameters":{"WindowTitle":"Unused"}}
+            ];
+            """);
+        f.Write("js/plugins/Disabled.js","this.drawText('Hidden',0,0);");
+        f.Write("js/plugins/Unused.js","this.drawText('Unlisted',0,0);");
+        f.Write("readme.txt","External instructions.");
+        f.Write("story/page.txt","This story is external.");
+        var rows = new GameTextCatalogScanner().ScanDirectory(f.Path, GameEngineKind.RpgMakerMz);
+        Assert.Equal(new[]{"Sage","Learn","Forest","Beach","Visit the coast.","Save","M.Evade","Go north.","This story is external."}.Order(),rows.Select(e=>e.Text).Order());
+        Assert.Equal("name",rows.Single(e=>e.Text=="Sage").Kind);
+        Assert.All(rows.Where(e=>e.Text!="Sage" && !e.Source.EndsWith(".txt")),e=>Assert.Equal("ui",e.Kind));
+    }
+
+    [Fact]
+    public void LiteralCommandsRespectCommentsControlValuesAndNonBreakingSpaces()
+    {
+        using var f = new FixtureDirectory();
+        f.Write("data/CommonEvents.json","""
+          [null,{"list":[
+            {"code":356,"parameters":["ShowInfo Floor\u00a0\\V[42]"]},
+            {"code":356,"parameters":["LL_InfoPopupWIndowMV showWindow Day\u00a0one 180 0 60 0"]},
+            {"code":356,"parameters":["D_TEXT Long caption 32"]},
+            {"code":356,"parameters":["D_TEXT_SETTING FONT Size"]},
+            {"code":355,"parameters":["TickerManager.show('\\\\I[5]Done!', false);"]},
+            {"code":655,"parameters":["$gameMessage.add('Welcome!')"]}
+          ]}]
+          """);
+        f.Write("js/plugins/Display.js","""
+            // this.drawText("Comment");
+            /* this.addCommand("Disabled", "quit");
+               this.drawText("Still commented"); */ this.drawTextEx("\\I[2]Herb",0,0);
+            this.drawText("Incomplete" + n,0,0);
+            const example = "this.setText('Quoted')";
+            $gameMessage.setSpeakerName("Alex");
+            $gameMessage.setChoices(["Yes", "No"],0,1);
+            $gameMessage.setChoices(["Skip Part", dynamic],1);
+            this.addCommand('Rest', 'internal');
+            $gameMessage.addText('Good night.');
+            """);
+        var rows = new GameTextCatalogScanner().ScanDirectory(f.Path, GameEngineKind.RpgMakerMv);
+        Assert.Equal(new[]{"Floor\u00a0\\V[42]","Day\u00a0one","Long caption",@"\I[5]Done!",@"\I[2]Herb","Rest"}.Order(),
+            rows.Where(e=>e.Kind=="ui").Select(e=>e.Text).Order());
+        Assert.Equal(new[]{"Welcome!","Good night."}.Order(),rows.Where(e=>e.Kind=="dialogue").Select(e=>e.Text).Order());
+        Assert.Equal("Alex",Assert.Single(rows.Where(e=>e.Kind=="name")).Text);
+        Assert.Equal(2,rows.Count(CatalogChoice.IsChoice));
+        Assert.Equal(11,rows.Count);
+    }
+
+    [Fact]
+    public void PopupSubstitutionTokensSurviveTranslation()
+    {
+        const string original = @"_actor gained \I[_icon]_name x _num. _desc1";
+        var template = RenPyTextProtector.Protect(original,rpgMakerSyntax:true);
+        Assert.DoesNotContain("_name",template.Text);
+        Assert.DoesNotContain("_actor",template.Text);
+        Assert.Equal(original.Replace("gained","获得"),RenPyTextProtector.Restore(template.Text.Replace("gained","获得"),template));
+        Assert.Contains("item_name",RenPyTextProtector.Protect("item_name",rpgMakerSyntax:true).Text);
+        Assert.Contains("_actor",RenPyTextProtector.Protect("_actor",renPySyntax:true).Text);
+    }
+
+    [Fact]
+    public async Task ShortExclamationsAndControlBytesSurviveSaveAndRestore()
+    {
+        using var f = new FixtureDirectory();
+        f.Write("data/Map002.json", Map(@"<Cheers!>\SE[Applause1]",@"Oh!///\CE[12]",
+            "Almost! \u0001\\C[1]Ready.", @"\NAME<Hero>", @"\N<\C[2]Guide\C[0]>",
+            @"<WordWrap>",@"\C[1]img/file.png///", @"\N<\V[2]>", "<mood:red>", "Reject\u0002"));
+        var scanner = new GameTextCatalogScanner();
+        var rows = scanner.ScanDirectory(f.Path, GameEngineKind.RpgMakerMv);
+        Assert.Equal(5, rows.Count);
+        Assert.Equal(new[]{"Guide","Hero"},rows.Where(e=>e.Kind=="name").Select(e=>e.Text).Order());
+        var path = Path.Combine(f.Path,"test.json");
+        await scanner.SaveCatalogAsync(path, rows);
+        var saved = await scanner.LoadCatalogAsync(path);
+        Assert.Equal(rows.ToArray(), saved.ToArray());
+        foreach (var row in rows)
+        {
+            var p = RenPyTextProtector.Protect(row.Text, rpgMakerSyntax:true);
+            Assert.DoesNotContain('\u0001',p.Text);
+            Assert.Equal(row.Text.Replace("Cheers!","干杯！"),RenPyTextProtector.Restore(p.Text.Replace("Cheers!","干杯！"),p));
+        }
+        Assert.Equal("<mood:red>",Assert.Single(RenPyTextProtector.Protect("<mood:red>", rpgMakerSyntax:true).Tokens.Values));
+    }
+
     private static GameEngineKind Engine(bool mz) => mz ? GameEngineKind.RpgMakerMz : GameEngineKind.RpgMakerMv;
 
     private static string Map(params string[] lines) => JsonSerializer.Serialize(new

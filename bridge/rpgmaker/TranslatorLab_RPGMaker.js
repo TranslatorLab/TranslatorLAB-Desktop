@@ -39,8 +39,10 @@
 
     function visibleLetters(text) {
         return canonical(text)
+            .replace(/<(?:WordWrap|br|c:[0-9|, ]+)>/gi, "")
             .replace(/(?:\\|\x1b)[A-Za-z]+\[[^\]\r\n]*\]/g, "")
-            .replace(/(?:\\|\x1b)[.!|^><{}$]/g, "")
+            .replace(/(?:\\|\x1b)n(?![A-Za-z0-9<\[])/gi, "")
+            .replace(/(?:\\|\x1b)(?:[.!|^><{}$]|F[BRI]|G\b)/gi, "")
             .replace(/__RPT[A-Za-z0-9_]*__/g, "").trim();
     }
 
@@ -56,26 +58,65 @@
         if (!plain || sourceCode === targetCode) return false;
         var latin = /[A-Za-z\u00c0-\u024f]/.test(plain);
         var cjk = /[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/.test(plain);
-        if (source === "en") return latin && !cjk;
+        if (source === "en") {
+            if (!latin || !cjk) return latin;
+            // A player name may have been expanded into an English sentence.
+            // Keep native Chinese labels and Japanese/Korean text out of en.
+            if (/[\u3040-\u30ff\uac00-\ud7af]/.test(plain)) return false;
+            var prose = plain.replace(/<[^>\r\n]*>/g, "");
+            var han = (prose.match(/[\u3400-\u9fff]/g) || []).length;
+            var count = (prose.match(/[A-Za-z\u00c0-\u024f]/g) || []).length;
+            return count > Math.max(3, han >= 4 ? Math.max(6, han) : 0);
+        }
         if (source === "ru") return /[\u0400-\u052f]/.test(plain) || (latin && !cjk);
         if (source === "ja") return /[\u3040-\u30ff\u3400-\u9fff]/.test(plain) || (latin && !cjk);
         return isText(plain);
     }
 
+    function nameLabel(text) {
+        if (typeof text !== "string" || text.length > 512 || !isText(text)) return null;
+        var label = /^((?:\s|(?:\\|\x1b)C\[\d+\])*)([^<>\\\x00-\x1f\x7f-\x9f\[\]{}]+?)((?:\s|(?:\\|\x1b)C\[\d+\])*)$/i.exec(text);
+        if (!label || !isText(label[2]) || /%\d+|\/|(?:^|\s)www\.|\.(?:png|jpe?g|webp|gif|ogg|wav|mp3|ttf|otf|rpgmvp|rpgmvo)\b/i.test(label[2])) return null;
+        return { prefix: label[1], text: label[2], suffix: label[3], name: true };
+    }
+
+    function messageNameFrame(text) {
+        var match = /(?:\\|\x1b)(?:N[DT]?[1-5CR]?|NAME)<([^<>\r\n]*)>/i.exec(text);
+        if (!match || match.index && text[match.index - 1] === "\\") return null;
+        var before = text.slice(0, match.index), after = text.slice(match.index + match[0].length);
+        var label = nameLabel(match[1]);
+        if (label) {
+            label.prefix = before + match[0].slice(0, match[0].indexOf("<") + 1) + label.prefix;
+            label.suffix += ">" + after;
+        }
+        var outside = visibleLetters(before + after);
+        return { label: label, standalone: !isText(outside) };
+    }
+
     function speakerFromText(text, inherited) {
-        var match = /^\\(?:n|nc|name)<([^>]+)>/i.exec(text || "");
-        var display = match ? canonical(match[1]) : canonical(inherited);
+        var frame = messageNameFrame(text);
+        var display = frame ? frame.label ? frame.label.text : "" : canonical(inherited);
+        if (display.length > 256 || /[\x00-\x1f\x7f-\x9f]/.test(display)) display = "";
+        var key = display.toLowerCase().replace(/\s+/g, "_");
         return {
-            key: display ? display.toLowerCase().replace(/\s+/g, "_") : "",
+            key: key.length <= 128 ? key : "",
             display: display
         };
     }
 
-    function propertySetter(target, key, expected, isActive, bindingKind) {
+    function framedValue(frame, value) {
+        if (!frame || !value) return value;
+        if (frame.name && (!canonical(value) || /[<>\\\x00-\x1f\x7f-\x9f\[\]{}]|%\d+/.test(value))) return null;
+        return frame.prefix + value + frame.suffix;
+    }
+
+    function propertySetter(target, key, expected, isActive, bindingKind, frame) {
         if (!target) return null;
         var original = canonical(expected);
         var setter = function (translation) {
             if (!setter._translatorLabBindingIsCurrent()) return false;
+            translation = framedValue(frame, translation);
+            if (!translation) return false;
             // A known presentation adapter may consume a control tag after
             // the choice was registered. Do not put that metadata on screen.
             if (setter._enCnConsumedChoiceTag) {
@@ -198,6 +239,20 @@
         return parts.join("/");
     }
 
+    function blockSpeaker(list, index, header) {
+        // YEP also accepts a name on the last 401 of a page. Look only
+        // within this contiguous block; never inherit across 102/402 etc.
+        var name = header;
+        for (; index < list.length && list[index] && Number(list[index].code) === 401; index++) {
+            var params = list[index].parameters;
+            var frame = params && typeof params[0] === "string" && messageNameFrame(params[0]);
+            if (!frame) continue;
+            if (!frame.label || name && name !== frame.label.text) return "";
+            name = frame.label.text;
+        }
+        return name;
+    }
+
     function scanEventList(list, fileName, pathPrefix, emit, bind) {
         if (!Array.isArray(list)) return;
         var branches = {};
@@ -219,15 +274,29 @@
             else if (code === 412) delete branches[indent];
             else if (code === 111) branches[indent] = "if:true";
 
-            if (code === 101) {
-                inheritedSpeaker = typeof parameters[4] === "string" ? parameters[4] : "";
-                return;
-            }
-
             var branchPath = branchString(branches, indent);
             var baseContext = "rpgm:" + fileName + ":" + pathPrefix + "/list/" + index;
-            if (code === 401 && typeof parameters[0] === "string" && isText(parameters[0])) {
+            if (code === 101 || code === 320 || code === 324 || code === 325) {
+                var field = parameters[code === 101 ? 4 : 1];
+                var label = typeof field === "string" && nameLabel(field);
+                if (code === 101) inheritedSpeaker = blockSpeaker(list, index + 1, label ? label.text : "");
+                if (code === 325 && isText(field)) emit(makeEntry("description", field,
+                    baseContext + ":profile", { branch_path: branchPath }, null));
+                else if (label) emit(makeEntry("name", label.text,
+                    baseContext + ":name", { branch_path: branchPath }, null));
+                return;
+            }
+            if (code === 401) {
+                var preceding = list[index - 1] && Number(list[index - 1].code);
+                if (preceding !== 101 && preceding !== 401) inheritedSpeaker = blockSpeaker(list, index, "");
                 var source = parameters[0];
+                if (typeof source !== "string" || !isText(visibleLetters(source))) return;
+                var frame = messageNameFrame(source);
+                if (frame) {
+                    if (frame.label) emit(makeEntry("name", frame.label.text,
+                        baseContext + ":name", { branch_path: branchPath }, null));
+                    if (frame.standalone) return;
+                }
                 var speaker = speakerFromText(source, inheritedSpeaker);
                 emit(makeEntry("dialogue", source, baseContext + ":dialogue", {
                     speaker_key: speaker.key,
@@ -249,10 +318,25 @@
                 return;
             }
 
-            if (code === 405 && typeof parameters[0] === "string" && isText(parameters[0])) {
+            if (code === 405 && typeof parameters[0] === "string" && isText(visibleLetters(parameters[0]))) {
                 emit(makeEntry("dialogue", parameters[0], baseContext + ":scroll", {
                     branch_path: branchPath
                 }, bind ? propertySetter(command.parameters, 0, parameters[0]) : null));
+            }
+
+            if (code === 356 && typeof parameters[0] === "string") {
+                var args = parameters[0].split(" "), commandName = args.shift();
+                var text = null;
+                if (/^D_TEXT$/i.test(commandName)) {
+                    if (args.length > 1 && !isNaN(args[args.length - 1])) args.pop();
+                    text = args.join(" ");
+                } else if (commandName === "ShowInfo" || commandName === "インフォ表示") text = args[0];
+                else if (commandName === "LL_InfoPopupWIndowMV" && args[0] === "showWindow") text = args[1];
+                if (isText(visibleLetters(text))) emit(makeEntry("ui", text, baseContext + ":popup",
+                    { branch_path: branchPath }, null));
+            }
+            if (code === 357 && parameters[3] && typeof parameters[3] === "object") {
+                scanPluginValue(parameters[3], parameters[0], "parameters", baseContext + ":args", emit);
             }
         });
     }
@@ -260,9 +344,9 @@
     function emitField(object, field, context, emit, bind) {
         if (!object || !isText(object[field])) return;
         var normalizedField = String(field || "").toLowerCase();
-        var kind = normalizedField === "name" || normalizedField === "nickname"
+        var kind = /^rpgm:Actors\.json:/i.test(context) && (normalizedField === "name" || normalizedField === "nickname")
             ? "name"
-            : normalizedField === "profile" || normalizedField === "description"
+            : normalizedField === "profile" || normalizedField === "description" || normalizedField === "desc"
                 ? "description"
                 : "ui";
         emit(makeEntry(kind, object[field], context, {}, bind
@@ -348,9 +432,25 @@
             "weapons.json": ["name", "description"],
             "armors.json": ["name", "description"],
             "enemies.json": ["name"],
-            "states.json": ["name", "message1", "message2", "message3", "message4"],
-            "mapinfos.json": ["name"]
+            "states.json": ["name", "message1", "message2", "message3", "message4"]
         };
+        if (lower === "mapinfos.json") return;
+        if (lower === "quests.json" && Array.isArray(document)) {
+            document.forEach(function (quest, index) {
+                if (!quest || typeof quest !== "object") return;
+                var prefix = "rpgm:" + fileName + ":entry/" + index + "/";
+                ["name", "desc", "description", "title"].forEach(function (key) {
+                    if (!/^<[^>]*>$/.test(canonical(quest[key])))
+                        emitField(quest, key, prefix + key, emit, false);
+                });
+                if (!Array.isArray(quest.steps)) return;
+                quest.steps.forEach(function (step, stepIndex) {
+                    if (Array.isArray(step) && isText(step[0]) && !/^<[^>]*>$/.test(canonical(step[0])))
+                        emit(makeEntry("description", step[0], prefix + "steps/" + stepIndex + "/0", {}, null));
+                });
+            });
+            return;
+        }
         if (fieldSets[lower]) {
             scanDatabaseArray(fileName, document, fieldSets[lower], emit, bind);
             return;
@@ -370,10 +470,11 @@
         // Custom data files are common in MV/MZ plugins. Only recurse through
         // explicitly display-like field names; scripts, notes, IDs and asset
         // paths remain untouched.
-        function scanCustomValue(value, valuePath, parent, key) {
+        function scanCustomValue(value, valuePath, parent, key, field) {
             if (typeof value === "string") {
-                if (visiblePluginKey(key) && isText(value)) {
-                    emit(makeEntry("ui", value, "rpgm:" + fileName + ":" + valuePath, {}, bind && parent
+                if (visiblePluginKey(field) && isText(value)) {
+                    var kind = /^(?:descriptions?|help|tooltip)$/i.test(field) ? "description" : "ui";
+                    emit(makeEntry(kind, value, "rpgm:" + fileName + ":" + valuePath, {}, bind && parent
                         ? propertySetter(parent, key, value)
                         : null));
                 }
@@ -381,13 +482,13 @@
             }
             if (Array.isArray(value)) {
                 value.forEach(function (item, index) {
-                    scanCustomValue(item, valuePath + "/" + index, value, index);
+                    scanCustomValue(item, valuePath + "/" + index, value, index, field);
                 });
                 return;
             }
             if (value && typeof value === "object") {
                 Object.keys(value).forEach(function (childKey) {
-                    scanCustomValue(value[childKey], valuePath + "/" + childKey, value, childKey);
+                    scanCustomValue(value[childKey], valuePath + "/" + childKey, value, childKey, childKey);
                 });
             }
         }
@@ -544,6 +645,7 @@
     var activeBindingCountValue = 0;
     var entriesByContext = Object.create(null);
     var entriesByText = Object.create(null);
+    var databaseLabels = Object.create(null);
     var translations = Object.create(null);
     var cacheEntries = Object.create(null);
     var translationsByText = Object.create(null);
@@ -861,11 +963,17 @@
     }
 
     function translatedFrom(entry, exact, byText, anyKind, sharedUi, uiTemplates) {
-        return exact[entryKey(entry)]
+        var text = canonical(entry.text);
+        var value = exact[entryKey(entry)]
             || translatedUiTemplate(entry, uiTemplates)
-            || byText[textKey(entry.kind, entry.text)]
-            || anyKind[canonical(entry.text)]
-            || null;
+            || byText[textKey(entry.kind, text)];
+        if (value) return value;
+        // Old databases put every .name under "name". Only a known table
+        // label with no actor declaration can use that legacy value. Ordinary
+        // windows, dialogue and choices must never borrow an arbitrary kind.
+        if (entry.kind === "ui" && databaseLabels[text] && !entriesByText[textKey("name", text)]
+            && anyKind[text] && anyKind[text] === byText[textKey("name", text)]) return anyKind[text];
+        return null;
     }
 
     function reloadCacheIfChanged() {
@@ -964,7 +1072,8 @@
 
     function recordRuntimeProgress(kind, text, context, location) {
         if (!directoryMode || !runtimeProgressPath
-            || (kind !== "dialogue" && kind !== "menu" && kind !== "ui")) return false;
+            || (kind !== "dialogue" && kind !== "menu" && kind !== "ui"
+                && kind !== "name" && kind !== "description")) return false;
         text = progressField(text, 50000);
         context = progressField(context, 2048);
         location = progressField(location, 512, true);
@@ -1022,6 +1131,21 @@
         return { entry: entry, setter: setter };
     }
 
+    function messageFrame(value, command) {
+        if (/^\s*<WordWrap>\s*$/i.test(value)) return { text: "" };
+        var speaker = messageNameFrame(value);
+        // A variable-only or otherwise opaque box belongs to the engine.
+        // Its resolved, visible text can still reach Window_NameBox.
+        if (speaker && speaker.standalone) return speaker.label || { text: "" };
+        // YEP addText prepends this token only when word wrap is enabled.
+        // Keep author-supplied tags in the source and strip just the extra
+        // token when the interpreter verifies the exact underlying line.
+        var wrap = /^(\s*<WordWrap>\s*)([\s\S]*?)(\s*)$/i.exec(value);
+        if (wrap && command && command.parameters && canonical(command.parameters[0]) === wrap[2])
+            return { prefix: wrap[1], text: wrap[2], suffix: wrap[3] };
+        return null;
+    }
+
     function reconcileMessageScreen(screen) {
         if (!screen || reconcilingMessageScreen) return;
         reconcilingMessageScreen = true;
@@ -1035,23 +1159,27 @@
                     if (previous && bindingIsCurrent(previous.setter)) return;
                     if (previous) screen.dirty = true;
                     bindings[index] = null;
-                    if (typeof value !== "string" || !isSourceText(value) || appearsTranslated(value)) return;
+                    if (typeof value !== "string") return;
                     // Plugins may replace or mutate the real presentation slots
                     // without calling add/setChoices. The actual value is the
                     // authority; an old database text match is not provenance.
-                    var source = canonical(value);
-                    var context = "rpgm:runtime:" + kind + ":" + source;
+                    var frame = kind === "dialogue" ? messageFrame(value, null) : null;
+                    var source = canonical(frame ? frame.text : value);
+                    if (!isSourceText(source) || appearsTranslated(source)) return;
+                    var role = frame && frame.name ? "name" : kind;
+                    var context = presentationContext(role, source);
                     var message = screen.message;
                     var setter = propertySetter(slots, index, value, function () {
                         return root.$gameMessage === message
                             && (kind === "menu" ? message._choices : message._texts) === slots;
-                    }, bindingKind);
-                    var speaker = kind === "dialogue" ? speakerFromText(source, "") : {};
-                    var entry = makeEntry(kind, source, context, {
+                    }, role === "name" ? "nameBox" : bindingKind, frame);
+                    var speaker = role === "dialogue" ? speakerFromText(source, "") : {};
+                    var entry = makeEntry(role, source, context, {
                         speaker_key: speaker.key, speaker_display: speaker.display,
                         branch_path: kind === "menu" ? "choice:" + index : ""
                     }, setter);
                     entry = queueVisible(entry, true);
+                    if (entry && role === "name") recordUiProgressOnce(message, entry);
                     if (entry) bindings[index] = messageScreenEntry(entry, setter);
                     screen.dirty = true;
                 });
@@ -1075,14 +1203,33 @@
         var renderedBinding = screen.renderedBinding;
         var visibleTextBindings = renderedBinding && bindingIsCurrent(renderedBinding.setter)
             ? [renderedBinding] : screen.textEntries;
+        var pageSpeaker = "";
+        if (screen.textEntries.length <= MAX_SCREEN_ENTRIES) {
+            screen.textEntries.some(function (binding) {
+                if (!binding || !bindingIsCurrent(binding.setter)) return false;
+                // Static events have already checked the 101 + 401 scope.
+                if (binding.entry.context.indexOf("rpgm:runtime:") !== 0) return false;
+                var display = binding.entry.kind === "name" ? binding.entry.text : binding.entry.speaker_display;
+                if (!display) return false;
+                if (pageSpeaker && display !== pageSpeaker) { pageSpeaker = ""; return true; }
+                pageSpeaker = display;
+                return false;
+            });
+        }
         visibleTextBindings.concat(screen.choiceEntries).forEach(function (binding) {
             if (!binding || !bindingIsCurrent(binding.setter)) return;
             var entry = binding.entry;
+            // v2 snapshots carry dialogue/choices only. A standalone YEP
+            // box has a separate name capture and can label following lines.
+            if (entry.kind === "name") return;
+            var inherited = entry.kind === "dialogue" && pageSpeaker && !entry.speaker_display
+                && entry.context.indexOf("rpgm:runtime:") === 0
+                ? speakerFromText("", pageSpeaker) : null;
             var text = progressField(entry.text, MAX_SCREEN_TEXT_LENGTH);
             var context = progressField(entry.context, 2048);
             var location = progressField(entry.node_id || entry.context, 512, true);
-            var speakerKey = progressField(entry.speaker_key || "", 128, true);
-            var speakerDisplay = progressField(entry.speaker_display || "", 256, true);
+            var speakerKey = progressField(inherited ? inherited.key : entry.speaker_key || "", 128, true);
+            var speakerDisplay = progressField(inherited ? inherited.display : entry.speaker_display || "", 256, true);
             if (!text || context === null || !location || location.indexOf("rpgm:") !== 0
                 || speakerKey === null || speakerDisplay === null) {
                 invalid = true;
@@ -1178,7 +1325,7 @@
         }
         seen.keys[identity] = now;
         var fileReported = recordRuntimeProgress(
-                "ui", entry.text, entry.context,
+                entry.kind, entry.text, entry.context,
                 entry.node_id || entry.context || "rpgmaker-visible-ui");
         // The socket and file describe one visible observation. Repainting a
         // HUD each frame must not create a separate foreground capture stream.
@@ -1219,7 +1366,7 @@
                     result.choiceBindings.push(setter);
                 } else if (setter._translatorLabBindingKind === "presentation") {
                     result.presentationBindings.push(setter);
-                } else {
+                } else if (setter._translatorLabBindingKind !== "nameBox") {
                     result.ordinaryApplied++;
                 }
             } catch (error) {
@@ -1232,6 +1379,8 @@
 
     function register(entry) {
         if (!entry || !isSourceText(entry.text) || appearsTranslated(entry.text)) return null;
+        if (entry.kind === "ui" && /^rpgm:(?:Classes|Skills|Items|Weapons|Armors|Enemies|States|Quests)\.json:entry\/\d+\/name$/i.test(entry.context))
+            databaseLabels[entry.text] = true;
         var key = entryKey(entry);
         var existing = entriesByKey[key];
         if (existing) {
@@ -1425,7 +1574,8 @@
                             }
                         }
                     }
-                    var choiceWindow = messageWindow && messageWindow._choiceWindow;
+                    var choiceWindow = messageWindow && (messageWindow._choiceWindow || messageWindow._choiceListWindow)
+                        || scene && scene._choiceListWindow;
                     if (refreshChoices && choiceWindow
                         && typeof choiceWindow.refresh === "function") choiceWindow.refresh();
                 } catch (error) {
@@ -1442,7 +1592,8 @@
             try {
                 var scene = root.SceneManager && root.SceneManager._scene;
                 var messageWindow = scene && scene._messageWindow;
-                var choiceWindow = messageWindow && messageWindow._choiceWindow;
+                var choiceWindow = messageWindow && (messageWindow._choiceWindow || messageWindow._choiceListWindow)
+                    || scene && scene._choiceListWindow;
                     var scrollWindow = scene && scene._scrollTextWindow;
                 var children = scene && scene._windowLayer && scene._windowLayer.children;
                     if (children) children.forEach(function (window) {
@@ -1596,38 +1747,65 @@
     }
 
     function visiblePluginKey(key) {
-        var normalized = String(key || "").toLowerCase().replace(/:[a-z]+$/i, "");
-        if (/image|file|face|font|icon|sound|audio|path|script|formula|code|id$|category/i.test(normalized)) return false;
-        return /^(title|titleforlist|displayname|recipename|task|tasks|description|descriptions|text|message|help|caption|label|header|prompt|info|objective|objectives|emptylisttext|menucommandtext|buttontext|commandtext)$/.test(normalized);
+        var normalized = String(key || "").toLowerCase().replace(/:[a-z]+$/i, "").replace(/[\s_-]+/g, "");
+        // Exact display keys only. A substring ban on "script" also rejects
+        // the visible "description" and "descriptions" fields.
+        return /^(title|titleforlist|displayname|recipename|tasks?|descriptions?|text|message|help|tooltip|caption|label|header|prompt|info|objectives?|emptylisttext|menucommandtext|buttontext|commandtext)$/.test(normalized);
     }
 
-    function scanPluginValue(value, pluginName, key, valuePath, emit) {
+    function pluginFieldKind(plugin, key, path) {
+        if (typeof key !== "string" || key.length > 200) return null;
+        if (/^FTKR_CSS_/i.test(plugin) && /\/statusList(?:\/|$)/i.test(path)) return null;
+        var field = key.toLowerCase().replace(/:(?:str|struct|string|note|array)$/, "").replace(/[\s_:-]+/g, "");
+        if (/^speaker(?:name)?$/.test(field)) return "name";
+        if (visiblePluginKey(field) || /^(?:command|option|spot|travel|erosta|end)name$|displayname$/.test(field)
+            || /^(?:battlevoicenameatoption|greedcommand|goldoverlap|displaygetsp|オプション名称)$/.test(field)
+            || /^CBR_/.test(plugin) && /^txtsubject\d+$/.test(field)
+            || plugin === "NYA_InfoMenuWindow2" && /^(?:titlemapname|titleplaytime)$/.test(field)
+            || plugin === "Vitsuno_Difficulty" && /^\d+name$/.test(field)
+            || plugin === "ItemDescription" && /^(?:enchant|resist|weak|hit|eva|cri|cev|mev|mrf|cnt|hrg|mrg|trg)$/.test(field))
+            return "ui";
+        if (/^script|script$|filename|filepath|picture|image|audio|sound|condition|formula|eval|color|width|height|offset|keycode|variableid|fontface|fontsize|alignment|actorstatus|windowskin|internal/.test(field))
+            return null;
+        return /(?:texts?|messages?|label|title|descriptions?|tooltip|help|caption|header|prompt|format|テキスト|説明文|メッセージ)(?:num|\d+)?$/.test(field)
+            ? "ui" : null;
+    }
+
+    function scanPluginValue(value, pluginName, key, valuePath, emit, depth) {
+        depth = depth || 0;
+        if (depth > 32) return;
         if (typeof value === "string") {
             var trimmed = value.trim();
             if (/^[\[{\"]/.test(trimmed)) {
                 try {
                     var parsed = JSON.parse(trimmed);
                     if (parsed !== value) {
-                        scanPluginValue(parsed, pluginName, key, valuePath + "/json", emit);
+                        scanPluginValue(parsed, pluginName, key, valuePath + "/json", emit, depth + 1);
                         return;
                     }
                 } catch (error) { /* ordinary string */ }
             }
-            if (visiblePluginKey(key) && isText(value)) {
-                emit(makeEntry("ui", value,
+            var role = pluginFieldKind(pluginName, key, valuePath);
+            if (role && isText(visibleLetters(value)) && trimmed.length <= MAX_SCREEN_TEXT_LENGTH
+                && !/^(?:true|false|null|undefined|#[a-f0-9]{3,8}|rgba?\(.*\))$/i.test(trimmed)
+                && !/^(?:\{|\["|\[\{"|\$(?:game|data)|this\.|function\(|return |https?:\/\/|file:\/\/)/i.test(trimmed)
+                && !/\.(?:png|jpe?g|webp|gif|ogg|wav|mp3|ttf|otf|js|json)$/i.test(trimmed)) {
+                emit(makeEntry(role, value,
                     "rpgm:plugin:" + pluginName + ":" + valuePath, {}, null));
             }
             return;
         }
         if (Array.isArray(value)) {
             value.forEach(function (item, index) {
-                scanPluginValue(item, pluginName, key, valuePath + "/" + index, emit);
+                scanPluginValue(item, pluginName, key, valuePath + "/" + index, emit, depth + 1);
             });
             return;
         }
         if (value && typeof value === "object") {
             Object.keys(value).forEach(function (childKey) {
-                scanPluginValue(value[childKey], pluginName, childKey, valuePath + "/" + childKey, emit);
+                var field = /(?:HelpTexts|helpCalcTexts)$/i.test(key) && /^(?:end|timeup|prestart)$/.test(childKey)
+                    ? "helpText" : childKey;
+                scanPluginValue(value[childKey], pluginName, field, valuePath + "/" + childKey, emit, depth + 1);
             });
         }
     }
@@ -1636,7 +1814,7 @@
         var plugins = root.$plugins;
         if (!Array.isArray(plugins)) return;
         plugins.forEach(function (plugin, index) {
-            if (!plugin || plugin.name === PLUGIN_NAME || !plugin.parameters) return;
+            if (!plugin || plugin.status === false || plugin.name === PLUGIN_NAME || !plugin.parameters) return;
             scanPluginValue(plugin.parameters, plugin.name || String(index), "parameters", "parameters", register);
         });
     }
@@ -1690,7 +1868,7 @@
         var result = [];
         if (!Array.isArray(plugins)) return result;
         plugins.forEach(function (plugin, index) {
-            if (!plugin || plugin.name === PLUGIN_NAME || !plugin.parameters) return;
+            if (!plugin || plugin.status === false || plugin.name === PLUGIN_NAME || !plugin.parameters) return;
             scanPluginValue(plugin.parameters, plugin.name || String(index), "parameters", "parameters",
                 function (entry) {
                     result.push({
@@ -1749,11 +1927,14 @@
 
     function locateChoiceIndex(interpreter, choices) {
         if (!interpreter || !Array.isArray(interpreter._list)) return -1;
-        for (var offset = -1; offset <= 2; offset++) {
-            var index = Number(interpreter._index || 0) + offset;
+        var offsets = [0, -1, 1, 2];
+        for (var n = 0; n < offsets.length; n++) {
+            var index = Number(interpreter._index || 0) + offsets[n];
             var command = interpreter._list[index];
-            if (!command || Number(command.code) !== 102 || !Array.isArray(command.parameters[0])) continue;
-            if (command.parameters[0].length === choices.length) return index;
+            if (!command || Number(command.code) !== 102 || !command.parameters || !Array.isArray(command.parameters[0])) continue;
+            if (command.parameters[0].length === choices.length && command.parameters[0].every(function (choice, i) {
+                return choice === choices[i];
+            })) return index;
         }
         return -1;
     }
@@ -1800,22 +1981,27 @@
         root.Game_Message.prototype.add = function (text) {
             var entry = null;
             var value = null;
+            var frame = null;
             try {
-                var source = canonical(String(text == null ? "" : text));
+                var command = activeInterpreter && activeInterpreter._list
+                    && activeInterpreter._list[activeInterpreter._index];
+                var raw = String(text == null ? "" : text);
+                var isScroll = command && Number(command.code) === 405;
+                frame = isScroll ? null : messageFrame(raw, command);
+                var source = canonical(frame ? frame.text : raw);
                 if (isSourceText(source) && !appearsTranslated(source)) {
-                    var command = activeInterpreter && activeInterpreter._list
-                        && activeInterpreter._list[activeInterpreter._index];
-                    var suffix = command && Number(command.code) === 405 ? ":scroll" : ":dialogue";
+                    var kind = frame && frame.name ? "name" : "dialogue";
+                    var suffix = isScroll ? ":scroll" : kind === "name" ? ":name" : ":dialogue";
                     var context = interpreterContext(activeInterpreter,
                         activeInterpreter ? activeInterpreter._index : -1, suffix)
-                        || "rpgm:runtime:dialogue:" + source;
+                        || presentationContext(kind, source);
                     var speaker = speakerFromText(source, "");
                     entry = entriesByContext[context];
-                    if (entry && entry.text !== source) entry = null;
-                    if (!entry) entry = makeEntry("dialogue", source, context, {
+                    if (entry && (entry.text !== source || entry.kind !== kind)) entry = null;
+                    if (!entry) entry = makeEntry(kind, source, context, {
                         speaker_key: speaker.key, speaker_display: speaker.display
                     }, null);
-                    value = translated(entry);
+                    value = framedValue(frame, translated(entry));
                 }
             } catch (error) { entry = null; value = null; }
             var args = Array.prototype.slice.call(arguments);
@@ -1829,10 +2015,13 @@
                     var textSlots = this._texts;
                     var setter = entry ? propertySetter(textSlots, slot, textSlots[slot], function () {
                         return root.$gameMessage === message && message._texts === textSlots;
-                    }, "message") : null;
+                    }, entry.kind === "name" ? "nameBox" : "message", frame) : null;
                     if (setter) addBinding(entry, setter);
                     screen.textEntries[slot] = entry ? messageScreenEntry(entry, setter) : null;
-                    if (entry) queueVisible(entry, true);
+                    if (entry) {
+                        queueVisible(entry, true);
+                        if (entry.kind === "name") recordUiProgressOnce(message, entry);
+                    }
                     markMessageScreenDirty(screen);
                 }
             } catch (error) { /* preserve the original add even if telemetry cannot be collected */ }
@@ -1882,8 +2071,8 @@
                 var commandIndex = locateChoiceIndex(activeInterpreter, choices);
                 translatedChoices = choices.map(function (choice, choiceIndex) {
                     if (!isSourceText(choice) || appearsTranslated(choice)) return choice;
-                    var context = interpreterContext(activeInterpreter, commandIndex,
-                        ":choice/" + choiceIndex) || "rpgm:runtime:menu:" + canonical(choice);
+                    var context = commandIndex >= 0 && interpreterContext(activeInterpreter, commandIndex,
+                        ":choice/" + choiceIndex) || presentationContext("menu", choice);
                     var source = canonical(choice);
                     var entry = entriesByContext[context];
                     if (entry && entry.text !== source) entry = null;
@@ -2087,6 +2276,8 @@
             var argument = match ? match[1] === undefined ? match[2] : match[1] : "";
             if (match) textState.index += match[0].length;
             if (code === "C" && typeof this.textColor === "function") bitmap.textColor = this.textColor(Number(argument));
+            else if (code === "C" && root.ColorManager && typeof root.ColorManager.textColor === "function")
+                bitmap.textColor = root.ColorManager.textColor(Number(argument));
             else if (code === "FS" && Number(argument) > 0) bitmap.fontSize = Number(argument);
             else if (code === "{" || code === "}") bitmap.fontSize = Math.max(12, Math.min(108, bitmap.fontSize + (code === "{" ? 6 : -6)));
             else if (code === "FN" && argument) bitmap.fontFace = argument;
@@ -2097,15 +2288,29 @@
         var font = bitmapFontState(bitmap);
         try {
             restoreBitmapFont(bitmap, record.font);
+            // MZ buffers glyph runs and takes a TextState in newLineX. Build
+            // a visual-only state without calling createTextState, which would
+            // expand variables and run the message hooks a second time.
+            var buffered = typeof base.flushTextState === "function" && typeof base.createTextBuffer === "function";
+            var textState = { text: value, index: 0, x: 0, y: 0, left: 0, height: record.font.fontSize + 8 };
+            if (buffered) {
+                textState.width = record.state.width || bitmap.width;
+                textState.rtl = root.Utils && typeof root.Utils.containsArabic === "function"
+                    ? root.Utils.containsArabic(value) : !!record.state.rtl;
+                textState.buffer = painter.createTextBuffer(textState.rtl);
+                textState.drawing = true;
+                textState.startY = textState.outputWidth = textState.outputHeight = 0;
+            }
+            var left = typeof window.newLineX !== "function" ? 0 : buffered ? window.newLineX(textState) : window.newLineX();
+            textState.x = textState.startX = textState.left = left;
+            if (typeof painter.calcTextHeight === "function") textState.height = painter.calcTextHeight(textState, false);
             bitmap.clear();
             var faceVisible = window._faceBitmap || root.$gameMessage
                 && typeof root.$gameMessage.faceName === "function" && root.$gameMessage.faceName();
             if (typeof window.drawMessageFace === "function" && faceVisible) window.drawMessageFace();
-            var left = typeof window.newLineX === "function" ? window.newLineX() : 0;
-            var textState = { text: value, index: 0, x: left, y: 0, left: left, height: record.font.fontSize + 8 };
-            if (typeof painter.calcTextHeight === "function") textState.height = painter.calcTextHeight(textState, false);
             var limit = value.length * 2 + 1;
             while (textState.index < value.length && limit-- > 0) base.processCharacter.call(painter, textState);
+            if (buffered) painter.flushTextState(textState);
             record.paintedValue = value;
             record.paintedIndex = record.state.index;
             record.paintedSurface = visualSurfaces && visualSurfaces.get(bitmap);
@@ -2214,7 +2419,11 @@
         };
     }
 
-    function runtimeUiEntry(text, target, maximum, observe) {
+    function isWindowType(target, type) {
+        return typeof root[type] === "function" && target instanceof root[type];
+    }
+
+    function runtimeUiEntry(text, target, maximum, observe, role) {
         if (!isSourceText(text) || canonical(text).length > (maximum || 1000) || appearsTranslated(text)) return null;
         var plain = visibleLetters(text);
         if (/^(?:https?:\/\/|file:\/\/|www\.|[A-Za-z]:[\\/])/.test(plain)
@@ -2224,19 +2433,54 @@
             || (!/\s/.test(plain) && (/\.(?:png|jpe?g|webp|gif|mp[34]|ogg|wav|ttf|otf|js|json)$/i.test(plain)
                 || /^[A-Za-z0-9]+(?:_[A-Za-z0-9]+)+$/.test(plain)
                 || /^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*){2,}$/.test(plain)))) return null;
-        var existing = entriesByText[textKey("ui", text)]
-            || entriesByText[textKey("menu", text)]
-            || entriesByText[textKey("name", text)]
-            || entriesByText[textKey("description", text)];
+        var existing = role ? entriesByText[textKey(role, text)]
+            : entriesByText[textKey("ui", text)]
+                || entriesByText[textKey("name", text)]
+                || entriesByText[textKey("description", text)];
         // The database occurrence is useful for classifying this visible word,
         // but does not prove that its contextual translation belongs here.
-        var entry = makeEntry(existing ? existing.kind : "ui", text,
+        var entry = makeEntry(role || (existing ? existing.kind : "ui"), text,
             presentationContext("ui", text), {}, null);
         if (observe === false) return entry;
+        // The direct socket mode can promote the database work it just
+        // submitted. Directory mode always retains the actual display key.
+        if (!directoryMode && existing && inflightByKey[entryKey(existing)]) entry = existing;
         entry = register(entry);
         if (!entry) return null;
         recordUiProgressOnce(target, entry);
         return queueVisible(entry, false, true);
+    }
+
+    function windowPresentation(text, window, observe, role) {
+        if (typeof text !== "string") return null;
+        var frame = null;
+        if (!role) {
+            if (isWindowType(window, "Window_ChoiceList")) {
+                // Native command lists redraw the same choices through the
+                // generic command and text APIs. The message owns those slots.
+                if (root.$gameMessage && Array.isArray(root.$gameMessage._choices)
+                    && root.$gameMessage._choices.indexOf(text) >= 0) return null;
+                role = "menu";
+            } else if (isWindowType(window, "Window_NameBox")) role = "name";
+            else if (isWindowType(window, "Window_Help")) role = "description";
+            else if (isWindowType(window, "Window_Command")) role = "ui";
+        }
+        if (role === "name") {
+            frame = nameLabel(text);
+            if (!frame) return null;
+        } else if (role !== "menu") {
+            // GetInformation adds its own font size at draw time. Respect
+            // explicit full-string UI entries, otherwise look up the body.
+            var font = /^((?:\\|\x1b)FS\[\d+\])([\s\S]+)$/i.exec(text);
+            if (font && !entriesByText[textKey("ui", text)]
+                && !translated({ kind: "ui", text: text, context: presentationContext("ui", text) })) {
+                frame = { prefix: font[1], text: font[2], suffix: "" };
+                role = role || "ui";
+            }
+        }
+        var entry = runtimeUiEntry(frame ? frame.text : text, window, MAX_SCREEN_TEXT_LENGTH, observe, role);
+        if (!entry) return null;
+        return { entry: entry, value: framedValue(frame, translated(entry)) };
     }
 
     function installVisualSurfaceHooks() {
@@ -2291,7 +2535,7 @@
         // draw. A late cache result must not reread a changed game variable.
         if (frame.resolved && frame.nativeSource !== undefined) args[0] = frame.nativeSource;
         if (!uiDrawIsRepaintSafe(args[0])) { surface.untracked = true; return; }
-        var drawing = { window: window, name: frame.name, args: args, font: frame.font,
+        var drawing = { window: window, name: frame.name, args: args, font: frame.font, role: frame.role,
             scene: root.SceneManager && root.SceneManager._scene, source: frame.entry && frame.entry.text };
         // An explicit redraw at the same native text origin supersedes its
         // earlier observation. Late results may not resurrect that old label.
@@ -2319,7 +2563,9 @@
                 bitmap.clear();
                 draws.forEach(function (draw) {
                     restoreBitmapFont(bitmap, draw.font);
-                    draw.window[draw.name].apply(draw.window, draw.args);
+                    if (draw.role) presentationFrames.push({ kind: "role", target: draw.window, role: draw.role });
+                    try { draw.window[draw.name].apply(draw.window, draw.args); }
+                    finally { if (draw.role) presentationFrames.pop(); }
                 });
             } finally { restoreBitmapFont(bitmap, font); repaintingSurface = false; }
         });
@@ -2348,7 +2594,7 @@
             ["drawQuestInfo", function (quest) {
                 if (!quest || typeof quest !== "object") return quest;
                 var view = Object.create(quest);
-                view.name = translatedQuestText("name", quest.name, "Quests:name");
+                view.name = translatedQuestText("ui", quest.name, "Quests:name");
                 view.desc = translatedQuestText("description", quest.desc, "Quests:desc");
                 return view;
             }],
@@ -2385,13 +2631,31 @@
         prototype.makeDynamicBitmap = function () {
             var info = this.dTextInfo;
             if (!info || typeof info.value !== "string") return original.apply(this, arguments);
-            var entry = runtimeUiEntry(resolvedControlSource(info.value), this, MAX_SCREEN_TEXT_LENGTH);
-            var value = entry && translated(entry);
             var sprite = this;
             var picture = typeof sprite.picture === "function" ? sprite.picture() : null;
             var scene = root.SceneManager && root.SceneManager._scene;
-            if (entry && picture) {
-                var source = info.value;
+            var source = info.value;
+            var display = resolvedControlSource(source);
+            var entries = [], changed = false;
+            // DTextPicture appends a newline per command. When the original
+            // command boundaries still match, use the separately indexed
+            // labels. Retain a complete cached picture if one already exists.
+            var whole = runtimeUiEntry(display, this, MAX_SCREEN_TEXT_LENGTH, false, "ui");
+            if (!whole) return original.apply(this, arguments);
+            var lines = display.split("\n");
+            if (!/\n$/.test(display) || lines.length < 3 || lines.length > MAX_SCREEN_ENTRIES + 1
+                || typeof info.originalValue !== "string" || info.originalValue.split("\n").length !== lines.length
+                || translated(whole)) lines = [display];
+            var value = lines.map(function (line) {
+                var entry = runtimeUiEntry(line, sprite, MAX_SCREEN_TEXT_LENGTH, true, "ui");
+                if (!entry) return line;
+                entries.push(entry);
+                var label = translated(entry);
+                if (!label) return line;
+                changed = true;
+                return /^\s*/.exec(line)[0] + label + /\s*$/.exec(line)[0];
+            }).join("\n");
+            if (entries.length && picture) {
                 var name = picture._name;
                 var setter = visualBinding(sprite, "dynamic-picture", function () {
                     var current = typeof sprite.picture === "function" ? sprite.picture() : null;
@@ -2399,9 +2663,9 @@
                         && current._name === name && (!root.SceneManager || root.SceneManager._scene === scene)
                         && sprite.visible !== false;
                 }, function () { sprite.makeDynamicBitmap(); });
-                addBinding(entry, setter);
+                entries.forEach(function (entry) { addBinding(entry, setter); });
             }
-            if (!value) return original.apply(this, arguments);
+            if (!changed) return original.apply(this, arguments);
             // Game_Picture.dTextInfo is serialized game state. A sprite-local
             // copy serves both native measuring and drawing passes, then is
             // discarded even if a plugin draw throws.
@@ -2425,8 +2689,9 @@
             if (frame && frame.kind === "ui" && frame.target === this && !frame.resolved
                 && dynamicDisplaySource(frame.args[0])) {
                 frame.resolved = true;
-                frame.entry = runtimeUiEntry(frame.nativeSource, this, MAX_SCREEN_TEXT_LENGTH, !frame.measuring);
-                var translatedValue = frame.entry && translated(frame.entry);
+                var display = windowPresentation(frame.nativeSource, this, !frame.measuring, frame.role);
+                frame.entry = display && display.entry;
+                var translatedValue = display && display.value;
                 return translatedValue ? renderResolvedControlSource(translatedValue) : value;
             }
             return value;
@@ -2441,12 +2706,14 @@
                     return original.apply(this, arguments);
                 var args = Array.prototype.slice.call(arguments);
                 var measuring = uiDrawIsMeasurement(this, args);
-                var entry = name !== "drawText" && dynamicDisplaySource(text) ? null
-                    : runtimeUiEntry(text, this, MAX_SCREEN_TEXT_LENGTH, !measuring);
+                var role = parent && parent.kind === "role" && parent.target === this ? parent.role : null;
+                var dynamic = name !== "drawText" && dynamicDisplaySource(text);
+                var useExpansion = dynamic && this.convertEscapeCharacters === root.Window_Base.prototype.convertEscapeCharacters;
+                var display = useExpansion ? null : windowPresentation(text, this, !measuring, role);
                 var frame = { kind: "ui", target: this, name: name, args: Array.prototype.slice.call(arguments),
-                    entry: entry, resolved: false, measuring: measuring,
+                    entry: display && display.entry, role: role, resolved: !!(dynamic && display && display.value), measuring: measuring,
                     font: this.contents ? bitmapFontState(this.contents) : {} };
-                if (entry) arguments[0] = translated(entry) || text;
+                if (display && display.value) arguments[0] = display.value;
                 presentationFrames.push(frame);
                 var result;
                 try { result = original.apply(this, arguments); }
@@ -2456,6 +2723,15 @@
             };
             prototype[name]._enCnWindowDrawWrapped = true;
         }
+        function wrapRole(prototype, name, role) {
+            if (!Object.prototype.hasOwnProperty.call(prototype, name) || typeof prototype[name] !== "function") return;
+            var original = prototype[name];
+            prototype[name] = function () {
+                presentationFrames.push({ kind: "role", target: this, role: role });
+                try { return original.apply(this, arguments); }
+                finally { presentationFrames.pop(); }
+            };
+        }
         Object.keys(root).filter(function (key) { return /^Window_/.test(key); }).forEach(function (key) {
             var windowClass = root[key];
             var prototype = typeof windowClass === "function" && windowClass.prototype;
@@ -2464,6 +2740,11 @@
             // by QuestJournal. It is bounded like ordinary Window_Base text;
             // no character-level or arbitrary Bitmap discovery is installed.
             ["drawText", "drawTextEx", "drawQuestTextEx"].forEach(function (name) { wrapDraw(prototype, name); });
+            if (windowClass === root.Window_Base || windowClass === root.Window_StatusBase) {
+                wrapRole(prototype, "drawActorName", "name");
+                wrapRole(prototype, "drawActorNickname", "name");
+                wrapRole(prototype, "drawItemName", "ui");
+            }
         });
         installGameusQuestSystemAdapter();
         var originalCreateContents = root.Window_Base.prototype.createContents;
@@ -2477,6 +2758,7 @@
         if (root.Window_Command && typeof root.Window_Command.prototype.addCommand === "function") {
             var originalAddCommand = root.Window_Command.prototype.addCommand;
             root.Window_Command.prototype.addCommand = function (name) {
+                if (isWindowType(this, "Window_ChoiceList")) return originalAddCommand.apply(this, arguments);
                 var isMenu = ["Window_TitleCommand", "Window_MenuCommand", "Window_GameEnd", "Window_Options"].some(function (type) {
                     return typeof root[type] === "function" && this.constructor === root[type];
                 }, this);
@@ -2485,7 +2767,7 @@
                     arguments[0] = fixed;
                     return originalAddCommand.apply(this, arguments);
                 }
-                var entry = runtimeUiEntry(name, this);
+                var entry = runtimeUiEntry(name, this, MAX_SCREEN_TEXT_LENGTH, true, "ui");
                 if (entry) arguments[0] = translated(entry) || name;
                 return originalAddCommand.apply(this, arguments);
             };

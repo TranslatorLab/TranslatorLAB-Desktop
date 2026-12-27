@@ -24,17 +24,25 @@ internal sealed record TranslationGroupsSnapshot(TranslationGroupCount Names, Tr
 internal static class CatalogChoice
 {
     internal static bool Verbatim(CatalogEntry entry) =>
-        entry.Kind=="menu" && IsChoice(entry) && RenPyTextProtector.DisplayControlOnly(entry.Text);
+        entry.Kind=="menu" && !IsRpgMakerChoice(entry.Context) && IsChoice(entry)
+        && RenPyTextProtector.DisplayControlOnly(entry.Text);
+
+    internal static bool IsRpgMakerChoice(string? location) =>
+        location is "event:show-choices" or "event:script-choices"
+        || location != null && location.StartsWith("rpgm:", StringComparison.Ordinal)
+            && (location.Contains(":choice/", StringComparison.Ordinal)
+                || location.StartsWith("rpgm:runtime:menu:", StringComparison.Ordinal)
+                || location.StartsWith("rpgm:pluginjs:", StringComparison.Ordinal));
 
     internal static bool IsChoice(CatalogEntry entry) => entry.Kind == "menu" &&
-        (entry.ChoiceMenu > 0 || entry.Context?.StartsWith("screen-choice:", StringComparison.Ordinal)==true
+        (IsRpgMakerChoice(entry.Context) || entry.ChoiceMenu > 0 || entry.Context?.StartsWith("screen-choice:", StringComparison.Ordinal)==true
             || entry.StoryChapter > 0 && entry.Context?.StartsWith("screen:",StringComparison.Ordinal)!=true);
 }
 
 // Both the project pass and the dashboard must use the same admission rule.
 // Typed rows have independent cache identities. Unstructured pickle fallbacks
 // and aliases retain the original first-occurrence policy.
-internal sealed class CatalogAdmission(bool renPySyntax = false)
+internal sealed class CatalogAdmission(bool renPySyntax = false, bool rpgMakerSyntax = false)
 {
     private readonly HashSet<(string Kind,string Text)> _seen = [];
     private readonly HashSet<string> _originals = new(StringComparer.Ordinal);
@@ -42,7 +50,10 @@ internal sealed class CatalogAdmission(bool renPySyntax = false)
     internal bool Admit(CatalogEntry entry, string text)
     {
         if (string.IsNullOrWhiteSpace(text)) return false;
+        // RPG Maker asks for a separate description even when a short
+        // help text happens to equal the displayed item or actor name.
         if (!_originals.Add(text) && (entry.Kind is not ("dialogue" or "menu" or "ui" or "name")
+                && !(rpgMakerSyntax && entry.Kind == "description")
             || entry.StoryChapter <= 0 && entry.Source?.EndsWith(".rpyc", StringComparison.OrdinalIgnoreCase) == true
                 && entry.Node?.StartsWith("pickle@0x", StringComparison.Ordinal) == true
                 && !entry.Node.Contains("/marked:", StringComparison.Ordinal))) return false;
@@ -64,7 +75,7 @@ internal sealed partial class TranslationCoordinator
     {
         var layer = NativeIdentityContext("dialogue");
         if (_progress.HasGroupCatalog(layer)) return;
-        var admitted = new CatalogAdmission(_cache.UsesRenPySyntax);
+        var admitted = new CatalogAdmission(_cache.UsesRenPySyntax, _cache.UsesRpgMakerTextSyntax);
         var contexts = new Dictionary<string,string>(StringComparer.Ordinal);
         var hint = NativeSourceLanguageHint;
         // The source index strips Context, and a database item and an actor

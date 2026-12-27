@@ -50,6 +50,18 @@ internal static class RenPyTextProtector
                     continue;
                 }
                 var tokenLength = rpgMakerSyntax ? RpgMakerTextSyntax.FontCodeLength(segment, index) : 0;
+                if (rpgMakerSyntax && segment[index] == '<'
+                    && RpgMakerTextSyntax.ExclamationLength(segment, index) is > 0 and var angleLength)
+                {
+                    AddToken("<");
+                    builder.Append(segment.AsSpan(index + 1, angleLength - 2));
+                    AddToken(">");
+                    index += angleLength;
+                    continue;
+                }
+                if (rpgMakerSyntax && segment[index] == '\u0001') tokenLength = 1;
+                if (rpgMakerSyntax && segment[index] == '_')
+                    tokenLength = RpgMakerTextSyntax.PopupTokenLength(segment, index);
                 if (renPySyntax && QuotedSlot(segment,index))
                     tokenLength=4;
                 // A displayed bracket pair is written [[label]. Mask both

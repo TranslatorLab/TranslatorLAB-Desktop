@@ -170,7 +170,8 @@ internal sealed partial class TranslationProgressTracker
             entry.Group = kind switch
             {
                 "name" when speaker => state.Names,
-                "menu" when choice => state.Choices,
+                "menu" when choice || _cache.UsesRpgMakerTextSyntax
+                    && CatalogChoice.IsRpgMakerChoice(context) => state.Choices,
                 "ui" or "menu" => state.Interface,
                 "dialogue" => state.Story,
                 _ => state.Other,

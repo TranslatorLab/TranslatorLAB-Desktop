@@ -1101,7 +1101,7 @@ internal sealed partial class TranslationRuntime : IAsyncDisposable
         var index = new CatalogSourceBatchIndex(entries);
         coordinator.IndexTranslationGroups(entries, index, cancellationToken);
         var ordered = new List<(CatalogEntry Entry, GameTranslationContext Context)>();
-        var admission = new CatalogAdmission(cache.UsesRenPySyntax);
+        var admission = new CatalogAdmission(cache.UsesRenPySyntax, cache.UsesRpgMakerTextSyntax);
         var matchRole = CatalogSchedule.MatchRoles(entries, settings, cancellationToken, coordinator.ChapterNumber);
         var scan = progress as InlineProgress;
         foreach (var source in index.Sources.OrderBy(source => preferredAnchor is not null
@@ -1376,7 +1376,7 @@ internal sealed partial class TranslationRuntime : IAsyncDisposable
         CancellationToken cancellationToken)
     {
         var uniqueEntries = new List<CatalogEntry>(catalogEntries.Count);
-        var admission = new CatalogAdmission(cache.UsesRenPySyntax);
+        var admission = new CatalogAdmission(cache.UsesRenPySyntax, cache.UsesRpgMakerTextSyntax);
         var matchRole = CatalogSchedule.MatchRoles(catalogEntries, settings, cancellationToken,
             coordinator.ChapterNumber, standaloneOnly:true);
         // Resolve untyped fallback literals after real runtime evidence.
@@ -2342,7 +2342,7 @@ internal sealed partial class TranslationRuntime : IAsyncDisposable
 
                     var entries = GameTextCatalogScanner.ReadRuntimeMisses(
                         _game.RootDirectory,
-                        cancellationToken, _dataDirectory);
+                        cancellationToken, _dataDirectory, _game.Engine);
                     // During a seek, consume miss telemetry only as history.
                     // The settled runtime-progress snapshot below is the sole
                     // source of immediate work, so skipped intermediate frames
@@ -3454,6 +3454,7 @@ internal sealed partial class TranslationRuntime : IAsyncDisposable
     private static bool IsInteractiveProgressKind(string kind) =>
         string.Equals(kind, "menu", StringComparison.Ordinal)
         || string.Equals(kind, "name", StringComparison.Ordinal)
+        || string.Equals(kind, "description", StringComparison.Ordinal)
         || string.Equals(kind, "ui", StringComparison.Ordinal);
 
     private static CatalogSourceAnchor SelectMinimumOrdinalAnchor(
@@ -3864,7 +3865,8 @@ internal sealed partial class TranslationRuntime : IAsyncDisposable
             start = 3;
         }
         else if (parts.Length != 5 || parts[0] != "v1") return false;
-        if (parts[start] is not ("dialogue" or "menu" or "ui" or "name" or "script"))
+        if (!BridgeServer.IsTextKind(parts[start]) && parts[start] != "script"
+            || parts[start] == "description" && parts[0] != "v1")
         {
             return false;
         }

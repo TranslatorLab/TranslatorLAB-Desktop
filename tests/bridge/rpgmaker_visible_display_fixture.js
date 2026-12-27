@@ -23,6 +23,24 @@ function run(request){
     context.Window_Base.prototype.calcTextHeight=()=>30;
     context.Window_Base.prototype.textColor=function(n){const px=96+(n%8)*12+6,py=144+Math.floor(n/8)*12+6;paletteReads.push([px,py]);return this.windowskin.getPixel(px,py);};
     context.Window_Message.prototype=Object.create(context.Window_Base.prototype);
+    if(request.engine==='mz'){
+      context.Window_Base.prototype.createTextBuffer=function(rtl){return rtl?'RTL:':'';};
+      context.Window_Base.prototype.flushTextState=function(state){
+        if(state.drawing&&state.buffer)this.contents.drawText(state.buffer);
+        state.outputWidth=Math.max(state.outputWidth,state.buffer.length);
+        state.buffer=this.createTextBuffer(state.rtl);
+      };
+      context.Window_Base.prototype.processCharacter=function(state){
+        const c=state.text[state.index++];
+        if(c==='\\n'){this.flushTextState(state);state.x=state.startX;state.y+=state.height;}
+        else state.buffer+=c;
+      };
+      context.Window_Message.prototype.newLineX=function(state){
+        if(!(state.width>0)||state.startY!==0||state.outputHeight!==0||state.outputWidth!==0)
+          throw Error('invalid MZ text state');
+        return state.rtl?state.width-4:4;
+      };
+    }
     const variables={20:request.variable||'Learn'};let controlCalls=0;
     const uiWindow=new context.Window_Base();uiWindow.contents=new context.Bitmap();
     context.Sprite_Picture=function(){};
@@ -53,10 +71,10 @@ function run(request){
         if(operation.type==='editTextWithoutStart')context.$gameMessage._texts[operation.index]=operation.text;
         if(operation.type==='variable')variables[20]=operation.text;
         if(operation.type==='dynamic')sprite.makeDynamicBitmap();
-        if(operation.type==='changePicture')context.probe.setPicture({_name:'picture2',dTextInfo:{value:operation.text,size:24}});
+        if(operation.type==='changePicture')context.probe.setPicture({_name:'picture2',dTextInfo:{value:operation.text,originalValue:operation.originalValue,size:24}});
         state(operation.label||operation.type);
         Object.assign(states[states.length-1],{messagePixels:messageWindow.contents.drawn,messageDrawCalls:messageWindow.contents.drawCalls.map(call=>({...call})),messageFont:{fontFace:messageWindow.contents.fontFace,fontSize:messageWindow.contents.fontSize,textColor:messageWindow.contents.textColor,outlineWidth:messageWindow.contents.outlineWidth,outlineColor:messageWindow.contents.outlineColor},messageNativeText:messageWindow._textState&&messageWindow._textState.text,messageIndex:messageWindow._textState&&messageWindow._textState.index,pause:messageWindow.pause,wait:messageWindow._waitCount,inputCalls:messageWindow.inputCalls||0,inputActive:messageWindow.inputActive,controlCalls,uiPixels:uiWindow.contents.drawn,picturePixels:sprite.rendered,pictureRenders:sprite.renders||0});`);
-  fixture=fixture.replace('    return {states,texts:', '    return {probeContents:{...contentsAccess,sameBitmap:messageWindow.contents===nativeMessageBitmap,sameSprite:messageWindow._windowContentsSprite===nativeContentsSprite,sameWindowskin:messageWindow.windowskin===nativeWindowskin},probePaletteReads:paletteReads,probeGamePicture:JSON.parse(JSON.stringify(picture)),probeVariable20:variables[20],states,texts:');
+  fixture=fixture.replace('    return {states,texts:', '    return {probeContents:{...contentsAccess,sameBitmap:messageWindow.contents===nativeMessageBitmap,sameSprite:messageWindow._windowContentsSprite===nativeContentsSprite,sameWindowskin:messageWindow.windowskin===nativeWindowskin},probePaletteReads:paletteReads,probeGamePicture:JSON.parse(JSON.stringify(picture)),currentPictureSource:currentPicture.dTextInfo.value,probeVariable20:variables[20],states,texts:');
   const module={exports:{}};
   vm.runInNewContext(fixture,{require,module,Buffer,console,__dirname},{filename:file});
   return module.exports.runScreenProbe(request);
