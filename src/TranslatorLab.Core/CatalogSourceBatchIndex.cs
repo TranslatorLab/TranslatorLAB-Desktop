@@ -40,7 +40,7 @@ internal sealed record CatalogSourceWindow(
 /// </summary>
 internal sealed class CatalogSourceBatchIndex
 {
-    private sealed record IndexedEntry(CatalogEntry Entry, int OriginalIndex);
+    private readonly record struct IndexedEntry(CatalogEntry Entry, int OriginalIndex);
 
     private readonly record struct RpgMakerRuntimePosition(
         string CommandNode,
@@ -96,62 +96,71 @@ internal sealed class CatalogSourceBatchIndex
 
     private readonly Dictionary<string, CatalogSourceBatch> _batchesBySource;
     private readonly Dictionary<string, string?> _sourceByExactText;
-    private readonly Dictionary<string, string?> _sourceByKindAndExactText;
+    private readonly Dictionary<(string Kind, string Text), string?> _sourceByKindAndExactText;
     private readonly Dictionary<string, HashSet<string>> _sourcesByLogicalLocation;
     private readonly Dictionary<(string Source, int Header), List<CatalogPositionedEntry>> _choices = [];
 
     internal IReadOnlyCollection<CatalogSourceBatch> Sources => _batchesBySource.Values;
 
-    public CatalogSourceBatchIndex(IEnumerable<CatalogEntry> entries)
+    public CatalogSourceBatchIndex(IEnumerable<CatalogEntry> entries) : this(entries, default) { }
+
+    internal CatalogSourceBatchIndex(IEnumerable<CatalogEntry> entries, CancellationToken token)
     {
         ArgumentNullException.ThrowIfNull(entries);
-
-        var usable = entries
-            .Select(static (entry, index) => new IndexedEntry(entry, index))
-            .Where(static value => IsCatalogFileSource(value.Entry.Source))
-            .Select(static value => value with
-            {
-                Entry = value.Entry with
-                {
-                    Kind = NormalizeKind(value.Entry.Kind),
-                    Text = TextIdentity.Canonicalize(value.Entry.Text),
-                    Context = string.Empty,
-                },
-            })
-            .Where(static value => value.Entry.Text.Length > 0)
-            .ToArray();
-
-        _batchesBySource = new Dictionary<string, CatalogSourceBatch>(
-            StringComparer.OrdinalIgnoreCase);
-        _sourceByExactText = new Dictionary<string, string?>(StringComparer.Ordinal);
-        _sourceByKindAndExactText = new Dictionary<string, string?>(StringComparer.Ordinal);
-        _sourcesByLogicalLocation = new Dictionary<string, HashSet<string>>(
-            StringComparer.OrdinalIgnoreCase);
-
-        foreach (var group in usable.GroupBy(
-                     static value => value.Entry.Source,
-                     StringComparer.OrdinalIgnoreCase))
+        token.ThrowIfCancellationRequested();
+        // Keep the original first source spelling and occurrence index. Avoid
+        // staging a second array of all rows before partitioning by source.
+        var buckets = new Dictionary<string,List<IndexedEntry>>(StringComparer.OrdinalIgnoreCase);
+        List<IndexedEntry>? bucket = null;
+        string? previousSource = null;
+        int ordinal = 0, usable = 0;
+        foreach (var entry in entries)
         {
-            var source = group.First().Entry.Source;
+            token.ThrowIfCancellationRequested();
+            int original = ordinal++;
+            var text = TextIdentity.Canonicalize(entry.Text);
+            if (text.Length == 0) continue;
+            if (entry.Source != previousSource || previousSource == null)
+            {
+                previousSource = entry.Source;
+                bucket = null;
+                if (!IsCatalogFileSource(entry.Source)) continue;
+                if (!buckets.TryGetValue(entry.Source, out bucket))
+                    buckets.Add(entry.Source, bucket = []);
+            }
+            if (bucket == null) continue;
+            var kind = NormalizeKind(entry.Kind);
+            var row = entry.Context == string.Empty && text == entry.Text && kind == entry.Kind
+                ? entry : entry with { Kind = kind, Text = text, Context = string.Empty };
+            bucket.Add(new(row, original));
+            usable++;
+        }
+
+        var capacity = CatalogCachePlan.Current.Capacity(usable, 192);
+        _batchesBySource = new(buckets.Count, StringComparer.OrdinalIgnoreCase);
+        _sourceByExactText = new(capacity, StringComparer.Ordinal);
+        _sourceByKindAndExactText = new(capacity);
+        _sourcesByLogicalLocation = new(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var group in buckets.Values)
+        {
+            token.ThrowIfCancellationRequested();
+            var source = group[0].Entry.Source;
             var ordered = group
                 .OrderBy(static value => CreateSourceOrderKey(value.Entry.Node, value.OriginalIndex))
                 .Select(static (value, ordinal) => new CatalogPositionedEntry(
                     ordinal,
                     value.Entry))
                 .ToArray();
-            if (ordered.Length == 0)
-            {
-                continue;
-            }
-
             var batch = new CatalogSourceBatch(source, ordered);
             _batchesBySource[source] = batch;
             foreach (var positioned in ordered)
             {
+                token.ThrowIfCancellationRequested();
                 AddUniqueSource(_sourceByExactText, positioned.Entry.Text, source);
                 AddUniqueSource(
                     _sourceByKindAndExactText,
-                    KindAndTextKey(positioned.Entry.Kind, positioned.Entry.Text),
+                    (positioned.Entry.Kind, positioned.Entry.Text),
                     source);
                 if (positioned.Entry is { Kind: "menu", ChoiceMenu: > 0 } choice
                     && TryNodeLine(choice.Node, out var line) && line >= choice.ChoiceMenu)
@@ -592,7 +601,7 @@ internal sealed class CatalogSourceBatchIndex
         }
 
         if (_sourceByKindAndExactText.TryGetValue(
-                KindAndTextKey(kind, text),
+                (kind, text),
                 out var kindSource)
             && kindSource is not null)
         {
@@ -610,10 +619,10 @@ internal sealed class CatalogSourceBatchIndex
         return false;
     }
 
-    private static void AddUniqueSource(
-        IDictionary<string, string?> index,
-        string key,
-        string source)
+    private static void AddUniqueSource<TKey>(
+        Dictionary<TKey, string?> index,
+        TKey key,
+        string source) where TKey : notnull
     {
         if (!index.TryGetValue(key, out var current))
         {
@@ -1139,9 +1148,6 @@ internal sealed class CatalogSourceBatchIndex
 
         return true;
     }
-
-    private static string KindAndTextKey(string kind, string text) =>
-        string.Join('\u001e', kind, text);
 
     private static string NormalizeSlashes(string value)
     {

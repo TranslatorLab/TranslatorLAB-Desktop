@@ -35,6 +35,70 @@ public sealed class SequentialTranslationTests : IAsyncDisposable
         new("name", "Mira", "game/plot.rpy:33", "LiveTranslatorData/runtime-misses.tsv", "miss:1"),
     ];
 
+    private sealed class ContextProbe : ITranslationProvider
+    {
+        public List<GameTranslationContext> Prompts { get; } = [];
+        public string DisplayName => "Offline context probe";
+        public TimeSpan MinimumRequestInterval(AppSettings settings) => TimeSpan.Zero;
+        public Task<IReadOnlyDictionary<string, string>> TranslateAsync(IReadOnlyList<TranslationRequestItem> items,
+            AppSettings settings, Action<TranslationRequestProgress>? progress, CancellationToken cancellationToken)
+        {
+            Prompts.Add(Assert.Single(items).GameContext!);
+            return Task.FromResult<IReadOnlyDictionary<string, string>>(items.ToDictionary(item => item.Id, _ => "登上渡轮"));
+        }
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task PendingInterfaceUsesTheCorrectPromptAfterCacheHits(bool restrictToSuffix, bool grouped)
+    {
+        CatalogEntry[] rows = [
+            new("dialogue", "The ferry is here.", "label:dock", "game/dock.rpy", "line:1"),
+            new("ui", "Return to port", "screen:route", "game/dock.rpy", "line:2"),
+            new("ui", "Board the ferry", "screen:route", "game/dock.rpy", "line:3"),
+            new("dialogue", "We are leaving now.", "label:dock", "game/dock.rpy", "line:4"),
+            new("dialogue", "The sea is calm.", "label:dock", "game/dock.rpy", "line:5"),
+            new("dialogue", "Another place.", "label:other", "game/other.rpy", "line:1")
+        ];
+        var translations = new[] { "渡轮到了。", "返回港口", "", "我们这就出发。", "海面很平静。", "另一个地方。" };
+        for (int i = 0; i < rows.Length; i++)
+            if (i != 2) _cache.Set("en", "zh-CN", rows[i].Kind, "", rows[i].Text, translations[i]);
+        var index = new CatalogSourceBatchIndex(rows);
+        Assert.True(index.TryResolveAnchor("ui", rows[2].Text, null, out var anchor));
+        var probe = new ContextProbe();
+        _settings.PrimaryTranslationEngine = "offline";
+        _settings.OfflineTranslationModel = "hy-mt3";
+        await using var individual = new TranslationCoordinator(_cache, probe, _settings);
+        var owner = grouped ? _coordinator : individual;
+        if (!grouped) owner.AttachChapters(rows, _root, GameEngineKind.RenPy, catalogIndex:index);
+        else owner.AttachChapters(rows, _root, GameEngineKind.RenPy, catalogIndex:index,
+            submitGroup:(inputs, _, finish, _, _, _) =>
+            {
+                var request = Assert.Single(inputs);
+                Assert.Equal("Board the ferry", Assert.Single(request.Texts));
+                probe.Prompts.Add(Assert.Single(request.Contexts!));
+                finish(0, ["登上渡轮"], null);
+                return Task.CompletedTask;
+            });
+        await TranslationRuntime.PretranslateProjectAsync(rows, owner, _cache, _settings, null, default,
+            anchor, restrictToPreferredSourceSuffix:restrictToSuffix, catalogIndex:index);
+        var context = Assert.Single(probe.Prompts);
+        Assert.Equal("ui", context.Kind);
+        if (grouped)
+        {
+            Assert.Equal("", context.Previous);
+            Assert.Equal("", context.Related);
+            return;
+        }
+        Assert.Equal("The ferry is here.", context.Previous);
+        Assert.Equal("We are leaving now.\nThe sea is calm.", context.Following);
+        Assert.Equal("Return to port\nBoard the ferry", context.Related);
+        Assert.Equal("Board the ferry", context.Utterance);
+    }
+
     [Fact]
     public void DefaultAndOldProfilesEnableOrderingAndAnExplicitChoicePersists()
     {

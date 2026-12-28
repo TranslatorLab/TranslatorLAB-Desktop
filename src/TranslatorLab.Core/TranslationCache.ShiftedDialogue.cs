@@ -19,7 +19,8 @@ internal sealed partial class TranslationCache
     // by position, repeated clauses by chapter, and slash-separated rows
     // by consecutive echoes. Never promote unverified memory in bulk.
     internal int QuarantineShiftedDialogue(IReadOnlyList<CatalogEntry> entries, string source, string target,
-        string layer, CancellationToken token, GameEngineKind engine = GameEngineKind.RenPy)
+        string layer, CancellationToken token, GameEngineKind engine = GameEngineKind.RenPy,
+        StoryChapterIndex? storyIndex = null)
     {
         if (source is not ("auto" or "en") || target is not ("zh-CN" or "zh-TW")) return 0;
         string language = "";
@@ -65,7 +66,7 @@ internal sealed partial class TranslationCache
 
         bool checkDashes = engine == GameEngineKind.RenPy
             && (language.Length == 0 || RenPySourceLanguageLayer.LanguageAliases("en").Contains(language));
-        foreach (var group in new StoryChapterIndex(entries, engine).Chapters)
+        foreach (var group in (storyIndex ?? new StoryChapterIndex(entries, engine)).Chapters)
         {
             token.ThrowIfCancellationRequested();
             var lines = new List<(string Source,string Target)>(group.Count);

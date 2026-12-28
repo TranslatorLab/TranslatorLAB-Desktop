@@ -42,10 +42,10 @@ internal static class CatalogChoice
 // Both the project pass and the dashboard must use the same admission rule.
 // Typed rows have independent cache identities. Unstructured pickle fallbacks
 // and aliases retain the original first-occurrence policy.
-internal sealed class CatalogAdmission(bool renPySyntax = false, bool rpgMakerSyntax = false)
+internal sealed class CatalogAdmission(bool renPySyntax = false, bool rpgMakerSyntax = false, int capacity = 0)
 {
-    private readonly HashSet<(string Kind,string Text)> _seen = [];
-    private readonly HashSet<string> _originals = new(StringComparer.Ordinal);
+    private readonly HashSet<(string Kind,string Text)> _seen = new(capacity);
+    private readonly HashSet<string> _originals = new(capacity, StringComparer.Ordinal);
 
     internal bool Admit(CatalogEntry entry, string text)
     {
@@ -75,7 +75,8 @@ internal sealed partial class TranslationCoordinator
     {
         var layer = NativeIdentityContext("dialogue");
         if (_progress.HasGroupCatalog(layer)) return;
-        var admitted = new CatalogAdmission(_cache.UsesRenPySyntax, _cache.UsesRpgMakerTextSyntax);
+        var admitted = new CatalogAdmission(_cache.UsesRenPySyntax, _cache.UsesRpgMakerTextSyntax,
+            CatalogCachePlan.Current.Capacity(entries.Count, 512));
         var contexts = new Dictionary<string,string>(StringComparer.Ordinal);
         var hint = NativeSourceLanguageHint;
         // The source index strips Context, and a database item and an actor

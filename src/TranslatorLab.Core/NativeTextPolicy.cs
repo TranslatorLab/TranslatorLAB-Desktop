@@ -9,6 +9,8 @@ internal static class NativeTextPolicy
     internal static bool IsAlreadyChinese(string text, string targetLanguage, string sourceLanguage = "auto",
         string nativeSourceLanguage = "")
     {
+        // Removing display markup cannot introduce Han characters.
+        if (!text.AsSpan().ContainsAnyInRange('\u3400', '\u9fff')) return false;
         if (!targetLanguage.Replace('_', '-').StartsWith("zh", StringComparison.OrdinalIgnoreCase)) return false;
         // Explicit Chinese sources may request Simplified/Traditional conversion.
         if (sourceLanguage.Replace('_', '-').StartsWith("zh", StringComparison.OrdinalIgnoreCase)) return false;

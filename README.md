@@ -2,7 +2,7 @@
 
 ## [⬇ 下载 Windows 版 · Download for Windows](https://github.com/TranslatorLab/TranslatorLAB-Desktop/releases/latest/download/TranslatorLAB-Windows-x64.zip)
 
-**免费 · Windows 10 / 11 x64 · ZIP 810 MB · v1.4.164**　[备用下载页 · Releases](https://github.com/TranslatorLab/TranslatorLAB-Desktop/releases/latest)
+**免费 · Windows 10 / 11 x64 · ZIP 811 MB · v1.4.165**　[备用下载页 · Releases](https://github.com/TranslatorLab/TranslatorLAB-Desktop/releases/latest)
 
 **游戏没有中文？选项看不懂，不知道下一步该选什么？** 用 TranslatorLAB 边玩边翻译剧情对白、分支选项和部分菜单。支持 F95Zone（F95）和 Steam 上常见的 Ren’Py、RPG Maker MV/MZ 等引擎。下载本地模型后即可离线翻译。
 
@@ -59,13 +59,13 @@ Extract the ZIP, open **`TranslatorLAB/TranslatorLAB.exe`** and choose your lang
 
 ## 可选的画面增强 · Optional DLSS5 visual enhancement
 
-**[1.4.164 更新说明 · Release notes](RELEASE_NOTES_v1.4.164.md)**
+**[1.4.165 更新说明 · Release notes](RELEASE_NOTES_v1.4.165.md)**
 
-**离线翻译与进度。** 补齐 RPG Maker MV/MZ 彩色状态栏和部分对白，改善 Ren’Py 长章节与手机消息的翻译。全部离线翻译可以逐项查看未译内容和重试结果。
+**更快地加载游戏文本。** 翻译器会根据处理器缓存和可用内存调整每批读取的文本量。RPG Maker MV 和 MZ 的地图及数据库读取更快，文字顺序保持不变。
 
-**離線翻譯與進度。** 補齊 RPG Maker MV/MZ 彩色狀態欄和部分對白，改善 Ren’Py 長章節與手機訊息的翻譯。全部離線翻譯可以逐項查看未譯內容和重試結果。
+**更快載入遊戲文字。** 翻譯器會依處理器快取和可用記憶體調整每批讀取的文字量。RPG Maker MV 和 MZ 的地圖與資料庫讀取更快，文字順序維持不變。
 
-**Offline translation and progress.** Translate more RPG Maker MV/MZ status labels and dialogue. Improve Ren’Py support for long chapters and phone messages. Check missing text and retry results for each project in the offline queue.
+**Faster text loading.** TranslatorLAB adjusts batch sizes to your CPU cache and available memory. RPG Maker MV and MZ maps and databases load faster while keeping text in its original order.
 
 **Ren’Py 角色名校对。** 修改角色译名后，已确认关联的剧情和选项机翻同步更新，整句人工校对保留。
 
@@ -127,7 +127,7 @@ When translation is stopped, open **Edit → DLSS5 visual enhancement → Instal
 
 **旧版用户**　如果旧版无法自动更新，请将完整 ZIP 解压到新文件夹，保留原来的目录和资料库。If automatic updates are unavailable, extract the ZIP to a new folder and keep your existing installation and library.
 
-**检查后续更新** 打开「帮助 → 检查更新」。Getting an update? Open **Help → Check for updates**. [更新内容 · What's new](RELEASE_NOTES_v1.4.164.md)
+**检查后续更新** 打开「帮助 → 检查更新」。Getting an update? Open **Help → Check for updates**. [更新内容 · What's new](RELEASE_NOTES_v1.4.165.md)
 
 从 1.4.140 起，「帮助 → 检查更新」还能修复损坏的程序文件。下载中断后可以续传。 [Update and recovery guide](tools/RECOVERY.md)
 

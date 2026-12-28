@@ -45,13 +45,14 @@ internal sealed class NameLinks
         if (!Rows.TryGetValue((kind,text),out var row))
         {
             var masked=RenPyTextProtector.Protect(text,renPySyntax:true);
-            row=new();
-            foreach (Match match in _names.Matches(Visible(masked)))
+            var visible=Visible(masked);
+            foreach (var match in _names.EnumerateMatches(visible))
             {
-                var name=_cast[match.Value];
+                row??=new();
+                var name=_cast[visible.Substring(match.Index,match.Length)];
                 row.Counts[name]=row.Counts.GetValueOrDefault(name)+1;
             }
-            if (row.Counts.Count==0) return;
+            if (row==null) return;
             Rows.Add((kind,text),row);
         }
         if (kind=="menu" && previous.Length>0)

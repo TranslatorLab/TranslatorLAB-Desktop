@@ -228,6 +228,7 @@ internal sealed partial class GameTextCatalogScanner
     public long SkippedItemCount => Interlocked.Read(ref _skippedItemCount);
     private static readonly JsonSerializerOptions CatalogJsonOptions = new()
     {
+        DefaultBufferSize = CatalogCachePlan.Current.L2BlockBytes,
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
         PropertyNameCaseInsensitive = true,
         WriteIndented = false,
@@ -406,7 +407,7 @@ internal sealed partial class GameTextCatalogScanner
 
         var document = new CatalogDocument
         {
-            Entries = NormalizeEntries(entries).ToList(),
+            Entries = NormalizeEntries(entries, cancellationToken).ToList(),
             EngineDiagnostics = engineDiagnostics is { Count: > 0 } ? engineDiagnostics : null,
         };
         var temporaryPath = Path.Combine(
@@ -429,6 +430,7 @@ internal sealed partial class GameTextCatalogScanner
                     cancellationToken);
             }
 
+            cancellationToken.ThrowIfCancellationRequested();
             File.Move(temporaryPath, fullPath, overwrite: true);
             temporaryPath = string.Empty;
         }
@@ -481,7 +483,7 @@ internal sealed partial class GameTextCatalogScanner
         RemoveDistributionNotices(document.Entries);
         RemoveDevelopmentExports(document.Entries, cancellationToken);
         RenPyCompiledMetadata.PlaybackBindings.RemoveFromLegacyCatalog(document.Entries);
-        return NormalizeEntries(document.Entries);
+        return NormalizeEntries(document.Entries, cancellationToken);
     }
 
     private IReadOnlyList<CatalogEntry> ScanCore(
@@ -514,7 +516,7 @@ internal sealed partial class GameTextCatalogScanner
         RemoveDevelopmentExports(entries, cancellationToken);
         if (engine == GameEngineKind.RenPy && !string.IsNullOrWhiteSpace(_sourceLanguage))
             entries.RemoveAll(entry => !RenPySourceLanguageLayer.IsCompatibleSourceText(entry.Text, _sourceLanguage));
-        return NormalizeEntries(entries);
+        return NormalizeEntries(entries, cancellationToken);
     }
 
     private static string ResolveDataDirectory(string root, GameEngineKind engine)
@@ -690,7 +692,7 @@ internal sealed partial class GameTextCatalogScanner
         if(game.Engine!=GameEngineKind.UnityMono)throw new InvalidDataException("Unity Mono x64 required.");
         var entries=new List<CatalogEntry>();
         ScanUnityMono(game.RootDirectory,game.DataDirectory,entries,token);
-        return NormalizeEntries(entries);
+        return NormalizeEntries(entries, token);
     }
 
     private void ScanUnityMono(
@@ -1528,21 +1530,7 @@ internal sealed partial class GameTextCatalogScanner
             : dataDirectory;
 
         if (Directory.Exists(dataRoot))
-        {
-            foreach (var path in EnumerateFiles(dataRoot, cancellationToken)
-                         .Where(path => string.Equals(
-                             Path.GetExtension(path),
-                             ".json",
-                             StringComparison.OrdinalIgnoreCase)))
-            {
-                if (IsRpgMakerMapBackup(dataRoot, path))
-                {
-                    continue;
-                }
-
-                ScanRpgMakerJson(root, path, entries, cancellationToken);
-            }
-        }
+            ScanRpgMakerData(root, dataRoot, entries, CatalogCachePlan.Current, cancellationToken);
 
         var enabled = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var disabled = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -1573,20 +1561,83 @@ internal sealed partial class GameTextCatalogScanner
         }
     }
 
+    // Each map/database is independent. Keep only one bounded window of
+    // unsorted file results, then merge in discovery order before plugins.
+    internal static void ScanRpgMakerData(string root, string dataRoot, ICollection<CatalogEntry> entries,
+        CatalogCachePlan plan, CancellationToken token)
+    {
+        var files = new List<string>();
+        long bytes = 0;
+        var workers = Math.Clamp(plan.Workers, 1, 6);
+        // Allow room for the UTF-8 input plus parser metadata. File size
+        // estimates guide concurrency, not the maximum accepted file size.
+        int window = workers > 1 ? plan.L3WindowBytes / 2 : 0;
+        void Flush()
+        {
+            if (files.Count == 0) return;
+            if (files.Count == 1 || bytes < plan.L2BlockBytes)
+            {
+                foreach (var file in files)
+                    ScanRpgMakerJson(root, file, entries, token);
+            }
+            else
+            {
+                var results = new List<CatalogEntry>[files.Count];
+                Parallel.For(0, files.Count, new ParallelOptions
+                {
+                    CancellationToken = token,
+                    MaxDegreeOfParallelism = workers
+                }, i =>
+                {
+                    var rows = results[i] = new List<CatalogEntry>();
+                    ScanRpgMakerJson(root, files[i], rows, token);
+                });
+                foreach (var rows in results)
+                {
+                    foreach (var row in rows)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        entries.Add(row);
+                    }
+                }
+            }
+            bytes = 0;
+            files.Clear();
+        }
+
+        token.ThrowIfCancellationRequested();
+        foreach (var path in EnumerateFiles(dataRoot, token))
+        {
+            if (!string.Equals(Path.GetExtension(path), ".json", StringComparison.OrdinalIgnoreCase)
+                || IsRpgMakerMapBackup(dataRoot, path)) continue;
+
+            long size;
+            try { size = new FileInfo(path).Length; }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { continue; }
+            if (size > MaximumTextFileBytes) continue;
+            // Cap the number of tiny files too. Oversized windows fall
+            // back to parsing just that file, never splitting its contents.
+            if (files.Count >= workers * 8 || bytes + size > window) Flush();
+            if (size >= window)
+            {
+                ScanRpgMakerJson(root, path, entries, token);
+                continue;
+            }
+            bytes += size;
+            files.Add(path);
+        }
+        Flush();
+    }
+
     private static void ScanRpgMakerJson(
         string root,
         string path,
         ICollection<CatalogEntry> entries,
         CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         try
         {
-            var info = new FileInfo(path);
-            if (info.Length > MaximumTextFileBytes)
-            {
-                return;
-            }
-
             using var stream = new FileStream(
                 path,
                 FileMode.Open,
@@ -1594,6 +1645,8 @@ internal sealed partial class GameTextCatalogScanner
                 FileShare.ReadWrite | FileShare.Delete,
                 64 * 1024,
                 FileOptions.SequentialScan);
+            // The input could have changed since directory enumeration.
+            if (stream.Length > MaximumTextFileBytes) return;
             using var document = JsonDocument.Parse(stream, new JsonDocumentOptions
             {
                 AllowTrailingCommas = true,
@@ -1646,22 +1699,27 @@ internal sealed partial class GameTextCatalogScanner
 
                 foreach (var property in element.EnumerateObject())
                 {
-
-                    var propertyPath = JsonPropertyPath(jsonPath, property.Name);
-                    if (string.Equals(databaseName, "Quests", StringComparison.OrdinalIgnoreCase)
-                        && string.Equals(property.Name, "steps", StringComparison.OrdinalIgnoreCase))
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var name = property.Name;
+                    var steps = string.Equals(databaseName, "Quests", StringComparison.OrdinalIgnoreCase)
+                        && string.Equals(name, "steps", StringComparison.OrdinalIgnoreCase);
+                    var visible = IsRpgMakerVisibleProperty(databaseName, name);
+                    if (!steps && !visible && property.Value.ValueKind is not (JsonValueKind.Object or JsonValueKind.Array))
+                        continue;
+                    var propertyPath = JsonPropertyPath(jsonPath, name);
+                    if (steps)
                     {
                         ScanRpgMakerQuestSteps(property.Value, propertyPath, source, entries);
                         continue;
                     }
 
-                    if (IsRpgMakerVisibleProperty(databaseName, property.Name))
+                    if (visible)
                     {
                         // Use the field's display role even for one-word labels and
                         // templates. The generic guesser treats message1 as a dialogue.
-                        var kind = RpgMakerFieldKind(databaseName, property.Name);
+                        var kind = RpgMakerFieldKind(databaseName, name);
                         AddJsonStringLeaves(property.Value, propertyPath, kind,
-                            $"{databaseName}:{property.Name}", source, entries,
+                            $"{databaseName}:{name}", source, entries,
                             parseNestedJsonStrings: false, depth: 0, fixedKind: kind);
                     }
                     else
@@ -1681,9 +1739,18 @@ internal sealed partial class GameTextCatalogScanner
                 var index = 0;
                 foreach (var item in element.EnumerateArray())
                 {
+                    // Map tile arrays can contain millions of scalar cells. Only
+                    // containers can introduce a field or command here. Visible
+                    // fields, including arrays of strings, use AddJsonStringLeaves.
+                    var position = index++;
+                    if (item.ValueKind is not (JsonValueKind.Object or JsonValueKind.Array))
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        continue;
+                    }
                     WalkRpgMakerJson(
                         item,
-                        $"{jsonPath}[{index++}]",
+                        $"{jsonPath}[{position}]",
                         databaseName,
                         source,
                         entries,
@@ -3988,88 +4055,6 @@ internal sealed partial class GameTextCatalogScanner
             SanitizeProvenance(node)) { StoryChapter = storyChapter, StorySequence = storySequence, ChoiceMenu = choiceMenu, ChoiceFlow = choiceFlow });
     }
 
-    private static IReadOnlyList<CatalogEntry> NormalizeEntries(
-        IEnumerable<CatalogEntry> entries)
-    {
-        // Catalog rows describe occurrences, not translation requests. Reusing a
-        // translation must not erase the later line/event that anchors playback.
-        var selected = new Dictionary<
-            (string Kind, string Text, string Context, string Source, string Node, int Sequence), CatalogEntry>();
-        Dictionary<string, CatalogEntry>? phoneMessages = null;
-        foreach (var entry in entries)
-        {
-            if (entry is null)
-            {
-                continue;
-            }
-
-            var text = NormalizeText(entry.Text);
-            if (!IsStructurallyValidText(RpgMakerTextSyntax.MessageValidationText(entry.Kind, entry.Context, text)))
-            {
-                continue;
-            }
-
-            var runtimeMiss = RuntimePriorityRank(entry) == 0;
-            var normalized = entry with
-            {
-                Kind = SanitizeKind(entry.Kind),
-                Text = text,
-                Context = runtimeMiss
-                    ? NormalizeRuntimeIdentity(entry.Context)
-                    : SanitizeProvenance(entry.Context),
-                Source = SanitizeSource(entry.Source),
-                Node = SanitizeProvenance(entry.Node),
-            };
-            // Also applies to an older catalog loaded without a fresh scan.
-            if (RenPyCompiledMetadata.IsControl(normalized) || DiagnosticTextPolicy.IsRenPyParseReport(text)) continue;
-            if (RenPyCompiledChat.TryReadPhoneAppend(normalized, out var message))
-            {
-                // Loose pickle offsets are not story anchors. Preserve the
-                // actual screen location if the UI already exposes this text.
-                if (message != null)
-                {
-                    message = NormalizeText(message);
-                    (phoneMessages ??= new(StringComparer.Ordinal)).TryAdd(message,
-                        RenPyCompiledChat.MarkPhoneBody(normalized with
-                            { Kind = "ui", Context = "compiled-chat", Text = message }));
-                }
-                continue;
-            }
-            normalized = RenPyCompiledChat.MarkPhoneBody(normalized);
-            var key = (normalized.Kind, normalized.Text, normalized.Context,
-                normalized.Source.ToUpperInvariant(), normalized.Node, normalized.StorySequence);
-            if (!selected.TryGetValue(key, out var current)
-                || CompareCatalogProvenance(normalized, current) < 0)
-            {
-                selected[key] = normalized;
-            }
-        }
-
-        var rows = RenPyCompiledMetadata.WithoutAssetSeries(selected.Values);
-        if (RenPyCompiledMetadata.FindTemplateIds(selected.Values) is { } templateIds)
-            rows = rows.Where(row => !templateIds.Contains(row));
-        if (RenPyTranslationArtifacts.Find(selected.Values) is { } artifacts)
-            rows = rows.Where(row => !artifacts.Contains(row));
-        if (RenPySupporterCredits.Find(selected.Values) is { } credits)
-            rows = rows.Where(row => !credits.Contains(row));
-        if (phoneMessages != null)
-        {
-            foreach (var row in selected.Values)
-                if (row.Kind == "ui" && phoneMessages.ContainsKey(row.Text)
-                    && RenPyCompiledChat.IsIndependentUi(row))
-                    phoneMessages.Remove(row.Text);
-            rows = rows.Concat(phoneMessages.Values);
-        }
-        return rows
-            .OrderBy(RuntimePriorityRank)
-            .ThenBy(entry => entry.Source, StringComparer.OrdinalIgnoreCase)
-            .ThenBy(entry => entry.Node, StringComparer.Ordinal)
-            .ThenBy(entry => entry.StorySequence)
-            .ThenBy(entry => entry.Kind, StringComparer.Ordinal)
-            .ThenBy(entry => entry.Text, StringComparer.Ordinal)
-            .ToArray();
-    }
-
     private static int CompareCatalogProvenance(CatalogEntry left, CatalogEntry right)
     {
         var priority = RuntimePriorityRank(left).CompareTo(RuntimePriorityRank(right));
@@ -4083,9 +4068,9 @@ internal sealed partial class GameTextCatalogScanner
     }
 
     private static int RuntimePriorityRank(CatalogEntry entry) =>
-        entry.Source.EndsWith(
+        entry.Source?.EndsWith(
             "LiveTranslatorData/runtime-misses.tsv",
-            StringComparison.OrdinalIgnoreCase)
+            StringComparison.OrdinalIgnoreCase) == true
             ? 0
             : 1;
 
@@ -4240,16 +4225,14 @@ internal sealed partial class GameTextCatalogScanner
 
     private static bool IsStructurallyValidText(string text)
     {
-        if (text.Length is 0 or > MaximumCatalogTextChars
-            || text.IndexOf('\0') >= 0
-            || text.IndexOf('\uFFFD') >= 0
-            || !text.Any(char.IsLetter))
+        if (text.Length is 0 or > MaximumCatalogTextChars) return false;
+        bool foundLetter = false;
+        foreach (char ch in text)
         {
-            return false;
+            if (ch == '\uFFFD' || char.IsControl(ch) && ch is not ('\n' or '\t')) return false;
+            if (!foundLetter && char.IsLetter(ch)) foundLetter = true;
         }
-
-        return text.All(character =>
-            !char.IsControl(character) || character is '\n' or '\t');
+        return foundLetter;
     }
 
     private static bool IsUnityPlaceholder(string text) =>
@@ -4271,6 +4254,7 @@ internal sealed partial class GameTextCatalogScanner
             return "text";
         }
 
+        if (kind is "menu" or "ui" or "dialogue" or "name" or "script" or "description" or "text") return kind;
         var builder = new StringBuilder(Math.Min(kind.Length, 64));
         foreach (var character in kind.Trim().ToLowerInvariant())
         {
@@ -4297,6 +4281,8 @@ internal sealed partial class GameTextCatalogScanner
         var normalized = NormalizeText(value)
             .Replace('\t', ' ')
             .Replace('\n', ' ');
+        if (normalized.Length <= 512 && !normalized.AsSpan().ContainsAnyInRange('\0','\u001f')
+            && !normalized.AsSpan().ContainsAnyInRange('\u007f','\u009f')) return normalized;
         var builder = new StringBuilder(Math.Min(normalized.Length, 512));
         foreach (var character in normalized)
         {

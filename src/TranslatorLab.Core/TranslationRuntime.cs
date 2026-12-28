@@ -635,10 +635,16 @@ internal sealed partial class TranslationRuntime : IAsyncDisposable
                 progress?.Report($"检测到自带语言 {nativeTarget}，本次复用 {count} 条，未覆盖的内容继续翻译。");
             }
             var recalled = cache.RecallCatalog(catalogEntries, settings.SourceLanguage, settings.TargetLanguage, cancellationToken);
+            // Freeze the occurrences once. Quarantine and chapter attachment must
+            // agree on the same source order and the same story boundaries.
+            cancellationToken.ThrowIfCancellationRequested();
+            var catalog = catalogEntries.ToArray();
+            StoryChapterIndex? storyIndex = null;
             if (game.Engine is GameEngineKind.RenPy or GameEngineKind.RpgMakerMv or GameEngineKind.RpgMakerMz)
             {
-                var shifted = cache.QuarantineShiftedDialogue(catalogEntries, settings.SourceLanguage,
-                    settings.TargetLanguage, coordinator.NativeIdentityContext("dialogue"), cancellationToken, game.Engine);
+                storyIndex = new StoryChapterIndex(catalog, game.Engine);
+                var shifted = cache.QuarantineShiftedDialogue(catalog, settings.SourceLanguage,
+                    settings.TargetLanguage, coordinator.NativeIdentityContext("dialogue"), cancellationToken, game.Engine, storyIndex);
                 if (shifted > 0) progress?.Report($"已隔离 {shifted} 条混入行号、重复或错位的机器对白，将按原章节重译。");
             }
             await cache.SavePendingAsync(cancellationToken).ConfigureAwait(false);
@@ -648,10 +654,10 @@ internal sealed partial class TranslationRuntime : IAsyncDisposable
             await scanner.SaveCatalogAsync(catalogPath, catalogEntries, cancellationToken, engineDiagnostics.Values)
                 .ConfigureAwait(false);
             library.Commit();
-            runtime._catalogEntries = catalogEntries.ToArray();
-            runtime._catalogSourceBatchIndex = new CatalogSourceBatchIndex(runtime._catalogEntries);
-            coordinator.AttachChapters(runtime._catalogEntries, dataDirectory, game.Engine,
-                catalogIndex: runtime._catalogSourceBatchIndex, catalogToken: cancellationToken);
+            runtime._catalogEntries = catalog;
+            runtime._catalogSourceBatchIndex = new CatalogSourceBatchIndex(catalog, cancellationToken);
+            coordinator.AttachChapters(catalog, dataDirectory, game.Engine,
+                catalogIndex: runtime._catalogSourceBatchIndex, catalogToken: cancellationToken, storyIndex: storyIndex);
             CompleteStartupStage(new Dictionary<string, long>(StringComparer.Ordinal)
             {
                 ["entries"] = catalogEntries.Count,
@@ -1066,7 +1072,8 @@ internal sealed partial class TranslationRuntime : IAsyncDisposable
                 await _coordinator.ResetSharedRetryCooldownsAsync(sharedRetryLayer, cancellationToken).ConfigureAwait(false);
             await PretranslateProjectAsync(entries, _coordinator, _cache, _settings, progress, cancellationToken,
                     preferredAnchor, restrictToPreferredSourceSuffix, SessionMode == TranslationSessionMode.LiveAttached,
-                    reportFailure: summary => failure = summary)
+                    reportFailure: summary => failure = summary,
+                    catalogIndex: ReferenceEquals(entries, _catalogEntries) ? _catalogSourceBatchIndex : null)
                 .ConfigureAwait(false);
             saveStarted = true;
             await _cache.SavePendingAsync(cancellationToken).ConfigureAwait(false);
@@ -1111,12 +1118,17 @@ internal sealed partial class TranslationRuntime : IAsyncDisposable
         TranslationCoordinator coordinator, TranslationCache cache, AppSettings settings,
         IProgress<string>? progress, CancellationToken cancellationToken, CatalogSourceAnchor? preferredAnchor = null,
         bool restrictToPreferredSourceSuffix = false, bool liveSession = false,
-        Action<OfflineFailureSummary>? reportFailure = null)
+        Action<OfflineFailureSummary>? reportFailure = null, CatalogSourceBatchIndex? catalogIndex = null)
     {
-        var index = new CatalogSourceBatchIndex(entries);
+        cancellationToken.ThrowIfCancellationRequested();
+        var index = catalogIndex ?? new CatalogSourceBatchIndex(entries, cancellationToken);
         coordinator.IndexTranslationGroups(entries, index, cancellationToken);
-        var ordered = new List<(CatalogEntry Entry, GameTranslationContext Context)>();
-        var admission = new CatalogAdmission(cache.UsesRenPySyntax, cache.UsesRpgMakerTextSyntax);
+        // Keep the original ordinal until cache, native coverage and suffix
+        // checks finish. Cached rows never need a prompt or its neighbours.
+        var ordered = new List<(CatalogEntry Entry, CatalogSourceBatch? Source, int Position)>(
+            CatalogCachePlan.Current.Capacity(entries.Count, 384));
+        var admission = new CatalogAdmission(cache.UsesRenPySyntax, cache.UsesRpgMakerTextSyntax,
+            CatalogCachePlan.Current.Capacity(entries.Count, 512));
         var matchRole = CatalogSchedule.MatchRoles(entries, settings, cancellationToken, coordinator.ChapterNumber);
         var scan = progress as InlineProgress;
         foreach (var source in index.Sources.OrderBy(source => preferredAnchor is not null
@@ -1124,8 +1136,6 @@ internal sealed partial class TranslationRuntime : IAsyncDisposable
                      .ThenBy(static source => source.Source, StringComparer.OrdinalIgnoreCase))
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var dialoguePositions = source.Entries.Select((entry, ordinal) => (entry, ordinal))
-                .Where(static value => value.entry.Kind == "dialogue").Select(static value => value.ordinal).ToArray();
             var first = preferredAnchor is not null
                 && string.Equals(source.Source, preferredAnchor.Batch.Source, StringComparison.OrdinalIgnoreCase)
                 ? Math.Clamp(preferredAnchor.Ordinal, 0, source.Entries.Count) : 0;
@@ -1134,29 +1144,9 @@ internal sealed partial class TranslationRuntime : IAsyncDisposable
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 scan?.Advance();
-                var entry = source.Entries[position] with { Text = TextIdentity.Canonicalize(source.Entries[position].Text) };
+                var entry = source.Entries[position]; // Already canonical in the index.
                 if (!admission.Admit(entry, entry.Text)) continue;
-                entry = matchRole(entry);
-                if (coordinator.CanGroupLocalWork && coordinator.ChapterNumber(entry) >= 0)
-                {
-                    // A story prompt already includes every line. Do not also
-                    // construct per-line history strings for tens of thousands of rows.
-                    ordered.Add((entry, new GameTranslationContext(Kind: entry.Kind)));
-                    continue;
-                }
-                var insertion = Array.BinarySearch(dialoguePositions, position);
-                var previousEnd = insertion >= 0 ? insertion : ~insertion;
-                var followingStart = insertion >= 0 ? insertion + 1 : ~insertion;
-                var previous = dialoguePositions.Skip(Math.Max(0, previousEnd - 8)).Take(Math.Min(previousEnd, 8))
-                    .Select(ordinal => source.Entries[ordinal].Text);
-                var following = dialoguePositions.Skip(followingStart).Take(2).Select(ordinal => source.Entries[ordinal].Text);
-                var related = source.Entries.Skip(Math.Max(0, position - 4)).Take(9)
-                    .Where(static neighbor => neighbor.Kind is "menu" or "ui").Select(static neighbor => neighbor.Text);
-                ordered.Add((entry, new GameTranslationContext(
-                    Previous: GameTranslationContext.PreviousLines(previous), Kind: CatalogSchedule.Role(entry),
-                    Following: GameTranslationContext.RelatedLines(following),
-                    Related: GameTranslationContext.RelatedLines(related),
-                    Utterance: GameTranslationContext.Visible(entry.Text, GameTranslationContext.UtteranceCharacters))));
+                ordered.Add((matchRole(entry), source, position));
             }
         }
         // Source-less inventory/history records retain exact identity and no
@@ -1168,10 +1158,54 @@ internal sealed partial class TranslationRuntime : IAsyncDisposable
             var text = TextIdentity.Canonicalize(entry.Text);
             if (!admission.Admit(entry, text)) continue;
             var candidate = matchRole(entry with { Text = text });
-            ordered.Add((candidate, new GameTranslationContext(
-                Kind: CatalogSchedule.Role(candidate), Utterance: GameTranslationContext.Visible(text, GameTranslationContext.UtteranceCharacters))));
+            ordered.Add((candidate, null, -1));
         }
         var pending = new List<(CatalogEntry Entry, GameTranslationContext Context)>();
+        // Admissions are contiguous by source even when the preferred file
+        // wraps. Keep at most one source's ordinal array for this pass.
+        CatalogSourceBatch? lastSource = null;
+        int[] dialoguePositions = [];
+        var roles = new Dictionary<string, GameTranslationContext>(StringComparer.Ordinal);
+        void AddPending((CatalogEntry Entry, CatalogSourceBatch? Source, int Position) item)
+        {
+            var (entry, source, position) = item;
+            // Grouped UI constructs its final prompt from the role and
+            // choice history. Chapters submit their own dialogue context.
+            // Only individually scheduled rows need neighbouring lines here.
+            if (coordinator.CanGroupLocalWork || coordinator.ChapterNumber(entry) >= 0)
+            {
+                var role = CatalogSchedule.Role(entry);
+                if (!roles.TryGetValue(role, out var context))
+                    roles.Add(role, context = new GameTranslationContext(Kind: role));
+                pending.Add((entry, context));
+                return;
+            }
+            if (source == null)
+            {
+                pending.Add((entry, new GameTranslationContext(Kind: CatalogSchedule.Role(entry),
+                    Utterance: GameTranslationContext.Visible(entry.Text, GameTranslationContext.UtteranceCharacters))));
+                return;
+            }
+            if (!ReferenceEquals(source, lastSource))
+            {
+                lastSource = source;
+                dialoguePositions = source.Entries.Select((row, ordinal) => (row, ordinal))
+                    .Where(static pair => pair.row.Kind == "dialogue").Select(static pair => pair.ordinal).ToArray();
+            }
+            var insertion = Array.BinarySearch(dialoguePositions, position);
+            var previousEnd = insertion >= 0 ? insertion : ~insertion;
+            var followingStart = insertion >= 0 ? insertion + 1 : ~insertion;
+            var previous = dialoguePositions.Skip(Math.Max(0, previousEnd - 8)).Take(Math.Min(previousEnd, 8))
+                .Select(ordinal => source.Entries[ordinal].Text);
+            var following = dialoguePositions.Skip(followingStart).Take(2).Select(ordinal => source.Entries[ordinal].Text);
+            var related = source.Entries.Skip(Math.Max(0, position - 4)).Take(9)
+                .Where(static neighbor => neighbor.Kind is "menu" or "ui").Select(static neighbor => neighbor.Text);
+            pending.Add((entry, new GameTranslationContext(
+                Previous: GameTranslationContext.PreviousLines(previous), Kind: CatalogSchedule.Role(entry),
+                Following: GameTranslationContext.RelatedLines(following),
+                Related: GameTranslationContext.RelatedLines(related),
+                Utterance: GameTranslationContext.Visible(entry.Text, GameTranslationContext.UtteranceCharacters))));
+        }
         var startChapter = coordinator.AnchorChapter(preferredAnchor);
         var allowed = restrictToPreferredSourceSuffix
             ? preferredAnchor?.Batch.Entries.Skip(preferredAnchor.Ordinal)
@@ -1190,7 +1224,7 @@ internal sealed partial class TranslationRuntime : IAsyncDisposable
                     settings.TargetLanguage, item.Entry.Kind, identityContext, item.Entry.Text)
                     && !coordinator.NeedsChoiceReview(item.Entry,identityContext)
                 || coordinator.TryReuseRuntimeUi(item.Entry.Kind, identityContext, item.Entry.Text, cancellationToken, out _)) cached++;
-            else if (allowed is null) pending.Add(item);
+            else if (allowed is null) AddPending(item);
             else
             {
                 // The story follows the player's position. Names and independent
@@ -1199,7 +1233,7 @@ internal sealed partial class TranslationRuntime : IAsyncDisposable
                 if (chapter >= 0 && startChapter >= 0 ? chapter >= startChapter
                     : allowed.Contains(item.Entry.Text) || preferredAnchor is not null
                         && settings.SequentialTranslation && chapter < 0 && item.Entry.Kind != "dialogue")
-                    pending.Add(item);
+                    AddPending(item);
             }
         }
         coordinator.MarkProgressCatalogInitialized();
@@ -1220,7 +1254,7 @@ internal sealed partial class TranslationRuntime : IAsyncDisposable
             int satisfied = 0;
             var unresolved = new SortedDictionary<int, OfflineChapterFailure>();
             var remainingByKind = new Dictionary<string, int>(StringComparer.Ordinal);
-            foreach (var (entry, _) in ordered)
+            foreach (var (entry, _, _) in ordered)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 scan?.Advance();

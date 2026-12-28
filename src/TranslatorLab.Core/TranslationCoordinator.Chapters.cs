@@ -42,7 +42,8 @@ internal sealed partial class TranslationCoordinator
 
     internal void AttachChapters(IReadOnlyList<CatalogEntry> entries, string directory, GameEngineKind engine,
         ChapterSubmit? submit = null, GroupSubmit? submitGroup = null, RollingSubmit? rolling = null,
-        CatalogSourceBatchIndex? catalogIndex = null, CancellationToken catalogToken = default)
+        CatalogSourceBatchIndex? catalogIndex = null, CancellationToken catalogToken = default,
+        StoryChapterIndex? storyIndex = null)
     {
         IndexRuntimeUiTemplates(entries,engine,catalogToken);
         var provider = _provider is ResilientTranslationProvider wrapped ? wrapped.Inner : _provider;
@@ -65,18 +66,23 @@ internal sealed partial class TranslationCoordinator
         _slotSources.Clear();
         IndexSpeakers(entries,engine);
         _chapterDirectory = directory;
-        _chapters = new StoryChapterIndex(entries, engine).Chapters;
+        catalogToken.ThrowIfCancellationRequested();
+        _chapters = (storyIndex ?? new StoryChapterIndex(entries, engine)).Chapters;
         IndexChoiceHistory(catalogToken);
         IndexNameLinks(entries,catalogToken);
+        int capacity = CatalogCachePlan.Current.Capacity(_chapters.Sum(static rows => rows.Count), 256);
+        _byStoryLocation.EnsureCapacity(capacity);
+        _byStoryText.EnsureCapacity(capacity);
         for (int n = 0; n < _chapters.Count; n++)
         {
+            catalogToken.ThrowIfCancellationRequested();
             foreach (var e in _chapters[n])
             {
                 var text = TextIdentity.Canonicalize(e.Text);
                 _byStoryLocation.TryAdd((e.Source, e.Node, e.Kind, text), n);
                 IndexChapterSlots(e,text);
                 if (!_byStoryText.TryGetValue((e.Kind, text), out var hits))
-                    _byStoryText[(e.Kind, text)] = hits = [];
+                    _byStoryText[(e.Kind, text)] = hits = new List<int>(1);
                 if (hits.Count == 0 || hits[^1] != n) hits.Add(n);
             }
         }
