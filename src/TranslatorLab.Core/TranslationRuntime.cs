@@ -5184,6 +5184,29 @@ internal sealed partial class TranslationRuntime : IAsyncDisposable
         return adopted;
     }
 
+    internal bool CanReadRpgTitle =>
+        _game.Engine is GameEngineKind.RpgMakerMv or GameEngineKind.RpgMakerMz
+        && SessionMode == TranslationSessionMode.LiveAttached && Volatile.Read(ref _disposed) == 0 && !HasTerminalGameExited;
+
+    internal (int ProcessId, string Title)? ReadAttachedRpgTitle()
+    {
+        // Different RPG Maker games routinely share Game.exe. Never search by
+        // executable name, active window or title across processes.
+        lock (_gameProcessGate)
+        {
+            if (_gameProcess == null || !CanReadRpgTitle) return null;
+            try
+            {
+                _gameProcess.Refresh();
+                if (!_gameProcess.HasExited && GameProjectTitle.FromWindow(_gameProcess.MainWindowTitle) is { } title)
+                    return (_gameProcess.Id, title);
+            }
+            catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception
+                or NotSupportedException) { }
+            return null;
+        }
+    }
+
     internal nint TryGetDlss5GameWindowHandle()
     {
         lock (_gameProcessGate)

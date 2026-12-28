@@ -17,7 +17,7 @@ internal sealed class OfflineQueueSummary<TResult> where TResult : class
         _rows.Clear();
         _active = null;
         foreach (var project in projects)
-            _rows.TryAdd(project.Id, new(project.Id, project.DisplayName));
+            _rows.TryAdd(project.Id, new(project.Id, project.Title));
     }
 
     internal void Begin(GameProject project)
@@ -25,7 +25,7 @@ internal sealed class OfflineQueueSummary<TResult> where TResult : class
         _active = project.Id;
         var attempts = _rows.GetValueOrDefault(project.Id)?.Attempts ?? 0;
         // An open failure on retry must not inherit the previous pass's counts.
-        _rows[project.Id] = new(project.Id, project.DisplayName, attempts + 1);
+        _rows[project.Id] = new(project.Id, project.Title, attempts + 1);
     }
 
     internal void Progress(OfflineTranslationSnapshot progress)
@@ -48,7 +48,12 @@ internal sealed class OfflineQueueSummary<TResult> where TResult : class
     {
         // A user can prioritize an additional game that has not started yet.
         foreach (var project in admitted)
-            _rows.TryAdd(project.Id, new(project.Id, project.DisplayName));
+        {
+            if (!_rows.TryGetValue(project.Id, out var current))
+                _rows.Add(project.Id, new(project.Id, project.Title));
+            else if (current.DisplayName != project.Title)
+                _rows[project.Id] = current with { DisplayName = project.Title };
+        }
         var rows = _rows.Values.ToArray();
         foreach (var group in rows.Select((row, index) => (row, index))
             .GroupBy(item => item.row.DisplayName, StringComparer.OrdinalIgnoreCase))

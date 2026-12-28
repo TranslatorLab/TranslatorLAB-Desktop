@@ -15,6 +15,7 @@ public partial class MainWindow
     private GameProject? _queuedProject;
     private QueuedSession? _queuedSession;
     private bool _queuedRetry;
+    private int _queuedNumber, _queuedTotal;
     private OfflineQueueReport? _queueReport;
     private bool _manualQueue;
     private bool _manuallyPaused;
@@ -59,7 +60,7 @@ public partial class MainWindow
         if (!CommitSelectedProjectSettings()) return;
         // Snapshot all registered projects, independent of filtering and list selection.
         var projects = _projects.OrderByDescending(p => p.LastOpened)
-            .ThenBy(p => p.DisplayName, StringComparer.OrdinalIgnoreCase).ToArray();
+            .ThenBy(p => p.Title, StringComparer.OrdinalIgnoreCase).ToArray();
         await StartQueueAsync(projects,manual:false);
     }
 
@@ -168,15 +169,24 @@ public partial class MainWindow
 
     private void BeginQueuedProject(GameProject project, bool retry, int number, int total)
     {
+        project = _projects.FirstOrDefault(p => p.Id == project.Id) ?? project;
         _queueSummary.Begin(project);
+        _queuedNumber = number;
+        _queuedTotal = total;
         _queuedProject = project;
         _queuedRetry = retry;
         _manuallyPaused = false;
         SetProjectIndicator(project.Id,ProjectIndicatorState.Translating);
-        _allOfflineLabel = UiText(retry ? "重试 {0}/{1} · {2}" : "离线 {0}/{1} · {2}", number, total, project.DisplayName);
         AllOfflineDetails.Visibility = Visibility.Visible;
-        AllOfflineSummary.Text = _allOfflineLabel;
+        UpdateQueuedProjectLabel(project);
         UpdateShellSummary();
+    }
+
+    private void UpdateQueuedProjectLabel(GameProject project)
+    {
+        _allOfflineLabel = UiText(_queuedRetry ? "重试 {0}/{1} · {2}" : "离线 {0}/{1} · {2}",
+            _queuedNumber, _queuedTotal, project.Title);
+        AllOfflineSummary.Text = QueueStatus;
     }
 
     private async Task<IOfflineProjectSession> OpenQueuedProjectAsync(GameProject project, CancellationToken token)

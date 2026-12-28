@@ -23,7 +23,7 @@ public sealed class GameProjectViewItem : INotifyPropertyChanged
     internal GameProjectViewItem(GameProject project) => _project = project;
 
     internal GameProject Project => _project;
-    public string DisplayName => _project.DisplayName;
+    public string DisplayName => _project.Title;
     public string Subtitle => DescribeLanguage(_project.SourceLanguage) + " → " + DescribeLanguage(_project.TargetLanguage);
     public string ToolTipText => DisplayName + "\n" + _project.ExecutablePath + "\n" + Subtitle + "\n" + StatusText;
     public string AccessibleName => DisplayName + "，" + StatusText;
@@ -64,7 +64,7 @@ public sealed class GameProjectViewItem : INotifyPropertyChanged
             throw new ArgumentException("项目行的稳定 ID 不能更改。", nameof(project));
         }
 
-        var nameChanged = project.DisplayName != _project.DisplayName;
+        var nameChanged = project.Title != _project.Title;
         var languageChanged = project.SourceLanguage != _project.SourceLanguage
                               || project.TargetLanguage != _project.TargetLanguage;
         var pathChanged = project.ExecutablePath != _project.ExecutablePath;

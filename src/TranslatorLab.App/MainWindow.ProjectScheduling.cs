@@ -64,7 +64,7 @@ public partial class MainWindow
                         _queueIds.Add(selected.Id);
                         if (_queueReport != null) _queueReport.Total = _queueIds.Count;
                         SetProjectIndicator(selected.Id,ProjectIndicatorState.Waiting);
-                        AllOfflineSummary.Text = _allOfflineLabel + " → " + selected.DisplayName;
+                        AllOfflineSummary.Text = _allOfflineLabel + " → " + selected.Title;
                     }
                     return;
                 }
@@ -84,7 +84,7 @@ public partial class MainWindow
                 if (_runtimeGate.CurrentCount == 0 || _uiState != RuntimeUiState.Idle) return;
                 currentSession.Foreground = true;
                 _runningProjectId = project.Id;
-                _runningProjectName = project.DisplayName;
+                _runningProjectName = _selectedProject.Title;
                 _runningLanguageSummary = project.SourceLanguage + " → " + project.TargetLanguage;
                 ResetTranslationProgress();
                 BindForegroundRuntime(currentSession.Runtime,++_lifecycleGeneration);

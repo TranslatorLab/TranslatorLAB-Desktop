@@ -94,7 +94,7 @@ public partial class MainWindow
         var project=_selectedProject.Id;
         try
         {
-            var adapter=await AskApiAsync(_selectedProject.DisplayName,false);
+            var adapter=await AskApiAsync(_selectedProject.Title,false);
             if(adapter==null || !CanUpdate || _selectedProject?.Id!=project)return;
             SettingsOverlay.Visibility=Visibility.Collapsed;
             await StartSessionAsync(false,adapter);

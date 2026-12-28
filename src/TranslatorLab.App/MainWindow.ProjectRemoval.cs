@@ -45,7 +45,7 @@ public partial class MainWindow
                 Title = UiText(clear ? "删除此游戏的本机译文？" : "从列表中移除此游戏？"),
                 Content = new TextBlock
                 {
-                    Text = project.DisplayName + "\n" + project.ExecutablePath + "\n\n" +
+                    Text = project.Title + "\n" + project.ExecutablePath + "\n\n" +
                         UiText(clear
                             ? "将永久删除此安装各版本、所有语言的本机译文（含校订）、历史候选、修复备份和翻译记录。项目仍留在列表中。"
                             : "没有找到本机译文。将移除此项目，重新添加时从空白译库开始。") +
@@ -74,7 +74,7 @@ public partial class MainWindow
             await RefreshAfterProjectRemovalAsync(project.Id, clear);
             _projectStoreStatusIsError = false;
             ProjectStoreStatusTextBlock.Text = UiText(clear
-                ? "已删除 {0} 的译文。再次点击可移除项目。" : "已从列表移除 {0}。", project.DisplayName);
+                ? "已删除 {0} 的译文。再次点击可移除项目。" : "已从列表移除 {0}。", project.Title);
             ProjectStoreStatusTextBlock.Visibility = Visibility.Visible;
             ToolTipService.SetToolTip(ProjectStoreStatusTextBlock, ProjectStoreStatusTextBlock.Text);
         }

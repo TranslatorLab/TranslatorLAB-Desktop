@@ -78,6 +78,7 @@ public partial class MainWindow
             _liveAttachmentTask = null;
             _liveAttachmentCancellation = null;
             cancellation.Dispose();
+            if (failure == null) _ = ReadAttachedTitleAsync(runtime, generation);
             UpdateStatus(failure ?? UiText(runtime.SessionMode == TranslationSessionMode.OfflineOnly
                 ? runtime.OfflineTranslationEnabled ? "游戏已退出，离线翻译继续进行。"
                     : "离线翻译已暂停；已有译文保留，可恢复或启动游戏。"

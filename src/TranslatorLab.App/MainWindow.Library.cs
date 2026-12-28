@@ -74,7 +74,7 @@ public partial class MainWindow
                 Title = UiText("游戏资料库"),
                 Content = new TextBlock
                 {
-                    Text = (_selectedProject?.DisplayName ?? "TranslatorLAB") + "\n" + path + "\n\n" +
+                    Text = (_selectedProject?.Title ?? "TranslatorLAB") + "\n" + path + "\n\n" +
                         UiText("首次翻译时自动导入已有译文。游戏运行副本和本地存档会占用额外空间，请勿删除运行目录。"),
                     TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true
                 },

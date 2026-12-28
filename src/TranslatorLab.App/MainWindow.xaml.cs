@@ -461,6 +461,7 @@ public partial class MainWindow : Window
         _uiState = RuntimeUiState.Running;
         AttachChapterOverlay(attachedRuntime);
         AttachDlss5Notifications(attachedRuntime, generation);
+        _ = ReadAttachedTitleAsync(attachedRuntime, generation);
     }
 
     private async Task StartSessionAsync(bool offline, TranslatorLab.Adapters.ITextAdapter? adapter=null)
@@ -514,7 +515,7 @@ public partial class MainWindow : Window
 
             ClearPendingRuntimeUi();
             _runningProjectId = _selectedProject.Id;
-            _runningProjectName = _selectedProject.DisplayName;
+            _runningProjectName = _selectedProject.Title;
             ResetTranslationProgress();
             _runningLanguageSummary = SelectedLabel(SourceLanguageComboBox, "英语")
                 + " → " + SelectedLabel(TargetLanguageComboBox, "简体中文");
@@ -1009,7 +1010,7 @@ public partial class MainWindow : Window
             return;
         }
 
-        GameNameTextBlock.Text = _selectedProject?.DisplayName ?? UiText("选择一个游戏项目");
+        GameNameTextBlock.Text = _selectedProject?.Title ?? UiText("选择一个游戏项目");
         if (_removalRunningId != _runningProjectId) RefreshRemovalButtons();
         LanguageSummaryTextBlock.Text = _runningLanguageSummary ?? (SelectedLabel(SourceLanguageComboBox, "英语")
                                         + " → "
@@ -1033,7 +1034,7 @@ public partial class MainWindow : Window
             ? UiText("界面预览 · 示例记录")
             : _runningProjectName is not null
                 ? state + " · " + _runningProjectName
-                : _selectedProject is not null ? state + " · " + _selectedProject.DisplayName : UiText("先添加一个游戏项目");
+                : _selectedProject is not null ? state + " · " + _selectedProject.Title : UiText("先添加一个游戏项目");
         LaunchButton.IsEnabled = _selectedProject is not null && !_closingRequested && _setupCancellation is null
             && (_uiState == RuntimeUiState.Idle || _uiState == RuntimeUiState.Running
                 && _runtime?.SessionMode == TranslationSessionMode.OfflineOnly

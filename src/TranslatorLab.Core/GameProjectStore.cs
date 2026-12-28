@@ -9,6 +9,7 @@ internal sealed record GameProject
     public string Id { get; init; } = string.Empty;
     public string ExecutablePath { get; init; } = string.Empty;
     public string DisplayName { get; init; } = string.Empty;
+    internal string Title => GameProjectTitle.ForDisplay(this);
     public string SourceLanguage { get; init; } = string.Empty;
     public string TargetLanguage { get; init; } = string.Empty;
     public DateTimeOffset LastOpened { get; init; }

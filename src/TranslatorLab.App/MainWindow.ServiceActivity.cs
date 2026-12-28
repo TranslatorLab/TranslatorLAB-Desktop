@@ -129,7 +129,7 @@ public partial class MainWindow
     private void UpdateCurrentWorkAndServices()
     {
         if (!_componentsReady || !_serviceReady || _windowClosed) return;
-        ServiceProjectTextBlock.Text = _selectedProject?.DisplayName ?? UiText("选择一个游戏项目");
+        ServiceProjectTextBlock.Text = _selectedProject?.Title ?? UiText("选择一个游戏项目");
         var snapshot = _runtime?.ActivitySnapshot;
         var offlineSnapshot = _runtime?.OfflineProgressSnapshot;
         var offlineOnly = _runtime?.SessionMode == TranslationSessionMode.OfflineOnly;

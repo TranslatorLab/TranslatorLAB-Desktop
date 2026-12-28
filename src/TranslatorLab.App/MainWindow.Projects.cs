@@ -111,6 +111,7 @@ public partial class MainWindow
         UpdateWorkspaceLayout();
         if (initial is not null)
         {
+            if (!_previewMode) TryQueueUi(() => _ = ReadProjectTitlesAsync(_projects));
             var projectId = initial.Id;
             var generation = _projectSelectionGeneration;
             // This runs after construction, when the activity reader and its
@@ -150,10 +151,10 @@ public partial class MainWindow
         var query = ProjectSearchTextBox.Text.Trim();
         var visible = _projects
             .Where(project => query.Length == 0
-                              || project.DisplayName.Contains(query, StringComparison.OrdinalIgnoreCase)
+                              || project.Title.Contains(query, StringComparison.OrdinalIgnoreCase)
                               || project.ExecutablePath.Contains(query, StringComparison.OrdinalIgnoreCase))
             .OrderByDescending(project => project.LastOpened)
-            .ThenBy(project => project.DisplayName, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(project => project.Title, StringComparer.OrdinalIgnoreCase)
             .Select(GetProjectViewItem)
             .ToList();
         _suppressProjectSelection = true;
@@ -217,6 +218,7 @@ public partial class MainWindow
         var generation = ++_projectSelectionGeneration;
         RefreshProjectList();
         TrySaveProjects();
+        _ = ReadProjectTitlesAsync([selected]);
         await OpenSelectedProjectActivityAsync(selected, generation);
     }
 
@@ -236,7 +238,7 @@ public partial class MainWindow
             {
                 SelectProjectLanguage(SourceLanguageComboBox, project.SourceLanguage, "en");
                 SelectProjectLanguage(TargetLanguageComboBox, project.TargetLanguage, "zh-CN");
-                GameNameTextBlock.Text = project.DisplayName;
+                GameNameTextBlock.Text = project.Title;
             }
 
             DetectionTextBlock.Text = _previewMode
@@ -355,7 +357,7 @@ public partial class MainWindow
             if (!_projectsDirty && !_projectStoreStatusIsError)
             {
                 ProjectStoreStatusTextBlock.Text = (previousProjectIds.Contains(project.Id)
-                    ? "已切换到已有项目：" : "已添加并保存：") + project.DisplayName;
+                    ? "已切换到已有项目：" : "已添加并保存：") + _selectedProject.Title;
                 ProjectStoreStatusTextBlock.Visibility = Visibility.Visible;
                 ToolTipService.SetToolTip(ProjectStoreStatusTextBlock, ProjectStoreStatusTextBlock.Text);
             }
