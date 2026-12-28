@@ -15,6 +15,7 @@ public partial class MainWindow
             || _uiState is RuntimeUiState.Stopping or RuntimeUiState.Closing
             || _exportingLanguagePack && _languagePackExportProjectId == project.Id
             || !_projects.Any(p=>p.Id == project.Id)) return false;
+        if (offline && AllOfflineActive && _filteredQueue && !_queueIds.Contains(project.Id)) return false;
         if ((offline && _pausePending) || (_retryRuntime == null && project.Id == _retryProjectId)) return false;
         if (!offline) return _uiState == RuntimeUiState.Idle ||
             _uiState == RuntimeUiState.Running && _runtime?.SessionMode == TranslationSessionMode.OfflineOnly

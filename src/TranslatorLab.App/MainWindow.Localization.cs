@@ -161,6 +161,7 @@ public sealed partial class MainWindow
         RegisterUiTree(RootGrid, new HashSet<DependencyObject>());
         ApplyLocalizedBindings();
         RenderProjectLanguage();
+        if (_projectsInitialized) RefreshProjectList();
         RefreshRemovalButtons();
     }
 

@@ -406,6 +406,12 @@ public partial class MainWindow : Window
         try
         {
             var game = GameDetector.Detect(GamePathTextBox.Text);
+            if (_selectedProject is { } project &&
+                string.Equals(project.ExecutablePath, game.ExecutablePath, StringComparison.OrdinalIgnoreCase))
+            {
+                _projectEngines[project.Id] = ProjectEngineClassifier.FromKind(game.Engine);
+                RefreshProjectList();
+            }
             var engine = game.Engine switch
             {
                 GameEngineKind.RenPy => "Ren'Py",

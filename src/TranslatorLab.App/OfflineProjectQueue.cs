@@ -49,6 +49,7 @@ internal sealed class OfflineProjectQueue
     internal Func<long> Timestamp { get; init; } = () => Environment.TickCount64;
     internal Func<CancellationToken, Task> Poll { get; init; } = ct => Task.Delay(500, ct);
 
+    internal bool RestrictToInitialProjects { get; init; }
     private readonly object _gate = new();
     private RunState? _run;
     private readonly record struct Attempt(GameProject Project, bool Retry);
@@ -58,6 +59,7 @@ internal sealed class OfflineProjectQueue
         internal readonly LinkedList<Attempt> Pending = new();
         internal readonly Dictionary<string, LinkedListNode<Attempt>> ById = new(StringComparer.OrdinalIgnoreCase);
         internal readonly CancellationToken Stop = stop;
+        internal HashSet<string>? AllowedIds;
         internal string? ActiveId;
         internal bool Closed;
         internal int FirstTotal, RetryTotal, FirstStarted, RetryStarted;
@@ -79,6 +81,7 @@ internal sealed class OfflineProjectQueue
         {
             if (_run is not { Closed: false } run || run.Stop.IsCancellationRequested ||
                 string.IsNullOrWhiteSpace(project.Id) ||
+                (run.AllowedIds != null && !run.AllowedIds.Contains(project.Id)) ||
                 string.Equals(run.ActiveId, project.Id, StringComparison.OrdinalIgnoreCase)) return false;
             if (run.ById.TryGetValue(project.Id, out var node))
             {
@@ -100,6 +103,7 @@ internal sealed class OfflineProjectQueue
         var run = new RunState(stop);
         foreach (var project in projects.DistinctBy(p => p.Id, StringComparer.OrdinalIgnoreCase))
             run.Add(project, retry: false);
+        if (RestrictToInitialProjects) run.AllowedIds = new(run.ById.Keys, StringComparer.OrdinalIgnoreCase);
         lock (_gate)
         {
             if (_run != null) throw new InvalidOperationException("An offline queue is already running.");

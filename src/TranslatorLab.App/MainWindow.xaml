@@ -6,15 +6,21 @@
         <Grid.Resources>
             <DataTemplate x:Key="ProjectTemplate" x:DataType="local:GameProjectViewItem">
                 <Grid Padding="10,3,4,3" ColumnSpacing="5" ToolTipService.ToolTip="{x:Bind ToolTipText, Mode=OneWay}" AutomationProperties.Name="{x:Bind AccessibleName, Mode=OneWay}">
-                    <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
-                    <TextBlock Text="{x:Bind DisplayName, Mode=OneWay}" FontSize="14" MaxLines="1" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="62" /><ColumnDefinition Width="27" /></Grid.ColumnDefinitions>
+                    <TextBlock x:Name="ProjectName" Text="{x:Bind DisplayName, Mode=OneWay}" FontSize="14" MaxLines="1" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
                     <Grid Grid.Column="1" Width="14" Height="14" VerticalAlignment="Center" Visibility="{x:Bind IndicatorVisibility, Mode=OneWay}">
                         <ProgressRing Width="14" Height="14" MinWidth="0" MinHeight="0" IsActive="{x:Bind IsTranslating, Mode=OneWay}" IsIndeterminate="True" Visibility="{x:Bind ProgressVisibility, Mode=OneWay}" Foreground="{ThemeResource WorkspaceMuted}" IsTabStop="False" AutomationProperties.AccessibilityView="Raw" />
                         <FontIcon Glyph="&#xE769;" FontSize="12" Visibility="{x:Bind PauseVisibility, Mode=OneWay}" Foreground="{ThemeResource WorkspaceMuted}" AutomationProperties.AccessibilityView="Raw" />
                         <FontIcon Glyph="&#x25A0;" FontFamily="Segoe UI" FontSize="9" Visibility="{x:Bind StopVisibility, Mode=OneWay}" Foreground="{ThemeResource WorkspaceMuted}" AutomationProperties.AccessibilityView="Raw" />
                         <Ellipse Width="7" Height="7" Fill="#3B82F6" Visibility="{x:Bind CompletedVisibility, Mode=OneWay}" AutomationProperties.AccessibilityView="Raw" />
                     </Grid>
-                    <Button Grid.Column="2" Style="{StaticResource QuietButton}" Padding="0" Width="27" Height="27" MinHeight="0" MinWidth="0"
+                    <Border x:Name="EngineBadge" Grid.Column="2" HorizontalAlignment="Right" VerticalAlignment="Center"
+                            Width="62" MinHeight="21" Padding="2,1" CornerRadius="4"
+                            Background="{x:Bind EngineBackground, Mode=OneWay}" ToolTipService.ToolTip="{x:Bind EngineDescription, Mode=OneWay}">
+                        <TextBlock Text="{x:Bind EngineLabel, Mode=OneWay}" Foreground="White" FontSize="12" FontWeight="SemiBold"
+                                   TextAlignment="Center" VerticalAlignment="Center" MaxLines="1" TextTrimming="CharacterEllipsis"/>
+                    </Border>
+                    <Button Grid.Column="3" Style="{StaticResource QuietButton}" Padding="0" Width="27" Height="27" MinHeight="0" MinWidth="0"
                         Click="RemoveGameClicked" IsEnabled="{x:Bind CanRemove, Mode=OneWay}" VerticalAlignment="Center"
                         ToolTipService.ToolTip="{x:Bind RemoveHint, Mode=OneWay}" AutomationProperties.Name="{x:Bind RemoveHint, Mode=OneWay}">
                         <FontIcon Glyph="&#xE74D;" FontSize="14" Foreground="{ThemeResource WorkspaceMuted}" />
@@ -125,10 +131,11 @@
                     </Button>
                     <StackPanel Grid.Row="2" Spacing="6" Margin="0,0,0,8">
                         <Button x:Name="AllOfflineButton" Style="{StaticResource QuietButton}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Click="AllOfflineClicked">
-                            <StackPanel Orientation="Horizontal" Spacing="12">
+                            <Grid ColumnSpacing="12">
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
                                 <FontIcon x:Name="AllOfflineIcon" Glyph="&#xE8B7;" FontSize="14" />
-                                <TextBlock x:Name="AllOfflineButtonText" Text="全部离线翻译" />
-                            </StackPanel>
+                                <TextBlock Grid.Column="1" x:Name="AllOfflineButtonText" Text="全部离线翻译" TextTrimming="CharacterEllipsis" />
+                            </Grid>
                         </Button>
                         <Button x:Name="AllOfflineDetails" Visibility="Collapsed" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Click="AllOfflineDetailsClicked" ToolTipService.ToolTip="查看离线队列详情">
                             <Grid ColumnSpacing="5">
@@ -137,11 +144,28 @@
                                 <FontIcon Grid.Column="1" Glyph="&#xE76C;" FontSize="11" />
                             </Grid>
                         </Button>
-                        <StackPanel Spacing="12" Margin="10,6,10,0">
+                        <StackPanel Spacing="7" Margin="10,6,10,0">
                         <TextBox x:Name="ProjectSearchTextBox" PlaceholderText="搜索项目" TextChanged="ProjectSearchChanged" AutomationProperties.Name="搜索游戏项目" />
-                        <TextBlock Text="最近" Style="{StaticResource Description}" />
+                        <Grid ColumnSpacing="4">
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                            <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                <TextBlock Text="最近" Style="{StaticResource Description}" />
+                                <TextBlock x:Name="RecentProjectCount" Style="{StaticResource Description}" />
+                            </StackPanel>
+                            <Button x:Name="EngineFilterButton" Grid.Column="1" HorizontalAlignment="Right" Padding="8,3" MinHeight="28"
+                                    Click="OpenEngineFilter" AutomationProperties.Name="按游戏引擎筛选">
+                                <Grid ColumnSpacing="6">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                    <Ellipse x:Name="EngineFilterDot" Width="9" Height="9" Visibility="Collapsed"/>
+                                    <TextBlock x:Name="EngineFilterLabel" Grid.Column="1" Text="全部引擎" FontSize="13" TextTrimming="CharacterEllipsis"/>
+                                    <FontIcon Grid.Column="2" Glyph="&#xE70D;" FontSize="10" VerticalAlignment="Center"/>
+                                </Grid>
+                            </Button>
+                        </Grid>
                         </StackPanel>
                     </StackPanel>
+                    <TextBlock x:Name="EmptyEngineList" Grid.Row="3" Text="没有匹配的项目" Visibility="Collapsed"
+                               Style="{StaticResource Description}" HorizontalAlignment="Center" VerticalAlignment="Top" Margin="8,18,8,0" />
                     <ListView x:Name="ProjectList" Grid.Row="3" ItemTemplate="{StaticResource ProjectTemplate}" SelectionChanged="ProjectSelectionChanged"
                               ContextRequested="ProjectContextRequested" SelectionMode="Single" HorizontalContentAlignment="Stretch" ScrollViewer.HorizontalScrollBarVisibility="Disabled" AutomationProperties.Name="游戏项目列表">
                         <ListView.ItemContainerStyle><Style TargetType="ListViewItem">

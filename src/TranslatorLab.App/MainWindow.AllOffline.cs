@@ -18,6 +18,7 @@ public partial class MainWindow
     private int _queuedNumber, _queuedTotal;
     private OfflineQueueReport? _queueReport;
     private bool _manualQueue;
+    private bool _filteredQueue;
     private bool _manuallyPaused;
     // Keep the device reserved through disposal, including late startup and
     // the timeout path where the queue has already advanced to the next game.
@@ -30,11 +31,22 @@ public partial class MainWindow
     {
         if (AllOfflineButton == null) return;
         var stopping = _allOfflineCancellation?.IsCancellationRequested == true;
-        AllOfflineButton.IsEnabled = !_closingRequested && !stopping;
-        AllOfflineButtonText.Text = UiText(stopping ? "正在停止…" : AllOfflineActive ? "停止全部" : "全部离线翻译");
+        var filter = ListFilter;
+        var visible = _visibleProjectItems.Count;
+        var loading = filter.Engine.HasValue && IdentifyingEngines;
+        var canStart = !loading && !filter.LabelOnly && visible > 0;
+        AllOfflineButton.IsEnabled = !_closingRequested && !stopping && (AllOfflineActive || canStart);
+        AllOfflineButtonText.Text = stopping ? UiText("正在停止…") : AllOfflineActive ? UiText("停止全部")
+            : filter.LabelOnly ? UiText("暂不支持离线翻译")
+            : loading ? UiText("正在识别引擎…")
+            : filter.Engine.HasValue ? UiText("离线翻译 {0} · {1}", EngineName(filter.Engine), visible)
+            : filter.Scoped ? UiText("离线翻译筛选结果 · {0}", visible)
+            : UiText("全部离线翻译");
         AllOfflineIcon.Glyph = AllOfflineActive ? "\uE71A" : "\uE8B7";
-        var hint = UiText(AllOfflineActive ? "停止全部离线翻译，保留已有译文。"
-            : "依次扫描已添加的游戏，跳过已有译文，最后重试未完成项目一次。不会启动游戏。");
+        var hint = AllOfflineActive ? UiText("停止全部离线翻译，保留已有译文。")
+            : filter.LabelOnly ? UiText("仅识别游戏引擎，当前不支持该引擎的离线翻译。")
+            : filter.Scoped ? UiText("仅翻译列表中的 {0} 个项目，启动后切换筛选不会改变队列。", visible)
+            : UiText("依次扫描已添加的游戏，跳过已有译文，最后重试未完成项目一次。不会启动游戏。");
         AutomationProperties.SetName(AllOfflineButton, AllOfflineButtonText.Text);
         ToolTipService.SetToolTip(AllOfflineButton, hint);
     }
@@ -58,16 +70,19 @@ public partial class MainWindow
         }
         if (_projects.Count == 0) { UpdateStatus(UiText("先添加一个游戏项目")); return; }
         if (!CommitSelectedProjectSettings()) return;
-        // Snapshot all registered projects, independent of filtering and list selection.
-        var projects = _projects.OrderByDescending(p => p.LastOpened)
-            .ThenBy(p => p.Title, StringComparer.OrdinalIgnoreCase).ToArray();
-        await StartQueueAsync(projects,manual:false);
+        // Search and engine selection share a single snapshot with the visible list.
+        var filter = ListFilter;
+        if (filter.LabelOnly || filter.Engine.HasValue && IdentifyingEngines) return;
+        var projects = filter.Select(_projects, _projectEngines);
+        if (projects.Length == 0) { UpdateStatus(UiText("没有匹配的项目")); return; }
+        await StartQueueAsync(projects, manual: false, filtered: filter.Scoped);
     }
 
-    private async Task StartQueueAsync(GameProject[] projects, bool manual)
+    private async Task StartQueueAsync(GameProject[] projects, bool manual, bool filtered = false)
     {
-        if (AllOfflineActive || _closingRequested || _windowClosed) return;
+        if (projects.Length == 0 || AllOfflineActive || _closingRequested || _windowClosed) return;
         _manualQueue = manual;
+        _filteredQueue = filtered;
         _manuallyPaused = false;
         _queueSummary.Reset(projects);
         _queueIds.Clear();
@@ -79,6 +94,7 @@ public partial class MainWindow
             WorkspaceViews.SelectedItem = QueueGroupsTab;
         }
         _allOfflineTask = RunAllOfflineAsync(projects, _allOfflineCancellation);
+        SyncCommandBarSettings();
         await _allOfflineTask;
     }
 
@@ -107,6 +123,7 @@ public partial class MainWindow
             RefreshRemovalButtons();
             _offlineQueue = new OfflineProjectQueue
             {
+                RestrictToInitialProjects = _filteredQueue,
                 PausedByUser = () => _manuallyPaused,
                 ActiveChapterRetry = project => string.Equals(_retryProjectId, project.Id,
                     StringComparison.OrdinalIgnoreCase) ? _chapterRetryTask : null,
@@ -134,6 +151,7 @@ public partial class MainWindow
             _allOfflineTask = null;
             stop.Dispose();
             _offlineQueue = null;
+            _filteredQueue = false;
             _queueReport = null;
             _queuedProject = null;
             _queuedSession = null;

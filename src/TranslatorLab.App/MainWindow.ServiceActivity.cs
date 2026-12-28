@@ -68,7 +68,7 @@ public partial class MainWindow
     private void UpdateServicePanelLayout()
     {
         if (!_componentsReady || ServiceOverlay is null) return;
-        var available = Math.Max(0, RootGrid.ActualWidth - (_sidebarExpanded ? 242 : 0));
+        var available = Math.Max(0, RootGrid.ActualWidth - (_sidebarExpanded ? SidebarWidth : 0));
         var docked = _servicePanelOpen && available >= 1040;
         ServiceColumn.Width = new GridLength(docked ? 390 : 0);
         Grid.SetColumn(ServiceOverlay, docked ? 2 : 1);

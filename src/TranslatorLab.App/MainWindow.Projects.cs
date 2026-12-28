@@ -105,13 +105,23 @@ public partial class MainWindow
             }
         }
 
+        if (_previewMode)
+        {
+            _projectEngines[_projects[0].Id] = ProjectEngine.RenPy;
+            _projectEngines[_projects[1].Id] = ProjectEngine.RpgMaker;
+            _projectEngines[_projects[2].Id] = ProjectEngine.Unity;
+        }
         var initial = _projects.OrderByDescending(project => project.LastOpened).FirstOrDefault();
         ApplyProjectSelection(initial);
         RefreshProjectList();
         UpdateWorkspaceLayout();
         if (initial is not null)
         {
-            if (!_previewMode) TryQueueUi(() => _ = ReadProjectTitlesAsync(_projects));
+            if (!_previewMode)
+            {
+                _ = ReadProjectEnginesAsync(_projects);
+                TryQueueUi(() => _ = ReadProjectTitlesAsync(_projects));
+            }
             var projectId = initial.Id;
             var generation = _projectSelectionGeneration;
             // This runs after construction, when the activity reader and its
@@ -146,15 +156,10 @@ public partial class MainWindow
         {
             _projectViewItems.Remove(removedId);
             _projectIndicators.Remove(removedId);
+            _projectEngines.Remove(removedId);
         }
 
-        var query = ProjectSearchTextBox.Text.Trim();
-        var visible = _projects
-            .Where(project => query.Length == 0
-                              || project.Title.Contains(query, StringComparison.OrdinalIgnoreCase)
-                              || project.ExecutablePath.Contains(query, StringComparison.OrdinalIgnoreCase))
-            .OrderByDescending(project => project.LastOpened)
-            .ThenBy(project => project.Title, StringComparer.OrdinalIgnoreCase)
+        var visible = ListFilter.Select(_projects, _projectEngines)
             .Select(GetProjectViewItem)
             .ToList();
         _suppressProjectSelection = true;
@@ -184,6 +189,7 @@ public partial class MainWindow
         {
             _suppressProjectSelection = false;
         }
+        SyncEngineFilter();
     }
 
     private async void ProjectSelectionChanged(object sender, SelectionChangedEventArgs eventArgs)
@@ -333,7 +339,10 @@ public partial class MainWindow
                 ProjectLanguageProbe.NewSource(defaults),
                 defaults?.TargetLanguage ?? SelectedTag(TargetLanguageComboBox, "zh-CN"));
             _projectsDirty = true;
+            _engineFilter = null;
             ProjectSearchTextBox.Text = string.Empty;
+            _projectEngines.Remove(project.Id);
+            _ = ReadProjectEnginesAsync([project]);
             await SelectProjectAsync(project);
             if (_windowClosed || _closingRequested || _selectedProject?.Id != project.Id)
             {
@@ -475,7 +484,7 @@ public partial class MainWindow
 
     private void ApplySidebarVisibility()
     {
-        SidebarColumn.Width = new GridLength(_sidebarExpanded ? 242 : 0);
+        SidebarColumn.Width = new GridLength(_sidebarExpanded ? SidebarWidth : 0);
         SidebarPanel.Visibility = _sidebarExpanded ? Visibility.Visible : Visibility.Collapsed;
         ExpandSidebarButton.Visibility = _sidebarExpanded ? Visibility.Collapsed : Visibility.Visible;
         UpdateSettingsOverlayWidth();

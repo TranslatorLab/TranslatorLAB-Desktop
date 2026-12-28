@@ -1,6 +1,7 @@
 using System.Collections.ObjectModel;
 using System.ComponentModel;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Media;
 
 namespace TranslatorLab.App;
 
@@ -24,9 +25,25 @@ public sealed class GameProjectViewItem : INotifyPropertyChanged
 
     internal GameProject Project => _project;
     public string DisplayName => _project.Title;
+    public string EngineLabel { get; private set; } = "…";
+    public string EngineDescription { get; private set; } = "";
+    public SolidColorBrush? EngineBackground { get; private set; }
+
+    internal void UpdateEngine(string label, string description, SolidColorBrush brush)
+    {
+        if (EngineLabel == label && EngineDescription == description && EngineBackground == brush) return;
+        EngineLabel = label;
+        EngineDescription = description;
+        EngineBackground = brush;
+        Notify(nameof(EngineLabel));
+        Notify(nameof(EngineDescription));
+        Notify(nameof(EngineBackground));
+        Notify(nameof(AccessibleName));
+        Notify(nameof(ToolTipText));
+    }
     public string Subtitle => DescribeLanguage(_project.SourceLanguage) + " → " + DescribeLanguage(_project.TargetLanguage);
-    public string ToolTipText => DisplayName + "\n" + _project.ExecutablePath + "\n" + Subtitle + "\n" + StatusText;
-    public string AccessibleName => DisplayName + "，" + StatusText;
+    public string ToolTipText => DisplayName + " · " + EngineDescription + "\n" + _project.ExecutablePath + "\n" + Subtitle + "\n" + StatusText;
+    public string AccessibleName => DisplayName + "，" + EngineDescription + "，" + StatusText;
     public bool IsTranslating => _indicatorState == ProjectIndicatorState.Translating;
     public bool CanRemove { get; private set; }
     public string RemoveHint { get; private set; } = "";
@@ -153,6 +170,7 @@ public partial class MainWindow
         {
             item.UpdateProject(project);
         }
+        UpdateEngineBadge(item);
         item.UpdateIndicator(_projectIndicators.GetValueOrDefault(project.Id, ProjectIndicatorState.Ready));
         UpdateRemovalButton(item);
         return item;
