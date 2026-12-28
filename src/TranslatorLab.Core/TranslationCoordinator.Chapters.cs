@@ -172,7 +172,7 @@ internal sealed partial class TranslationCoordinator
 
     private sealed record ChapterLine(CatalogEntry Entry, string Source, ProtectedText Protected,
         string Masked, List<(string Id, string Token)> Markers, List<GameNameTerm>? Names,
-        (string Open, string Close)? WholeStyle);
+        (string Open, string Close)? WholeStyle, bool NumberedLabel = false);
 
     private static readonly Regex ChapterTag = new(@"\[V[0-9]{3,7}\]", RegexOptions.CultureInvariant);
 
@@ -237,12 +237,15 @@ internal sealed partial class TranslationCoordinator
     {
         int serial = 0;
         bool localStory = story && CanReuseLocalRows && NativeSourceLanguageHint is "" or "en";
+        var plainSeries = localStory && _cache.UsesRpgMakerTextSyntax ? PlainRpgSeries(chapter) : null;
         var terms = story ? ResolveChapterSpeakers(chapter) : ChoiceNameTerms(chapter);
         var namePattern = terms == null ? null : string.Join("|",terms.Keys.OrderByDescending(x=>x.Length).Select(Regex.Escape));
         return chapter.Select(e =>
         {
             var source = TextIdentity.Canonicalize(e.Text);
             var p = RenPyTextProtector.Protect(source, _cache.UsesRpgMakerTextSyntax, renPySyntax: _cache.UsesRenPySyntax);
+            if (localStory && e.Kind == "dialogue" && NumberedRpgLabel(e, source, p, plainSeries, ref serial) is { } label)
+                return label;
             var tags = new List<(string Id, string Token)>();
             // RPG Maker can split bracketed narration across message commands.
             // Escape only the literal delimiters left by the syntax protector.
@@ -322,6 +325,8 @@ internal sealed partial class TranslationCoordinator
             return row.Markers[pos++].Token;
         });
         if (pos != row.Markers.Count) throw BadLine();
+        if (row.NumberedLabel && !(row.WholeStyle == null ? ValidRpgQuestionBody(row, value)
+            : ValidRpgLabelBody(row.Masked, unmasked))) throw BadLine();
         if (row.WholeStyle is { } pair)
         {
             // Only the prevalidated name substitutions belong inside this pair.

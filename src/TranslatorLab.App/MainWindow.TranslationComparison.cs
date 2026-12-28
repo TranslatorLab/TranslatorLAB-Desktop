@@ -229,15 +229,7 @@ public partial class MainWindow
                 int index = 0;
                 foreach (var line in data.Items)
                 {
-                    var status = line.IsCorrected ? UiText("已校对") : UiText(line.Status switch
-                    {
-                        TranslationDetailStatus.Active => "翻译中",
-                        TranslationDetailStatus.Completed => "已完成",
-                        TranslationDetailStatus.Cached => "已载入",
-                        TranslationDetailStatus.Failed => "翻译失败",
-                        TranslationDetailStatus.Native => "原文可用",
-                        _ => "待翻译"
-                    });
+                    var status = UiText(UiStrings.DetailLineStatus(line));
                     var row = new ComparisonRow(line.Position.ToString(), line.Source,
                         line.Status == TranslationDetailStatus.Native ? line.Source :
                         string.IsNullOrEmpty(line.Translation) ? "—" : line.Translation, status)

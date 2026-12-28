@@ -3,7 +3,7 @@ using System.Text.Json.Serialization;
 namespace TranslatorLab.App;
 
 internal enum TranslationLineGroup { Names, Interface, Choices, Other, StoryLines }
-internal enum TranslationDetailStatus { Pending, Active, Completed, Cached, Failed, Native }
+internal enum TranslationDetailStatus { Pending, Active, Completed, Cached, Failed, Native, ChapterNotSaved }
 
 internal sealed record TranslationLineDetail(int Position, string Kind,
     [property:JsonIgnore] string Source, [property:JsonIgnore] string Translation, TranslationDetailStatus Status)

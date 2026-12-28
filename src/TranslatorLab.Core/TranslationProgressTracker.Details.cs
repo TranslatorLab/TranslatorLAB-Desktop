@@ -181,7 +181,13 @@ internal sealed partial class TranslationProgressTracker
             var status = entry.Native ? TranslationDetailStatus.Native
                 : entry.GroupDone ? entry.GroupCached ? TranslationDetailStatus.Cached : TranslationDetailStatus.Completed
                 : active ? TranslationDetailStatus.Active
-                : failed ? TranslationDetailStatus.Failed : TranslationDetailStatus.Pending;
+                : !failed ? TranslationDetailStatus.Pending
+                // Chapter validation rejects a batch. Its unresolved rows do
+                // not each have a reported translation error. The flat list
+                // may refer to a later occurrence of the same identity.
+                : chapter != 0 || entry.FirstChapter?.Failed == true
+                    || entry.OtherOccurrences?.Exists(static c => c.Failed) == true
+                    ? TranslationDetailStatus.ChapterNotSaved : TranslationDetailStatus.Failed;
             var item = new TranslationLineDetail(position,entry.Kind,entry.Source,entry.Native ? entry.Source : entry.Translation,status)
             {
                 CanCorrect = !entry.Permanent && !entry.Native && !entry.Curated && corrections.Supported &&

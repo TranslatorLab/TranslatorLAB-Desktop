@@ -1102,6 +1102,94 @@ def _aside_row_valid(text, boundaries):
     return not re.search(r'[()（）]',text) and bool(re.search(r'[\u3400-\u9fff]',text))
 
 
+# Restrict the decoder only on neighbouring rows with strong evidence.
+# Ordinary contractions, names, UI fields and embedded slots remain free.
+# Normalize segmented Japanese sounds in the model input only. No lexical
+# substitutions. Reject unsupported syllables instead of guessing a reading.
+_KANA_ROW={'':'あいうえお','k':'かきくけこ','g':'がぎぐげご','s':'さしすせそ',
+           'z':'ざじずぜぞ','t':'たちつてと','d':'だぢづでど','n':'なにぬねの',
+           'h':'はひふへほ','b':'ばびぶべぼ','p':'ぱぴぷぺぽ','m':'まみむめも',
+           'r':'らりるれろ','y':'や ゆ よ','w':'わ   を'}
+
+
+def _kana_reading(text):
+    s=text.strip().lower()
+    if not s.startswith(('...','…')) or not s.endswith(('...','…')):return ''
+    parts=re.split(r'\.{3,}|…+',s)[1:-1]
+    if not 4<=len(parts)<=16 or len(set(parts))<3:return ''
+    result=''
+    for p in parts:
+        sound=p.removesuffix('n')
+        if not sound or sound[-1] not in 'aiueo':return ''
+        sound={'fu':'hu','ji':'zi','shi':'si','chi':'ti','tsu':'tu'}.get(sound,sound)
+        stem=sound[:-1]
+        vowel='aiueo'.index(sound[-1])
+        stem={'sh':'sy','ch':'ty','j':'zy'}.get(stem,stem)
+        if len(stem)==2 and stem[1]=='y' and stem[0] in 'kgstznhbpmr' and vowel in (0,2,4):
+            kana=_KANA_ROW[stem[0]][1]+'ゃ ゅ ょ'[vowel]
+        elif stem in _KANA_ROW:
+            kana=_KANA_ROW[stem][vowel]
+            if kana==' ':return ''
+        else:return ''
+        result+=kana+('ん' if p.endswith('n') else '')
+    return result
+
+
+def _mora_prompt(source,missing):
+    # The numbered output request is the final block, after any cached
+    # context. Never rewrite that context, the original rows or slot IDs.
+    parts=source.rsplit('\n',len(missing))
+    for i,kind in _phonetic_dialogue_rows(missing).items():
+        if kind!='mora':continue
+        prefix,bar,row=parts[i+1].partition('|')
+        if not bar or row!=missing[i]:continue
+        body=row.split('[',1)[0]
+        # A very short utterance ending in a detached long vowel can
+        # have multiple incompatible readings. Keep the separated sounds
+        # for phonetic rendering rather than inventing a kanji sense.
+        sounds=re.split(r'\.{3,}|…+',body.strip())[1:-1]
+        if len(sounds)<=4 and sounds and sounds[-1].lower() in ('a','i','u','e','o'):continue
+        reading=_kana_reading(body)
+        if reading:parts[i+1]=prefix+'|……'+reading+'……'+row[len(body.rstrip()):]
+    return '\n'.join(parts)
+
+
+
+def _phonetic_dialogue_rows(texts):
+    candidates={}
+    for i,src in enumerate(texts):
+        if not 12<=len(src)<=160 or not any(c in src for c in ("'",'’','...','…')):continue
+        first=_CHAPTER_TAG.search(src)
+        if first:
+            if _CHAPTER_TAG.sub('',src[first.start():]).strip():continue
+            src=src[:first.start()]
+        s=src.strip().replace('’',"'").lower()
+        if s.count("'")>=2 and re.fullmatch(r"[a-z'. …!?-]+",s):
+            words=re.findall(r"[a-z]+(?:'[a-z]+)+",s)
+            # Ignore possessives and common contractions before checking
+            # for unusual consonant clusters in invented syllables.
+            words=[w for w in words if not re.search(r"(?:n't|'s|'m|'d|'re|'ve|'ll)$",w)]
+            if (len(set(words))>=2 and not re.search(r"['’][A-Z]",src)
+                    and re.search(r'[bcdfghjklmnpqrstvwxz]{3}',s.replace("'",""))):
+                candidates[i]='chant'
+        elif _kana_reading(s):candidates[i]='mora'
+    return {i:kind for i,kind in candidates.items()
+            if candidates.get(i-1)==kind or candidates.get(i+1)==kind}
+
+
+
+def _slot_caption_question(text):
+    # Masked, numbered menu captions embedded in a confirmation prompt.
+    # Limit this rule to label words. A pair of name slots enclosing a
+    # person's name, an acronym or a number must not require Chinese text.
+    spans=_CHAPTER_TAG.split(text)
+    return (3<=len(spans)<=6 and spans[-1]=='?' and
+            re.fullmatch(r"(?i)(?:do|would|will|can|should|are|did) [a-z' ]+ ",spans[0]) is not None
+            and all(re.fullmatch(r'[A-Z][a-z]+(?:[ -][A-Za-z]+){0,4}',s) for s in spans[1:-1])
+            and any(re.search(r'(?i)\b(?:event|chapter|version|mission|level|quest|scene|stage|item|skill|game|episode)\b',s)
+                    for s in spans[1:-1]))
+
+
 def chapter_grammar(texts, bounded=False, refs=None, chinese=False, speaker_rows=None, ui_rows=None, dialogue=False, continued=None, source_language='auto'):
     # A single deterministic path for the IDs. Do not generate alternatives
     # over all possible rows or repeat an unbounded "ID | any contents" rule.
@@ -1109,6 +1197,8 @@ def chapter_grammar(texts, bounded=False, refs=None, chinese=False, speaker_rows
     rows = []
     marked=set()
     plain_rules=False
+    phonetic=(_phonetic_dialogue_rows(texts) if chinese and dialogue
+              and source_language in ('en','auto','ja') else {})
     aside_limit=0
     def span(part,required=False):
         if not bounded or len(part)>300:
@@ -1122,7 +1212,21 @@ def chapter_grammar(texts, bounded=False, refs=None, chinese=False, speaker_rows
             continue
         pieces = ['"'+prefix+'"']
         tags = _CHAPTER_TAG.findall(src)
-        if continued and i-1 in continued:
+        if (chinese and dialogue and source_language in ('auto','en') and 2<=len(tags)<=5
+                and _slot_caption_question(src)):
+            pieces.extend(('han','question','"'+tags[0]+'"'))
+            for tag in tags[1:]:
+                pieces.extend(('caption','"'+tag+'"'))
+            pieces.append('[?？]?')
+            marked.update(('han','caption'))
+        elif i-1 in phonetic:
+            # Keep terminal masks exactly where they are. Require Chinese
+            # text without permitting the model to copy the Latin syllables.
+            kind=phonetic[i-1]
+            pieces.append(kind)
+            pieces.extend('"'+tag+'"' for tag in tags)
+            marked.update((kind,'han'))
+        elif continued and i-1 in continued:
             # One thought spans several rows. A premature close can move
             # later speech into the last row, leaving just a parenthesis.
             opening,closing=continued[i-1]
@@ -1362,6 +1466,15 @@ def chapter_grammar(texts, bounded=False, refs=None, chinese=False, speaker_rows
                 grammar+=rule+' ::= [ ]? "'+pronoun+'" ("刚才" | "剛才")? caught\n'
     if marked.intersection(("han","voice","aside","connector")):
         grammar+=r'han ::= [\u3400-\u9fff]'+'\n'
+    if 'caption' in marked:
+        grammar+='caption ::= han{1,10}\nquestion ::= han{1,28}\n'
+    if 'chant' in marked or 'mora' in marked:
+        grammar+=r'soundstop ::= "……" | "..." | "…"'+'\n'
+        grammar+=r'soundtail ::= [\u3400-\u9fff·・…，。！？、,.!? -]'+'\n'
+        grammar+='sound1 ::= soundtail\n'
+        grammar+=''.join('sound%d ::= soundtail sound%d?\n'%(k,k-1) for k in range(2,49))
+        if 'chant' in marked:grammar+='chant ::= soundstop? han han han sound48?\n'
+        if 'mora' in marked:grammar+='mora ::= soundstop? han sound24?\n'
     if 'connector' in marked:
         grammar+='connector ::= [ ]? han han? han? han? [ ]?\n'
     if marked.intersection(('aside','asidehead','sentence','pauseintro','splitthought')):
@@ -1475,6 +1588,19 @@ def chapter_request(texts, target, terms='', repair=(), known=None):
                 +'\n'.join('%03d|%s'%(i,t) for i,t in enumerate(pending,1)))
     direction = _story_hint(target) + LANGUAGES[target] + '：'
     return direction+'\n'+'\n'.join('%03d|%s' % (i+1,t) for i,t in enumerate(texts))
+
+def _absorbed_dialogue(src, value):
+    # A fixed closing slot can end up *after* several later utterances.
+    # Such a jump need not be a uniform one-line offset.
+    if len(value)<len(src)+30 or not _CHAPTER_TAG.search(src):return False
+    plain=_CHAPTER_TAG.sub('',src).strip()
+    body=_CHAPTER_TAG.sub('',value).strip()
+    if (not 12<=len(plain)<=160 or not re.fullmatch(r'[\x20-\x7e…’“”♡♥♪]+',plain)
+            or len(re.findall('[A-Za-z]{2,}',plain))<4
+            or len(re.findall(r'[\u3400-\u9fff]',body))<12):return False
+    def stops(s):return len(re.findall(r'(?:[。！？!?…]+|\.{2,})',s))
+    return stops(body)>=stops(plain)+5
+
 
 def shifted_chapter(texts,values):
     # English to Chinese only. A single exclamation, or a run of short menu
@@ -2530,9 +2656,92 @@ def _first_person_fragment(text):
     return re.fullmatch(r'(?:(?:all|right|directly) )?(?:over|around|behind|beside|under|below|near|above|in front of|next to|against) me', text) is not None
 
 
+def _carried_question(texts, values, positions):
+    # A question split over two rows can be answered twice: once at the
+    # end of the unfinished clause and again in the continuation.
+    focus=set()
+    for j in range(1,len(texts)):
+        i=j-1
+        if positions[j]!=positions[i]+1:continue
+        a,b=texts[i],texts[j]
+        if (not 20<=len(a)<=300 or not 20<=len(b)<=300 or not re.search('[a-z]$',a)
+                or not re.match(r'(?:for|when|with|if|while|before|after|from|to) ',b)
+                or '?' not in b or '[V' in a+b
+                or len(re.findall('[A-Za-z]{2,}',a))<5 or len(re.findall('[A-Za-z]{2,}',b))<5):continue
+        left,right=values[i],values[j]
+        # A leading interjection and punctuation draw the continuation
+        # into the previous row, even if no '?' survives in the next.
+        if (len(re.findall('[?？]+',left))>len(re.findall(r'\?+',a))
+                or right.startswith(b.split()[0]+' ') and re.search(r'[?？!！…]$',left)
+                or re.search('[!?]',a) and re.search(r'\?[!]+',b)):
+            focus.update((i,j))
+    return focus
+
+
+def _short_dialogue_holes(texts, values, bad, positions):
+    """Select only sparse, truncated English lines after both full passes."""
+    if len(texts)<8 or not 0<len(bad)<=3 or len(bad)*6>len(texts):
+        return []
+    focus=set()
+    for i in bad:
+        src=texts[i]
+        plain=_CHAPTER_TAG.sub('',src)
+        body=_CHAPTER_TAG.sub('',values[i])
+        if (not 12<=len(plain)<=300 or not re.fullmatch(r'[\x20-\x7e…’“”♡♥♪]+',plain)
+                or len(re.findall('[A-Za-z]{2,}',plain))<4
+                or _CHAPTER_TAG.findall(src)!=_CHAPTER_TAG.findall(values[i])
+                or len(re.sub(r'[\W_]+','',body))>=3
+                or re.search('[a-zA-Z0-9]',body)):
+            return []
+        focus.add(i)
+        # A clause displaced into an adjacent answer cannot be repaired
+        # by filling the hole alone. Never cross a cached position.
+        for j in (i-1,i+1):
+            if (0<=j<len(texts) and texts[j]!='#' and abs(positions[i]-positions[j])==1
+                    and len(texts[j])<=320 and len(re.findall('[A-Za-z]{2,}',texts[j]))>=4):
+                focus.add(j)
+    return sorted(focus) if len(focus)<=6 else []
+
+
+def _recover_dialogue(backend, send, event, target, source_language, texts, values, focus, activity):
+    # No nested chapter recursion or partial publication. Keep each missing
+    # fragment on its own wire row so the model cannot join it to a neighbour.
+    result=list(values)
+    for i in focus:
+        if event.is_set():raise TranslationCancelled()
+        src=texts[i]
+        grammar=chapter_grammar([src],bounded=True,chinese=True,dialogue=True,source_language=source_language)
+        direction='只翻译这一行的全部内容，即使是断句也不要补写相邻行。原样保留编号和占位符。'
+        if re.search(r'(?i)\b(?:by|with|from|of|for|to) +\[V\d+\]$',src):
+            # A name at the end of an English clause may have to precede
+            # the predicate in Chinese. Allow the predicate after the mask.
+            head,rest=grammar.split('\n',1)
+            if head.endswith(_CHAPTER_TAG.findall(src)[-1]+r'" "\n"?'):
+                grammar=head[:-6]+r' t32? "\n"?'+'\n'+rest
+            direction+='末尾的占位符是专名，译文按中文语序安排主语和动作。'
+        if (i>0 and i-1 in focus and re.search(r'(?i)\b(?:my|his|her|the|your|our|their|its)$',texts[i-1])
+                and re.match(r'[a-z]',src)):
+            direction+='上句末尾为“'+texts[i-1][-36:]+'”，本行开头的名词承接上句。只翻译本行。'
+        if (i>0 and i-1 in focus and '[V' not in src and '?' in src
+                and re.match(r'(?:for|when|with|if|while|before|after|from|to) ',src)):
+            # An isolated lowercase continuation is liable to be copied up
+            # to the first question mark. Force a translated opening.
+            grammar=grammar.replace('"001|" ',r'"001|" [\u3400-\u9fff] ',1)
+            direction+='句首小写部分是上句的延续，问号前的部分也要译成中文。'
+        numbered='001|'+src
+        prompt=ChapterPrompt(direction+LANGUAGES[target]+'：\n'+numbered,grammar,numbered)
+        prompt.sources=[src]
+        raw=send(backend,prompt,1,event,lambda done:None,**activity)
+        if event.is_set():raise TranslationCancelled()
+        row,invalid=chapter_rows(raw,[src],target,source_language)
+        if invalid or not re.search(r'[\u3400-\u9fff]',row[0]):raise ValueError('CHAPTER_OUTPUT_REJECTED')
+        result[i]=row[0]
+    return result
+
+
 def translate_chapter(backend,texts,target,terms,event,report,stream=None,known=None,generated=None,
                       source_language='auto'):
-    # At most one retry. Even the retry keeps all lines in the same request.
+    # Two complete passes before bounded recovery of isolated lost clauses.
     if event.is_set():raise TranslationCancelled()
     source=chapter_request(texts,target,terms,known=known)
     skip=set(known or ())
@@ -2551,7 +2760,11 @@ def translate_chapter(backend,texts,target,terms,event,report,stream=None,known=
               and sum(map(len,missing)) <= 2048)
     compact=target in ('zh-CN','zh-TW') and not sparse and (
         len(source)>24200 or len(missing)>210 or
-        0<len(skip)<=len(missing) and len(missing)>=12)
+        # In mixed dialogue a control slot can stay on its expected
+        # line even when several sentences have moved past it. Keep
+        # explicit anchors across the cached majority for marked rows.
+        len(missing)>=12 and (0<len(skip)<=len(missing) or
+            len(missing)<len(skip)<=2*len(missing) and any(_CHAPTER_TAG.search(t) for t in missing)))
     kept=skip if compact else set()
     if kept:
         source=_story_hint(target)+LANGUAGES[target]+'：\n'+'\n'.join('%03d|%s%s'%(i+1,'# ' if i in skip else '',s)for i,s in enumerate(texts))
@@ -2576,13 +2789,22 @@ def translate_chapter(backend,texts,target,terms,event,report,stream=None,known=
             '#' not in text and len(_CHAPTER_TAG.findall(text))>=2 and ('...' in text or '…' in text)
             for i,text in enumerate(missing))):
         compact=True
-    grammar=chapter_grammar(missing,compact,kept,target in ('zh-CN','zh-TW'),
+    # Use the actual neighbouring source for phonetic context. Cached
+    # rows still have a fixed "#" answer and are never translated here.
+    grammar=chapter_grammar(texts if kept else missing,compact,kept,target in ('zh-CN','zh-TW'),
                             dialogue=True,continued=continued,source_language=source_language)
     if continued:
         title=_story_hint(target)
         source=source.replace(title,title+'括号内跨行的独白按原文分行逐行翻译，不提前结束或并入上一行。',1)
     if '\nnotell ::=' in grammar:
         source=source.replace(_story_hint(target),_story_hint(target)+'多人对白要分清谁告诉谁、谁做了什么，保留原句的动作和否定。',1)
+    if '\ncaption ::=' in grammar:
+        source=source.replace(_story_hint(target),_story_hint(target)+'确认提示中的标题也要翻译，保留占位符并翻译每两个占位符之间的文字。',1)
+    if '\nchant ::=' in grammar:
+        source=source.replace(_story_hint(target),_story_hint(target)+'咒语用汉字按发音音译，保留原有停顿，不得照抄字母。',1)
+    if '\nmora ::=' in grammar:
+        source=_mora_prompt(source,texts if kept else missing)
+        source=source.replace(_story_hint(target),_story_hint(target)+'日语假名按上下句的意思翻译成中文，分开的拉丁音节按发音用汉字音译，保留停顿。',1)
     if '\nvoice ::=' in grammar:
         source=source.replace(_story_hint(target),_story_hint(target)+'拟声词用中文拟音，保留重复和语气，如嗯、咕、咚、啾。',1)
     output_source=('\n'.join('%03d|%s'%(i,t) for i,t in enumerate(missing,1)) if skip else None)
@@ -2614,6 +2836,9 @@ def translate_chapter(backend,texts,target,terms,event,report,stream=None,known=
             raise ChapterRejection('CHAPTER_ROW_IDS')
         if collapsed_output(missing,values):
             raise ChapterRejection('CHAPTER_REPEAT')
+        if (chinese and source_language in ('auto','en') and len(missing)>=12
+                and any(_absorbed_dialogue(s,v) for s,v in zip(missing,values))):
+            raise ChapterRejection('CHAPTER_SHIFT')
         if chinese and shifted_chapter(missing,values):
             raise ChapterRejection('CHAPTER_SHIFT')
         if chinese and (collapsed_dialogue(missing,values) or collapsed_phrase(missing,values)
@@ -2707,6 +2932,13 @@ def translate_chapter(backend,texts,target,terms,event,report,stream=None,known=
                 best,bad=parse_chapter(combined)
                 check_alignment(best,ids)
         if not bad:
+            if (target in ('zh-CN','zh-TW') and source_language in ('auto','en')
+                    and not continued and len(missing)>=8):
+                pairs=_carried_question(missing,best,range(len(texts)) if kept else indices)
+                if pairs:
+                    repair=[]
+                    if not attempt:continue
+                    break
             restored=list(texts)
             for i,value in zip(indices,(v for j,v in enumerate(best) if j not in kept)):restored[i]=value
             return restored
@@ -2716,6 +2948,22 @@ def translate_chapter(backend,texts,target,terms,event,report,stream=None,known=
             raise ChapterRejection('CHAPTER_NOTE','CHAPTER_OUTPUT_REJECTED')
         if copied_dialogue(missing,best):
             raise ChapterRejection('CHAPTER_COPY','CHAPTER_OUTPUT_REJECTED')
+        if source_language in ('auto','en') and not continued:
+            positions=range(len(texts)) if kept else indices
+            holes=_short_dialogue_holes(missing,best,repair,positions)
+            pairs=_carried_question(missing,best,positions) if len(missing)>=8 else set()
+            focus=sorted(pairs.union(holes))
+            if (not repair or holes) and 0<len(focus)<=8:
+                fixed=_recover_dialogue(backend,stream or chapter_stream,event,target,source_language,
+                                        missing,best,focus,activity)
+                encoded='\n'.join('%03d|%s'%(i,t) for i,t in enumerate(fixed,1))
+                fixed,bad=parse_chapter(encoded)
+                check_alignment(fixed,ids)
+                if not bad:
+                    restored=list(texts)
+                    for i,value in zip(indices,(v for j,v in enumerate(fixed) if j not in kept)):
+                        restored[i]=value
+                    return restored
     raise ValueError('CHAPTER_OUTPUT_REJECTED')
 
 

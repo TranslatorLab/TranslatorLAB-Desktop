@@ -26,6 +26,17 @@ internal static class UiStrings
     }
 
     internal static bool Contains(string source) => Entries.ContainsKey(source);
+    internal static string DetailLineStatus(TranslationLineDetail line) => line.IsCorrected ? "已校对" : line.Status switch
+    {
+        TranslationDetailStatus.Active => "翻译中",
+        TranslationDetailStatus.Completed => "已完成",
+        TranslationDetailStatus.Cached => "已载入",
+        TranslationDetailStatus.Failed => "翻译失败",
+        TranslationDetailStatus.ChapterNotSaved => "本章未写入",
+        TranslationDetailStatus.Native => "原文可用",
+        _ => "待翻译"
+    };
+
     internal static string ChapterFailureReason(string code) => code switch
     {
         "OUTPUT_LIMIT" => "模型输出达到长度上限",
@@ -922,6 +933,7 @@ internal static class UiStrings
         ["待翻译"] = ("待翻譯", "Pending"),
         ["已载入"] = ("已載入", "Loaded"),
         ["翻译失败"] = ("翻譯失敗", "Failed"),
+        ["本章未写入"] = ("本章未寫入", "Chapter not saved"),
         ["原文可用"] = ("原文可用", "Original"),
         ["状态"] = ("狀態", "Status"),
         ["序号"] = ("序號", "No."),
