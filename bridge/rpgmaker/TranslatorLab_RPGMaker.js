@@ -648,6 +648,7 @@
     var databaseLabels = Object.create(null);
     var translations = Object.create(null);
     var cacheEntries = Object.create(null);
+    var reviewedDisplays = Object.create(null);
     var translationsByText = Object.create(null);
     var translationsAnyKind = Object.create(null);
     var sharedUiTranslations = Object.create(null);
@@ -839,7 +840,8 @@
         return value;
     }
 
-    function buildCacheMaps(values, sharedValues) {
+    function buildCacheMaps(values, sharedValues, qualities) {
+        var reviewed = Object.create(null);
         var nextTranslations = Object.create(null);
         var nextByText = Object.create(null);
         var nextAnyKind = Object.create(null);
@@ -865,6 +867,8 @@
             var value = values[key];
             if (typeof value !== "string" || !value) return;
             var parts = key.split("\x1e");
+            if (qualities && qualities[key] > 0 && parts[0] === sourceLanguage && parts[1] === targetLanguage)
+                reviewed[key] = value;
             if (parts[2] === "shared_ui") {
                 // Keep fixed UI words out of every cross-kind lookup and
                 // output index used by dialogue and story choices.
@@ -914,7 +918,7 @@
                 nextSharedUi[canonical(parts[3]).toLowerCase()] = value;
             }
         });
-        return { translations: nextTranslations, byText: nextByText, anyKind: nextAnyKind,
+        return { reviewed: reviewed, translations: nextTranslations, byText: nextByText, anyKind: nextAnyKind,
             sharedUi: nextSharedUi, uiTemplates: nextUiTemplates, outputs: nextOutputs, entries: nextEntries };
     }
 
@@ -936,7 +940,7 @@
                     || documentRevision < 0 || Math.floor(documentRevision) !== documentRevision
                     || String(documentRevision) !== after.revision) return null;
             }
-            var maps = buildCacheMaps(values, sharedValues);
+            var maps = buildCacheMaps(values, sharedValues, document.qualities);
             maps.state = after;
             return maps;
         } catch (error) {
@@ -949,6 +953,7 @@
         if (!snapshot) return false;
         translations = snapshot.translations;
         cacheEntries = snapshot.entries;
+        reviewedDisplays = snapshot.reviewed;
         translationsByText = snapshot.byText;
         translationsAnyKind = snapshot.anyKind;
         sharedUiTranslations = snapshot.sharedUi;
@@ -962,8 +967,15 @@
         installCacheSnapshot(readCacheSnapshot());
     }
 
-    function translatedFrom(entry, exact, byText, anyKind, sharedUi, uiTemplates) {
+    function translatedFrom(entry, exact, byText, anyKind, sharedUi, uiTemplates, reviewed) {
         var text = canonical(entry.text);
+        if (entry.context && entry.context.indexOf("rpgm:runtime:") === 0
+            && (entry.kind === "ui" || entry.kind === "dialogue") && battleScreen()) {
+            var protectedValue = reviewed && (reviewed[cacheKey(entry.kind, text, entry.context)]
+                || reviewed[cacheKey(entry.kind, text, "")]);
+            var composed = protectedValue || battleDisplay(text, byText, reviewed);
+            if (composed) return composed;
+        }
         var value = exact[entryKey(entry)]
             || translatedUiTemplate(entry, uiTemplates)
             || byText[textKey(entry.kind, text)];
@@ -988,7 +1000,7 @@
             var entry = entriesByKey[key];
             if (!entry || !entry.bindings || entry.bindings.length === 0) return;
             var previous = translated(entry);
-            var next = translatedFrom(entry, snapshot.translations, snapshot.byText, snapshot.anyKind, snapshot.sharedUi, snapshot.uiTemplates);
+            var next = translatedFrom(entry, snapshot.translations, snapshot.byText, snapshot.anyKind, snapshot.sharedUi, snapshot.uiTemplates, snapshot.reviewed);
             if (next && next !== previous) activeChanges.push({ entry: entry, value: next });
         });
         installCacheSnapshot(snapshot);
@@ -1010,7 +1022,7 @@
     }
 
     function translated(entry) {
-        var value = translatedFrom(entry, translations, translationsByText, translationsAnyKind, sharedUiTranslations, uiTemplateTranslations);
+        var value = translatedFrom(entry, translations, translationsByText, translationsAnyKind, sharedUiTranslations, uiTemplateTranslations, reviewedDisplays);
         // Numeric templates become concrete output at this boundary. Native
         // addCommand may pass that output on to drawTextEx; do not discover
         // the translator's own rendered text as a new auto-language source.
@@ -2677,6 +2689,751 @@
         };
     }
 
+    // A hand-edited rendering always wins over inferred grammar or a stock
+    // battle term. Keep the review flags separate from the translations.
+    function reviewedPart(text, kind) {
+        if (!text) return "";
+        return reviewedDisplays[cacheKey(kind, text, presentationContext("ui", text))]
+            || reviewedDisplays[cacheKey(kind, text, "")] || "";
+    }
+
+    function lookupPart(text, kind) {
+        if (typeof text !== "string" || !text) return "";
+        kind = kind || "ui";
+        var entry = { kind: kind, text: text, context: presentationContext("ui", text) };
+        var approved = reviewedPart(text, kind);
+        if (approved) return approved;
+        var value = translated(entry);
+        if (kind === "name" && (!value || value === text) && text.indexOf(" ") > 0
+            && Array.isArray(root.$dataActors) && root.$dataActors.some(function (actor) {
+                return actor && actor.name && text.indexOf(actor.name + " ") === 0;
+            })) {
+            var full = translationsByText[textKey("ui", text)];
+            if (full && full !== text) return full;
+        }
+        return value || "";
+    }
+
+    function displayPart(text, kind, owner, refresh) {
+        if (typeof text !== "string" || !isText(text)) return text;
+        var value = lookupPart(text, kind);
+        if (value) return value;
+        var entry = runtimeUiEntry(text, owner || root, MAX_SCREEN_TEXT_LENGTH, true, kind);
+        if (entry && owner && typeof refresh === "function") {
+            var scene = root.SceneManager && root.SceneManager._scene;
+            addBinding(entry, visualBinding(owner, "plugin:" + kind + ":" + text, function () {
+                return (!root.SceneManager || root.SceneManager._scene === scene)
+                    && !owner._destroyed && !owner.destroyed && (!refresh.isCurrent || refresh.isCurrent());
+            }, function () {
+                var result = lookupPart(text, kind);
+                if (result && result !== text) refresh();
+            }));
+        }
+        return text;
+    }
+
+    var battleTerms = {
+        "m.attack": ["魔法攻击", "魔法攻擊"], "m.defense": ["魔法防御", "魔法防禦"],
+        "mat": ["魔攻", "魔攻"], "mdf": ["魔防", "魔防"],
+        "counter": ["反击", "反擊"], "critical": ["暴击", "暴擊"],
+        "hit rate": ["命中率", "命中率"], "evasion": ["闪避", "閃避"],
+        "attack": ["攻击", "攻擊"], "defense": ["防御", "防禦"],
+        "agility": ["敏捷", "敏捷"], "luck": ["幸运", "幸運"],
+        "miss": ["未命中", "未命中"], "absorb": ["吸收", "吸收"],
+        "hp": ["HP", "HP"], "mp": ["MP", "MP"], "tp": ["TP", "TP"]
+    };
+
+    function battleTerm(text) {
+        if (typeof text !== "string" || text.length > 32) return "";
+        var key = canonical(text).toLowerCase();
+        if (!Object.prototype.hasOwnProperty.call(battleTerms, key)) return "";
+        return reviewedPart(text, "ui") || (/^zh-(CN|TW)$/.test(targetLanguage)
+            ? battleTerms[key][targetLanguage === "zh-TW" ? 1 : 0] : "");
+    }
+
+    // Index the engine's own action templates, not lines scraped from the
+    // battle log. A reload of the database invalidates the whole index.
+    var battleIndex;
+    function combatIndex() {
+        var refs = [root.$dataActors, root.$dataEnemies, root.$dataSkills, root.$dataItems,
+            root.$dataWeapons, root.$dataArmors, root.$dataStates, root.$dataSystem];
+        if (battleIndex && refs.every(function (v, i) { return v === battleIndex.refs[i]; })) return battleIndex;
+        var names = Object.create(null), objects = Object.create(null), actions = Object.create(null);
+        var keys = Object.create(null);
+        refs.slice(0, 7).forEach(function (rows, table) {
+            if (!Array.isArray(rows)) return;
+            rows.forEach(function (record) {
+                if (!record || !record.name || typeof record.name !== "string") return;
+                var name = record.name;
+                if (table < 2) names[name] = table ? "ui" : "name";
+                else objects[name] = true;
+                if (table !== 2 && table !== 6) return;
+                (table === 2 ? ["message1"] : ["message1", "message2", "message3", "message4"]).forEach(function (field) {
+                    var message = record[field];
+                    if (typeof message !== "string" || !canonical(message) || message.length > 500 || /%[2-9]/.test(message)) return;
+                    var body = message.replace(/%1/g, function () { return name; });
+                    var key = canonical(body), value = { source: message, item: name };
+                    if (actions[key] !== undefined && (!actions[key] || actions[key].source !== message)) value = null;
+                    actions[key] = value;
+                });
+            });
+        });
+        var terms = root.$dataSystem && root.$dataSystem.terms;
+        var messages = terms && terms.messages || {};
+        ["emerge", "preemptive", "surprise", "escapeStart", "victory", "defeat", "obtainGold",
+            "obtainExp", "obtainItem", "levelUp", "obtainSkill", "useItem"].forEach(function (key) {
+            var source = messages[key];
+            if (typeof source !== "string" || !/%1/.test(source) || source.length > 500) return;
+            // Parse only up to three separated slots. No plugin text becomes
+            // an executable expression or a regular expression.
+            var parts = source.split(/(%[123])/);
+            if (parts.length > 7 || !parts.slice(1, -1).every(Boolean)) return;
+            keys[key] = parts;
+        });
+        return (battleIndex = { refs: refs, names: names, objects: objects, actions: actions, messages: keys });
+    }
+
+    function sameDisplayCodes(source, value) {
+        function codes(text) {
+            return (text.match(/\\(?:[A-Za-z]+(?:\[[^\]\r\n]*\])?|.)|%[1-9]/g) || []).sort().join("\x1f");
+        }
+        return !!value && codes(source) === codes(value);
+    }
+
+    function battleDisplay(text, byText, reviewed) {
+        if (!text || text.length > 550) return "";
+        var index = combatIndex();
+        function part(source, kind) { return byText[textKey(kind || "ui", source)]; }
+        function approved(source) { return reviewed && reviewed[cacheKey("ui", source, "")]; }
+        function entity(raw) {
+            var suffix = "", name = raw;
+            if (!index.names[name] && /(?: [A-Z]|[Ａ-Ｚ])$/.test(name)) {
+                suffix = name.match(/(?: [A-Z]|[Ａ-Ｚ])$/)[0];
+                name = name.slice(0, -suffix.length);
+                if (index.names[name] !== "ui") return "";
+            }
+            var value = index.names[name] && part(name, index.names[name]);
+            return value ? value + suffix : "";
+        }
+        var standalone = entity(text);
+        if (standalone) return standalone;
+        // MV concatenates subject.name() and item.message1 without adding
+        // whitespace. Match against the database even for a fullwidth letter.
+        for (var i = Math.min(128, text.length - 1); i > 0; --i) {
+            var prefix = text.slice(0, i);
+            if (!index.names[prefix] && !/[Ａ-ＺA-Z]$/.test(prefix)) continue;
+            var actor = entity(prefix);
+            if (!actor) continue;
+            var action = index.actions[canonical(text.slice(i))];
+            if (!action) continue;
+            var format = part(action.source), item = part(action.item);
+            if (action.source.indexOf("%1") >= 0 && !item) continue;
+            if (/^zh-(?:CN|TW)$/.test(targetLanguage) && /^['’]s %1!(?:\s*\\I\[\d+\])?$/i.test(action.source)
+                && !approved(action.source)) format = action.source.replace(/^['’]s %1!/, "的%1！");
+            if (sameDisplayCodes(action.source, format))
+                return actor + (/^\s/.test(action.source) && !/^zh-/.test(targetLanguage) ? " " : "")
+                    + format.replace(/%1/g, function () { return item; });
+        }
+        var wait = (text.match(/^(?:\\[.|!])+/) || [""])[0];
+        var body = text.slice(wait.length);
+        var keys = Object.keys(index.messages);
+        for (var m = 0; m < keys.length; m++) {
+            var key = keys[m], parts = index.messages[key], slots = Object.create(null);
+            if (body.indexOf(parts[0]) !== 0) continue;
+            var pos = parts[0].length, ok = true;
+            for (var n = 1; n < parts.length; n += 2) {
+                var sep = parts[n + 1];
+                var end = n === parts.length - 2 ? body.length - sep.length : body.indexOf(sep, pos);
+                if (end <= pos || body.slice(end, end + sep.length) !== sep) { ok = false; break; }
+                var raw = body.slice(pos, end), slot = parts[n], value;
+                if ((slot === "%1" && /^obtain(Exp|Gold)$/.test(key)) || (key === "levelUp" && slot === "%3"))
+                    value = /^[0-9,.]+$/.test(raw) ? raw : "";
+                else if (key === "obtainItem" || key === "obtainSkill" || (key === "useItem" && slot === "%2"))
+                    value = index.objects[raw] && part(raw);
+                else if (slot === "%2") value = part(raw);
+                else value = entity(raw);
+                if (!value || slots[slot]) { ok = false; break; }
+                slots[slot] = value;
+                pos = end + sep.length;
+            }
+            if (!ok || pos !== body.length) continue;
+            var source = parts.join(""), template = part(source);
+            if (/^zh-(?:CN|TW)$/.test(targetLanguage) && !approved(source)) {
+                // Keep the operand order from RPG Maker (quantity, unit and
+                // actor are different slots). Apply only to stock syntax.
+                var tw = targetLanguage === "zh-TW";
+                if (key === "obtainExp" && /^Gained %2 of %1!$/i.test(source))
+                    template = tw ? "獲得%1點%2！" : "获得%1点%2！";
+                if (key === "levelUp" && /^%1 rose to %3 %2!$/i.test(source)) {
+                    template = "%1升至%3%2！";
+                    if (/^等[级級]$/.test(slots["%2"])) slots["%2"] = tw ? "級" : "级";
+                }
+                if (key === "victory" && /^Victory for %1!$/i.test(source))
+                    template = tw ? "%1獲勝了！" : "%1获胜了！";
+            }
+            if (sameDisplayCodes(source, template))
+                return wait + template.replace(/%[1-3]/g, function (id) { return slots[id]; });
+        }
+        return "";
+    }
+
+    function battleScreen() {
+        return !!(root.BattleManager && root.BattleManager._phase || root.$gameParty && root.$gameParty._inBattle);
+    }
+
+    function installSkillTitle() {
+        var proto = root.Window_Base && root.Window_Base.prototype;
+        if (!proto || typeof proto.drawStsDescTitle !== "function" || typeof proto.drawFormatTextEx !== "function") return;
+        var original = proto.drawStsDescTitle, format = proto.drawFormatTextEx, active = null;
+        proto.drawStsDescTitle = function () {
+            var previous = active;
+            active = this;
+            try { return original.apply(this, arguments); }
+            finally { active = previous; }
+        };
+        proto.drawFormatTextEx = function (source, x, y, params) {
+            if (active === this && Array.isArray(params) && typeof source === "string" && source.indexOf("%2") >= 0) {
+                var raw = source.replace(/%([12])/g, function (_, n) { return params[n - 1]; });
+                if (!reviewedPart(raw, "ui")) {
+                    var template = lookupPart(source, "ui");
+                    if (sameDisplayCodes(source, template)) {
+                        var values = params.slice();
+                        if (source.indexOf("%1") >= 0) values[0] = displayPart(values[0], "name");
+                        values[1] = displayPart(values[1], "ui");
+                        arguments[0] = template;
+                        arguments[3] = values;
+                        rememberTranslationOutput(raw, template.replace(/%([12])/g, function (_, n) {
+                            return values[n - 1];
+                        }), translationOutputs);
+                    }
+                }
+            }
+            return format.apply(this, arguments);
+        };
+    }
+
+    // TMSoloMenu keeps its class in a closure. Match the real instance and
+    // its configured fields, never a generic label in a different window.
+    var soloFields, soloExperience;
+    function soloExpText(win, text, measuring) {
+        if (!soloExperience || !win || !win.constructor || win.constructor.name !== "Window_SoloStatus"
+            || typeof text !== "string" || !/^\d/.test(text)) return "";
+        for (var i = 0; i < soloExperience.length; i++) {
+            var template = soloExperience[i];
+            if (typeof template !== "string" || !/^%1[^\d%]+$/.test(template)) continue;
+            var number = text.match(/^\d+(?:,\d{3})*/)[0];
+            if (text !== number + template.slice(2)) continue;
+            var exact = reviewedPart(text, "ui");
+            if (exact) return exact;
+            var value = reviewedPart(template, "ui");
+            if (!value && /^zh-(?:CN|TW)$/.test(targetLanguage) && /^%1\s*exp(?: to go)?$/i.test(template)) {
+                var unit = targetLanguage === "zh-TW" ? "經驗值" : "经验值";
+                value = (/ to go$/i.test(template) ? (targetLanguage === "zh-TW" ? "還需" : "还需") : "") + "%1" + unit;
+            }
+            if (!value) value = soloPart(win, template, "ui", measuring);
+            return sameDisplayCodes(template, value) ? value.replace("%1", number) : "";
+        }
+        return "";
+    }
+
+    function soloField(win, text) {
+        if (!win || !win.constructor || win.constructor.name !== "Window_SoloStatus"
+            || typeof win.drawSoloParameter !== "function" || typeof text !== "string") return null;
+        if (!soloFields) {
+            soloFields = Object.create(null);
+            var params = root.PluginManager && typeof root.PluginManager.parameters === "function"
+                && root.PluginManager.parameters("TMSoloMenu") || {};
+            soloExperience = [params.expNextText, params.expMaxText];
+            var fields = [];
+            Object.keys(params).forEach(function (key) {
+                if (!/^(?:menu[A-Za-z]+|freeText\d+)$/.test(key)) return;
+                try {
+                    var field = JSON.parse(params[key]);
+                    if (!field || !(Number(field.width) > 0) || !isText(field.name)) return;
+                    field.free = /^freeText/.test(key);
+                    fields.push(field);
+                    soloFields[canonical(field.name)] = field;
+                } catch (ignore) { /* ignore unsupported plugin settings */ }
+            });
+            fields.forEach(function (field) {
+                field.bottom = Infinity;
+                fields.forEach(function (next) {
+                    if (next.free && +next.y > +field.y) field.bottom = Math.min(field.bottom, +next.y);
+                });
+            });
+        }
+        return soloFields[canonical(text)];
+    }
+
+    var soloRefreshes = typeof WeakMap === "function" ? new WeakMap() : null;
+    function soloPart(win, source, kind, measuring) {
+        var bitmap = win.contents;
+        if (measuring || !bitmap) return lookupPart(source, kind) || source;
+        var scene = root.SceneManager && root.SceneManager._scene;
+        function live() {
+            return win.contents === bitmap && !bitmap._destroyed && !win._destroyed
+                && (!root.SceneManager || scene === root.SceneManager._scene)
+                && (!scene || !scene._statusWindow || scene._statusWindow === win);
+        }
+        function refresh() {
+            if (!soloRefreshes || soloRefreshes.has(win) || !live()) return;
+            soloRefreshes.set(win, true);
+            setTimeout(function () {
+                soloRefreshes.delete(win);
+                if (live() && win.visible !== false && typeof win.refresh === "function") win.refresh();
+            }, 0);
+        }
+        refresh.isCurrent = live;
+        return displayPart(source, kind, win, refresh);
+    }
+
+    function drawSoloColumns(win, args, field, value) {
+        var bitmap = win.contents, source = canonical(args[0]);
+        if (!field.free || source.indexOf("\t") < 0 || !bitmap || typeof bitmap.drawText !== "function"
+            || /\\(?!V\[\d+\]|n\n)/i.test(source) || /\\(?!V\[\d+\]|n\n)/i.test(value)) return false;
+        function layout(text) { return (text.match(/\\V\[\d+\]|\t+|\n/gi) || []).join("|"); }
+        if (layout(value) !== layout(source)) value = source;
+        var x = +args[1], y = +args[2];
+        var lines = value.replace(/\\n\n/g, "\n").split("\n");
+        var cols = lines.map(function (s) { return s.split(/\t+/); });
+        var count = Math.max.apply(Math, cols.map(function (row) { return row.length; }));
+        var width = Math.min(+field.width, bitmap.width - x), gap = Math.max(4, +field.space || 0);
+        var cell = Math.floor((width - (count - 1) * gap) / count);
+        var height = Math.min(+field.height || 36, Math.floor((Math.min(field.bottom, bitmap.height) - y) / lines.length));
+        if (!(cell >= 32 && height >= 14 && count <= 6) || !root.$gameVariables) return false;
+        var font = bitmapFontState(bitmap);
+        try {
+            bitmap.fontSize = Math.min(+field.fontSize || bitmap.fontSize, height - 4);
+            cols.forEach(function (row, index) {
+                row.forEach(function (part, col) {
+                    var text = part.replace(/\\V\[(\d+)\]/gi, function (_, n) {
+                        var variable = root.$gameVariables.value(+n);
+                        return typeof variable === "string" ? soloPart(win, variable, "menu", false) : String(variable);
+                    });
+                    if (text) bitmap.drawText(text, x + (cell + gap) * col, y + index * height, cell, height, "left");
+                });
+            });
+        } finally { restoreBitmapFont(bitmap, font); }
+        return true;
+    }
+
+    function installExtraDisplays() {
+        // These plugins render outside Window_Base, or split a label before
+        // reaching it. Never give plugin commands translated input to execute.
+        function checked(source, value) {
+            if (!value || typeof value !== "string" || value === source) return source;
+            function tokens(text) {
+                return (text.match(/(?:\\|\x1b)(?:[A-Za-z]+(?:\[[^\]\r\n]*\]|<[^>\r\n]*>)?|.)|\d+(?:\.\d+)?|[\r\n]/g) || []).join("\x1f");
+            }
+            return tokens(source) === tokens(value) ? value : source;
+        }
+
+        var info = root._PD_EventInfomation;
+        if (info && typeof info.setInformation === "function" && !info.setInformation._enCnInfo) {
+            var setInfo = info.setInformation;
+            info.setInformation = function (id, text) {
+                if (typeof text !== "string" || !text) return setInfo.apply(this, arguments);
+                var source = text.replace(/\u00a0/g, " ");
+                var cached = checked(source, lookupPart(source, "ui"));
+                // Let the plugin choose the initial bitmap width and offsets.
+                if (cached !== source) arguments[1] = cached;
+                var result = setInfo.apply(this, arguments);
+                var sprites = this.infoSprite, sprite = sprites && sprites[id];
+                var bitmap = sprite && sprite.bitmap;
+                if (cached !== source || !bitmap) return result;
+                var scene = root.SceneManager && root.SceneManager._scene;
+                function repaint() {
+                    if (info.infoSprite !== sprites || sprites[id] !== sprite || sprite._destroyed
+                        || sprite.bitmap !== bitmap || bitmap._destroyed
+                        || (scene && scene !== root.SceneManager._scene)) return;
+                    var value = checked(source, lookupPart(source, "ui"));
+                    if (value === source || !bitmap.width || !bitmap.height) return;
+                    // Reuse the dedicated label bitmap. Re-running setupCommand
+                    // would attach another sprite and lose infoMove offsets.
+                    bitmap.clear();
+                    bitmap.fillRect(0, 0, bitmap.width, bitmap.height, "rgba(0,0,0,0.5)");
+                    bitmap.drawText(value, 0, 0, bitmap.width, bitmap.height, "center");
+                }
+                repaint.isCurrent = function () {
+                    return info.infoSprite === sprites && sprites[id] === sprite && sprite.bitmap === bitmap;
+                };
+                displayPart(source, "ui", sprite, repaint);
+                return result;
+            };
+            info.setInformation._enCnInfo = true;
+        }
+
+        var interpreter = root.Game_Interpreter && root.Game_Interpreter.prototype;
+        if (interpreter && typeof interpreter.animationMapName === "function"
+            && typeof interpreter.refreshMapName === "function" && !interpreter.refreshMapName._enCnMapName
+            && root.CommonPopupManager && typeof root.CommonPopupManager.window === "function") {
+            var refreshMap = interpreter.refreshMapName;
+            interpreter.refreshMapName = function (params) {
+                if (!params || typeof params !== "object") return refreshMap.apply(this, arguments);
+                var source = params.text || (root.$gameMap && root.$gameMap.displayName());
+                if (typeof source === "string" && source) {
+                    var view = Object.create(params);
+                    Object.defineProperty(view, "text", { value: checked(source, displayPart(source, "ui")) });
+                    arguments[0] = view;
+                }
+                // AnimationMapName draws one glyph per call. Do not enqueue
+                // isolated characters or replay a finished animation.
+                presentationFrames.push({ kind: "ui", target: root.CommonPopupManager.window(), resolved: true });
+                try { return refreshMap.apply(this, arguments); }
+                finally { presentationFrames.pop(); }
+            };
+            interpreter.refreshMapName._enCnMapName = true;
+        }
+
+        var status = root.Window_EroStatus && root.Window_EroStatus.prototype;
+        if (!status || typeof status.update !== "function" || status.update._enCnStatus
+            || typeof status.CBR_complete !== "function") return;
+        function currentPage() {
+            var state = root.CBR_eroStatusState;
+            if (!state || !state.num || !state.numOrigin || !root.CBR_eroStatus) return null;
+            for (var i = 0; i < state.numOrigin.length; ++i) {
+                if (state.numOrigin[i] == state.num[state.now]) return root.CBR_eroStatus[i];
+            }
+            return null;
+        }
+        function statusLabels(win, bitmap, page) {
+            var labels = Object.create(null);
+            if (!page || !Array.isArray(page.t)) return labels;
+            var scene = root.SceneManager && root.SceneManager._scene;
+            function scripted(row) {
+                return row && row.show && /\\</.test(row.subject || row.name || "");
+            }
+            // Never cause plugin script expressions to be evaluated twice.
+            var canRefresh = !page.t.some(scripted) && !(Array.isArray(page.p) && page.p.some(scripted));
+            function refresh() {
+                if (canRefresh && win.contents === bitmap && !win._destroyed && !bitmap._destroyed
+                    && currentPage() === page && (!scene || scene === root.SceneManager._scene))
+                    win._CBR_complete = false;
+            }
+            function part(value, kind) {
+                if (typeof value !== "string" || !isText(value)) return value;
+                return checked(value, displayPart(value, kind, win, canRefresh ? refresh : null));
+            }
+            // Read plain data only. The resulting lookup is used exclusively
+            // when the plugin paints the exact same expanded string.
+            function expand(text, translate) {
+                return text.replace(/\\(\\)|\\([VNP])\[(\d+)\]|\\(G)/g, function (token, slash, code, id) {
+                    if (slash) return "\\";
+                    var value, actor, kind = "name";
+                    id = Number(id);
+                    if (code === "V") {
+                        value = root.$gameVariables && root.$gameVariables._data && root.$gameVariables._data[id] || 0;
+                        kind = "menu";
+                    } else if (code === "N") {
+                        actor = root.$gameActors && root.$gameActors._data && root.$gameActors._data[id];
+                        value = actor && actor._name;
+                    } else if (code === "P") {
+                        var party = root.$gameParty && root.$gameParty._actors;
+                        actor = party && root.$dataActors && root.$dataActors[party[id - 1]];
+                        value = actor && actor.name;
+                    } else {
+                        value = root.$dataSystem && root.$dataSystem.currencyUnit;
+                        kind = "ui";
+                    }
+                    if (typeof value !== "string" && typeof value !== "number") return token;
+                    return translate ? part(value, kind) : value;
+                });
+            }
+            page.t.forEach(function (row) {
+                if (!row || !row.show || typeof row.subject !== "string" || scripted(row)) return;
+                var source = row.subject;
+                var isName = Array.isArray(root.$dataActors) && root.$dataActors.some(function (actor) {
+                    return actor && actor.name && (actor.name === source || source.indexOf(actor.name + " ") === 0);
+                });
+                var value = part(source, isName ? "name" : "ui");
+                var separator = /(?:\\\{|\\\}|\\[CI]\[\d+\])+/;
+                var chunks = source.split(separator), translated = value.split(separator);
+                if (chunks.length !== translated.length) return;
+                chunks.forEach(function (chunk, i) {
+                    var original = expand(chunk, false), replacement = expand(translated[i], true);
+                    if (original && replacement && original !== replacement) labels[original] = replacement;
+                });
+            });
+            return labels;
+        }
+
+        // CBR measures and paints expanded strings directly on its own canvas.
+        // Scope both substitutions to this call and these two instances only.
+        function localMethod(target, name, fn) {
+            var old = Object.getOwnPropertyDescriptor(target, name);
+            try { Object.defineProperty(target, name, { value: fn, configurable: true }); }
+            catch (e) { return null; }
+            return function () {
+                if (old) Object.defineProperty(target, name, old);
+                else delete target[name];
+            };
+        }
+        var update = status.update;
+        status.update = function () {
+            var win = this, bitmap = win.contents, state = root.CBR_eroStatusState;
+            if (!state || !state.num || !bitmap || !bitmap.context || (win._CBR_complete && state.num.length <= 1))
+                return update.apply(win, arguments);
+            var canvas = bitmap.context, measure = canvas.measureText, draw = bitmap.drawText;
+            if (typeof measure !== "function" || typeof draw !== "function") return update.apply(win, arguments);
+            var labels, drawing = false;
+            function translated(text) {
+                if (!text || typeof text !== "string" || win._CBR_complete || drawing) return text;
+                // The plugin can change pages during update, before painting.
+                if (!labels) labels = statusLabels(win, bitmap, currentPage());
+                return labels[text] || text;
+            }
+            var undoMeasure = localMethod(canvas, "measureText", function (text) {
+                arguments[0] = translated(text);
+                return measure.apply(this, arguments);
+            });
+            if (!undoMeasure) return update.apply(win, arguments);
+            var undoDraw;
+            try {
+                undoDraw = localMethod(bitmap, "drawText", function (text) {
+                    arguments[0] = translated(text);
+                    drawing = true;
+                    try { return draw.apply(this, arguments); }
+                    finally { drawing = false; }
+                });
+                if (!undoDraw) { undoMeasure(); undoMeasure = null; }
+                return update.apply(win, arguments);
+            } finally {
+                if (undoDraw) undoDraw();
+                if (undoMeasure) undoMeasure();
+            }
+        };
+        status.update._enCnStatus = true;
+    }
+
+    function installBattleDisplays() {
+        // These plugins split a complete translation into fragments (or even
+        // individual damage digits) before the ordinary window hooks see it.
+        var base = root.Window_Base && root.Window_Base.prototype;
+        function marks(text) {
+            return (text.match(/(?:\\|\x1b)(?:[A-Za-z]+(?:\[[^\]\r\n]*\]|<[^>\r\n]*>)?|.)|<[^>\r\n]*>|%[0-9]+|[ab]\.[a-z]+|[0-9]+(?:\.[0-9]+)?/gi) || []).join("\x1f");
+        }
+        var expression = /^(?:([^:：]+[:：])[ \t]*)?([ab]\.[a-z]+\b[\w. ?+*/()%-]*)$/i;
+        function safeLines(text, value) {
+            if (!value || typeof value !== "string" || text === value) return text;
+            var leading = text.match(/^\n*/)[0], trailing = text.match(/\n*$/)[0];
+            var lines = text.replace(/^\n+|\n+$/g, "").split("\n");
+            var result = value.replace(/^\n+|\n+$/g, "").split("\n");
+            if (lines.length !== result.length) return text;
+            return leading + lines.map(function (line, index) {
+                var target = result[index];
+                // A translated damage formula can silently change a stat or
+                // multiplier. Keep the native expression after its label.
+                var formula = expression.exec(line);
+                if (formula) {
+                    var label = formula[1] && /^([^:：]+[:：])/.exec(target);
+                    if (!label) return line;
+                    target = label[1] + " " + formula[2];
+                }
+                return target && marks(line) === marks(target) && uiDrawIsRepaintSafe(target) ? target : line;
+            }).join("\n") + trailing;
+        }
+
+        // FTKR computes the visible description (including conditional skill
+        // variants) just before splitting it. Only adapt that one draw call.
+        if (base && typeof base.drawStsDescription === "function" && typeof base.getStsDesc === "function") {
+            var drawSts = base.drawStsDescription, getDesc = base.getStsDesc, drawing = null;
+            base.drawStsDescription = function () {
+                var previous = drawing;
+                drawing = { owner: this, resolved: false };
+                try { return drawSts.apply(this, arguments); }
+                finally {
+                    if (drawing.resolved) presentationFrames.pop();
+                    drawing = previous;
+                }
+            };
+            base.getStsDesc = function () {
+                var source = getDesc.apply(this, arguments);
+                if (!drawing || drawing.owner !== this || typeof source !== "string" || !source) return source;
+                var formula = expression.exec(source), value = lookupPart(source, "description");
+                if (!value && !(formula && !formula[1])) return source;
+                // Don't submit already resolved fragments or bare arithmetic
+                // for a second, less informed pass through drawText(Ex).
+                if (!drawing.resolved) {
+                    presentationFrames.push({ kind: "ui", target: this, resolved: true });
+                    drawing.resolved = true;
+                }
+                return safeLines(source, value);
+            };
+        }
+
+        var srd = root.SRD && root.SRD.BattlePopupCustomizer;
+        var damage = root.Sprite_Damage && root.Sprite_Damage.prototype;
+        if (srd && damage) {
+            var digitWidth = damage.digitWidthFromBitmap, wideOwner = null;
+            if (typeof digitWidth === "function") damage.digitWidthFromBitmap = function (bitmap) {
+                var width = digitWidth.apply(this, arguments);
+                return wideOwner === this && bitmap && typeof bitmap.measureTextWidth === "function"
+                    ? Math.max(width, bitmap.measureTextWidth("国")) : width;
+            };
+            [["createDigits", "popups"], ["createSpecial", "popups"], ["createSpecialCustom", "customPops"]]
+                .forEach(function (pair) {
+                    var original = damage[pair[0]];
+                    if (typeof original !== "function") return;
+                    damage[pair[0]] = function (index) {
+                        var slots = srd[pair[1]], info = slots && slots[index], text = info && info.text;
+                        if (typeof text !== "string" || !text || Object.isFrozen(slots))
+                            return original.apply(this, arguments);
+                        var unit = /^([+-]?%1\s*)(HP|MP|TP)$/i.exec(text);
+                        var term = battleTerm(unit ? unit[2] : text);
+                        var value = safeLines(text, reviewedPart(text, "ui")
+                            || (term && (unit ? unit[1] + term : term)) || displayPart(text, "ui"));
+                        if (value === text || /[\r\n\\\x1b]/.test(value)
+                            || (text.match(/[+-]/g) || []).join("") !== (value.match(/[+-]/g) || []).join(""))
+                            return original.apply(this, arguments);
+                        // SRD reads this display slot directly. Preserve native
+                        // sprite animation, critical effects and numeric value.
+                        var view = Object.create(info, { text: { value: value } }), previous = wideOwner;
+                        slots[index] = view;
+                        wideOwner = /[\u3000-\u9fff\uac00-\ud7af\uff00-\uffef]/.test(value) ? this : null;
+                        try { return original.apply(this, arguments); }
+                        finally { wideOwner = previous; slots[index] = info; }
+                    };
+                });
+        }
+
+        var manager = root.CommonPopupManager;
+        if (!manager || typeof manager.showInfo !== "function" || typeof manager.window !== "function") return;
+        var settings = root.PluginManager && typeof root.PluginManager.parameters === "function"
+            && root.PluginManager.parameters("GetInformation");
+        if (!settings || !settings["Get Item Text"]) {
+            (root.$plugins || []).forEach(function (plugin) {
+                if (plugin && plugin.status !== false && plugin.name === "GetInformation") settings = plugin.parameters;
+            });
+        }
+        if (!settings) return;
+        var showInfo = manager.showInfo;
+        function templateFor(type, value, positive) {
+            if (type === "item" || type === "skill" || type === "gold")
+                return settings[((type === "skill" ? value !== 1 : value < 0) ? "Lost " : "Get ") + (type === "item" ? "Item" : type === "skill" ? "Skill" : "Gold")
+                    + " Text" + (type === "item" && Math.abs(value) > 1 ? " Num" : "")];
+            var key = { exp: "Exp", level: "Lv", abp: "Abp", classLevel: "Class Lv", param: "Param" }[type];
+            return key && settings[key + (positive ? " Up" : " Down") + " Text"];
+        }
+        function expand(template, fields) {
+            return template.replace(/_(?:actor|aicon|class|name|icon|num|desc1|desc2)/g, function (key) {
+                return fields[key] == null ? key : String(fields[key]);
+            }).split(/\n|\\n/).filter(function (row) { return row.replace(/\\C\[\d+\]/g, "") !== ""; });
+        }
+        function slots(text) {
+            return (text.match(/_[A-Za-z]+\d*/g) || []).sort().join("\x1f");
+        }
+        manager.showInfo = function (object, value, type, actor, className) {
+            var template = object && value && templateFor(type, value, object.value);
+            if (!template || typeof template !== "string" || this !== manager) return showInfo.apply(this, arguments);
+            var win = this.window(), draw = win && win.drawTextEx;
+            if (typeof draw !== "function") return showInfo.apply(this, arguments);
+            // Snapshot only values the plugin interpolates. Do not call actor
+            // methods a second time, mutate item data, or replay showInfo.
+            var description = object.description || "", lines = description.split("\n");
+            var fields = { _name: object.name, _icon: object.iconIndex, _num: Math.abs(value),
+                _actor: actor && actor._name, _aicon: actor && actor._actorId + Number(settings["Actor Icon Start Index"]) - 1,
+                _class: className, _desc1: lines[0] || "", _desc2: lines[1] || "" };
+            var source = expand(template, fields), rows, draws = [], bitmap, background, pending = false;
+            var scene = root.SceneManager && root.SceneManager._scene, index, popup, finished = false;
+            function part(text, role, observe) {
+                if (!text || typeof text !== "string") return text;
+                var cached = lookupPart(text, role);
+                if (cached || !observe) return cached || text;
+                pending = true;
+                return displayPart(text, role, bitmap, refresh);
+            }
+            function translatedRows(observe) {
+                var format = part(template, "ui", observe);
+                if (slots(format) !== slots(template)) format = template;
+                // In inventory notices a negative quantity means removal.
+                // Respect explicit reviews of the template or expanded line.
+                if (value < 0 && (type === "item" || type === "gold") && /\blost\b/i.test(template)
+                    && /^zh-(CN|TW)$/.test(targetLanguage) && !reviewedPart(template, "ui"))
+                    format = format.replace(/失落/, "失去");
+                var copy = Object.create(fields);
+                ["_name", "_actor", "_class"].forEach(function (key) {
+                    if (template.indexOf(key) >= 0) copy[key] = part(fields[key], key === "_actor" ? "name" : "ui", observe);
+                });
+                if (/_desc[12]/.test(template)) {
+                    var desc = safeLines(description, part(description, "description", observe)).split("\n");
+                    copy._desc1 = desc[0] || ""; copy._desc2 = desc[1] || "";
+                }
+                var result = expand(format, copy);
+                return source.map(function (body, i) {
+                    var candidate = result.length === source.length && result[i] !== body ? result[i] : lookupPart(body, "ui");
+                    return safeLines(body, reviewedPart(body, "ui") || candidate);
+                });
+            }
+            function paint(args, body) {
+                var text = args.slice();
+                text[0] = args[0] + body;
+                presentationFrames.push({ kind: "ui", target: win, resolved: true });
+                try { return draw.apply(win, text); }
+                finally { presentationFrames.pop(); }
+            }
+            function refresh() {
+                if (!finished || !refresh.isCurrent()) return;
+                var next = translatedRows(false);
+                if (next.join("\n") === rows.join("\n")) return;
+                var previous = win.contents, font = bitmapFontState(bitmap);
+                try {
+                    win.contents = bitmap;
+                    bitmap.clear();
+                    bitmap.blt(background, 0, 0, bitmap.width, bitmap.height, 0, 0);
+                    draws.forEach(function (args, i) { paint(args, next[i]); });
+                    rows = next;
+                } finally {
+                    restoreBitmapFont(bitmap, font);
+                    win.contents = previous;
+                }
+            }
+            refresh.isCurrent = function () {
+                return !finished || !!(background && popup && !popup.terminate && manager._tempCommonSprites
+                    && manager._tempCommonSprites[index] === popup && popup.bitmap === bitmap && !bitmap._destroyed
+                    && draws.length === source.length && (!root.SceneManager || root.SceneManager._scene === scene));
+            };
+            var ownDraw = Object.prototype.hasOwnProperty.call(win, "drawTextEx");
+            win.drawTextEx = function (text) {
+                var match = typeof text === "string" && /^(\\FS\[\d+\])([\s\S]*)$/i.exec(text);
+                if (match && !match[2]) return draw.apply(this, arguments);
+                if (!match || match[2] !== source[draws.length] || this !== win || !this.contents
+                    || !uiDrawIsRepaintSafe(match[2])
+                    || dynamicDisplaySource(type === "gold" ? match[2].replace(/\\G\b/gi, "") : match[2])) {
+                    background = null;
+                    return draw.apply(this, arguments);
+                }
+                if (!rows) {
+                    bitmap = win.contents;
+                    rows = translatedRows(true);
+                    // GetInformation creates one private bitmap per notice,
+                    // then reuses its window. Save the intact gradient only
+                    // on a cache miss and repaint only this live notice.
+                    // Currency symbols belong to native escape conversion.
+                    // Resolve them once on the first frame, never on replay.
+                    if (pending && !source.some(dynamicDisplaySource) && root.Bitmap && bitmap.blt
+                        && bitmap.clear && bitmap.width && bitmap.height) {
+                        background = new root.Bitmap(bitmap.width, bitmap.height);
+                        background.blt(bitmap, 0, 0, bitmap.width, bitmap.height, 0, 0);
+                    }
+                }
+                var args = Array.prototype.slice.call(arguments);
+                args[0] = match[1];
+                draws.push(args);
+                return paint(args, rows[draws.length - 1]);
+            };
+            try {
+                var result = showInfo.apply(this, arguments);
+                index = manager._lastIndex;
+                popup = manager._tempCommonSprites && manager._tempCommonSprites[index];
+                return result;
+            } finally {
+                finished = true;
+                if (ownDraw) win.drawTextEx = draw;
+                else delete win.drawTextEx;
+            }
+        };
+    }
+
     function installUiHooks() {
         if (!root.Window_Base || root.Window_Base.prototype._translatorLabUiWrapped) return;
         root.Window_Base.prototype._translatorLabUiWrapped = true;
@@ -2707,6 +3464,17 @@
                 var args = Array.prototype.slice.call(arguments);
                 var measuring = uiDrawIsMeasurement(this, args);
                 var role = parent && parent.kind === "role" && parent.target === this ? parent.role : null;
+                var field = soloField(this, text);
+                if (!field && name === "drawText" && typeof text === "string" && /^\d/.test(text)) {
+                    var exp = soloExpText(this, text, measuring);
+                    if (exp) text = args[0] = arguments[0] = exp;
+                }
+                if (field) {
+                    var raw = canonical(text);
+                    var label = (!field.free && battleTerm(raw)) || soloPart(this, raw, "ui", measuring);
+                    if (!measuring && name === "drawTextEx" && drawSoloColumns(this, args, field, label)) return 0;
+                    if (label !== raw && sameDisplayCodes(raw, label)) text = args[0] = arguments[0] = label;
+                }
                 var dynamic = name !== "drawText" && dynamicDisplaySource(text);
                 var useExpansion = dynamic && this.convertEscapeCharacters === root.Window_Base.prototype.convertEscapeCharacters;
                 var display = useExpansion ? null : windowPresentation(text, this, !measuring, role);
@@ -2747,6 +3515,9 @@
             }
         });
         installGameusQuestSystemAdapter();
+        installSkillTitle();
+        installExtraDisplays();
+        installBattleDisplays();
         var originalCreateContents = root.Window_Base.prototype.createContents;
         if (typeof originalCreateContents === "function") root.Window_Base.prototype.createContents = function () {
             var previous = this.contents;

@@ -3009,12 +3009,18 @@ def _unfinished_ui_passive(text, value):
     return False
 
 
-def _ui_han_span(text):
+def _ui_han_span(text, context=None):
     # Keep isolated names, links, hotkeys, product names and values free.
     # On long batches a model may copy an entire run of English descriptions
     # after a short title. Require a Chinese onset on one actual prose span.
     if re.search(r'://|www\.|[\u3400-\u9fff]',text):
         return None
+    if context and context.get('terms') == 'rpgm-display-label':
+        # Only a known visible database label can require a Chinese onset.
+        # Leave hotkeys, all-cap abbreviations and leading slots untouched.
+        for n, part in enumerate(_CHAPTER_TAG.split(text)):
+            if re.match(r"^[A-Za-z][A-Za-z.' -]*[a-z]", part.lstrip()):
+                return n
     if _terminal_ui_field(text):
         return 0
     best=None
@@ -3048,6 +3054,8 @@ def game_batch_prompt(texts, contexts, source, target, retry=False):
         return '\n'.join([direction, *('%03d|%s' % (n,t) for n,t in enumerate(texts,1))])
     if kinds <= {'menu','ui'} and target in ('zh-CN','zh-TW') and source in ('auto','en'):
         hint = hint+'把所有游戏界面文字和说明逐行译成'+LANGUAGES[target]+'，只输出中文译文，保留编号、代号和占位符。'
+        if any(c.get('terms') == 'rpgm-display-label' for c in contexts):
+            hint += '地名、技能、物品、状态及地图上的标签都要译为中文，专名可音译。保留数字、快捷键和属性代号。'
         if kinds == {'ui'} and any(_terminal_ui_field(t) == 'passive' for t in texts):
             hint += '同组各行的物品可能不同。逐行准确翻译物品和动作，by 后的占位符表示动作执行者。衣物使用日常中文名称。'
     if kinds == {'choice'} or (kinds == {'menu'} and all(c.get('related') and c.get('previous') for c in contexts)):
@@ -3147,7 +3155,7 @@ def game_batch_rows(raw, texts, contexts, target, isolate_ui=False, source='auto
             if not value:
                 error = 'TARGET_LANGUAGE'
         elif (isolate_ui and source in ('auto','en') and target in ('zh-CN','zh-TW') and kind=='ui'
-              and (_ui_han_span(text) is not None and not re.search(r'[\u3400-\u9fff]',value)
+              and (_ui_han_span(text,context) is not None and not re.search(r'[\u3400-\u9fff]',value)
                    or _unfinished_ui_passive(text,value))):
             error = 'TARGET_LANGUAGE'
         elif (target_script_mismatch(text,value,target,kind)
@@ -3233,7 +3241,7 @@ def translate_game_batch(backend, texts, contexts, source, target, event, stream
             ui_rows = {}
             if source in ('auto','en') and target in ('zh-CN','zh-TW'):
                 for i,(text,ctx) in enumerate(zip(texts,contexts)):
-                    if ctx['kind']=='ui' and (n:=_ui_han_span(text)) is not None:
+                    if ctx['kind']=='ui' and (n:=_ui_han_span(text,ctx)) is not None:
                         ui_rows[i]=n
             grammar=chapter_grammar(texts,False,None,target in ('zh-CN','zh-TW'),speakers,ui_rows)
             prompt = ChapterPrompt(prompt,grammar,'\n'.join(texts))

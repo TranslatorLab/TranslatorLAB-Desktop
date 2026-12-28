@@ -1529,15 +1529,23 @@ internal sealed partial class GameTextCatalogScanner
             ? Path.Combine(webRoot, "data")
             : dataDirectory;
 
-        if (Directory.Exists(dataRoot))
-            ScanRpgMakerData(root, dataRoot, entries, CatalogCachePlan.Current, cancellationToken);
-
+        // Read the manifest once before forking data workers. Retain the
+        // original catalog discovery order (database rows before plugins).
+        var pluginRows = new List<CatalogEntry>();
         var enabled = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var disabled = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var pluginsFile = Path.Combine(webRoot, "js", "plugins.js");
         if (File.Exists(pluginsFile))
         {
-            ScanRpgMakerPluginParameters(root, pluginsFile, entries, enabled, disabled, cancellationToken);
+            ScanRpgMakerPluginParameters(root, pluginsFile, pluginRows, enabled, disabled, cancellationToken);
+        }
+
+        if (Directory.Exists(dataRoot))
+            ScanRpgMakerData(root, dataRoot, entries, CatalogCachePlan.Current, cancellationToken, enabled);
+        foreach (var row in pluginRows)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            entries.Add(row);
         }
 
         var pluginDirectory = Path.Combine(webRoot, "js", "plugins");
@@ -1564,8 +1572,22 @@ internal sealed partial class GameTextCatalogScanner
     // Each map/database is independent. Keep only one bounded window of
     // unsorted file results, then merge in discovery order before plugins.
     internal static void ScanRpgMakerData(string root, string dataRoot, ICollection<CatalogEntry> entries,
-        CatalogCachePlan plan, CancellationToken token)
+        CatalogCachePlan plan, CancellationToken token, IReadOnlySet<string>? enabled = null)
     {
+        void ScanFile(string path, ICollection<CatalogEntry> rows)
+        {
+            var database = Path.GetFileNameWithoutExtension(path);
+            var plugin = RpgMakerDisplayPlugin.None;
+            if (enabled != null && string.Equals(Path.GetDirectoryName(path), dataRoot, StringComparison.OrdinalIgnoreCase))
+            {
+                if (enabled.Contains("EventInformation") && RpgMapFileRegex.IsMatch(database))
+                    plugin = RpgMakerDisplayPlugin.EventInformation;
+                else if (enabled.Contains("FTKR_SkillTreeSystem") && database.Equals("Skills", StringComparison.OrdinalIgnoreCase))
+                    plugin = RpgMakerDisplayPlugin.SkillTree;
+            }
+            ScanRpgMakerJson(root, path, database, plugin, rows, token);
+        }
+
         var files = new List<string>();
         long bytes = 0;
         var workers = Math.Clamp(plan.Workers, 1, 6);
@@ -1578,7 +1600,7 @@ internal sealed partial class GameTextCatalogScanner
             if (files.Count == 1 || bytes < plan.L2BlockBytes)
             {
                 foreach (var file in files)
-                    ScanRpgMakerJson(root, file, entries, token);
+                    ScanFile(file, entries);
             }
             else
             {
@@ -1590,7 +1612,7 @@ internal sealed partial class GameTextCatalogScanner
                 }, i =>
                 {
                     var rows = results[i] = new List<CatalogEntry>();
-                    ScanRpgMakerJson(root, files[i], rows, token);
+                    ScanFile(files[i], rows);
                 });
                 foreach (var rows in results)
                 {
@@ -1620,7 +1642,7 @@ internal sealed partial class GameTextCatalogScanner
             if (files.Count >= workers * 8 || bytes + size > window) Flush();
             if (size >= window)
             {
-                ScanRpgMakerJson(root, path, entries, token);
+                ScanFile(path, entries);
                 continue;
             }
             bytes += size;
@@ -1632,6 +1654,8 @@ internal sealed partial class GameTextCatalogScanner
     private static void ScanRpgMakerJson(
         string root,
         string path,
+        string databaseName,
+        RpgMakerDisplayPlugin plugin,
         ICollection<CatalogEntry> entries,
         CancellationToken cancellationToken)
     {
@@ -1657,7 +1681,8 @@ internal sealed partial class GameTextCatalogScanner
             WalkRpgMakerJson(
                 document.RootElement,
                 "$",
-                Path.GetFileNameWithoutExtension(path),
+                databaseName,
+                plugin,
                 source,
                 entries,
                 cancellationToken);
@@ -1673,6 +1698,7 @@ internal sealed partial class GameTextCatalogScanner
         JsonElement element,
         string jsonPath,
         string databaseName,
+        RpgMakerDisplayPlugin plugin,
         string source,
         ICollection<CatalogEntry> entries,
         CancellationToken cancellationToken)
@@ -1707,6 +1733,14 @@ internal sealed partial class GameTextCatalogScanner
                     if (!steps && !visible && property.Value.ValueKind is not (JsonValueKind.Object or JsonValueKind.Array))
                         continue;
                     var propertyPath = JsonPropertyPath(jsonPath, name);
+                    if (plugin == RpgMakerDisplayPlugin.EventInformation && name == "list"
+                        && property.Value.ValueKind == JsonValueKind.Array
+                        && Regex.IsMatch(jsonPath, @"\A\$\.events\[[0-9]+\]\.pages\[[0-9]+\]\z", RegexOptions.CultureInvariant))
+                        ScanRpgMakerEventInformation(property.Value, propertyPath, source, entries, cancellationToken);
+                    if (plugin == RpgMakerDisplayPlugin.SkillTree && name == "description"
+                        && property.Value.ValueKind == JsonValueKind.String
+                        && Regex.IsMatch(jsonPath, @"\A\$\[[0-9]+\]\z", RegexOptions.CultureInvariant))
+                        ScanRpgMakerSkillLines(property.Value.GetString()!, propertyPath, source, entries, cancellationToken);
                     if (steps)
                     {
                         ScanRpgMakerQuestSteps(property.Value, propertyPath, source, entries);
@@ -1728,6 +1762,7 @@ internal sealed partial class GameTextCatalogScanner
                             property.Value,
                             propertyPath,
                             databaseName,
+                            plugin,
                             source,
                             entries,
                             cancellationToken);
@@ -1752,6 +1787,7 @@ internal sealed partial class GameTextCatalogScanner
                         item,
                         $"{jsonPath}[{position}]",
                         databaseName,
+                        plugin,
                         source,
                         entries,
                         cancellationToken);
@@ -4037,7 +4073,9 @@ internal sealed partial class GameTextCatalogScanner
                 // such as M.Defense and M.Evade, never arbitrary identifiers.
                 && !(kind == "ui" && (string.Equals(context,"System:terms",StringComparison.OrdinalIgnoreCase)
                     && node.StartsWith("$.terms.params[",StringComparison.Ordinal)
-                    || rpgMakerEvent && context == "plugin:ItemDescription")
+                    || rpgMakerEvent && context == "plugin:ItemDescription"
+                    || rpgMakerEvent && context.Equals("plugin:TMSoloMenu", StringComparison.OrdinalIgnoreCase)
+                        && node.EndsWith(".name", StringComparison.Ordinal) && normalized is "M.Attack" or "M.Defense")
                     && Regex.IsMatch(normalized,@"\A[A-Z]\.[A-Z][a-z]{1,16}\z",RegexOptions.CultureInvariant)
                     && !TechnicalFileExtensions.Contains(Path.GetExtension(normalized)))
                 && !(choiceMenu>0 && kind=="menu" && RenPyTextProtector.DisplayControlOnly(normalized))

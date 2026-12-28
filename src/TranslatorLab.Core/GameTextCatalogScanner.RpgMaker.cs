@@ -74,6 +74,86 @@ internal sealed partial class GameTextCatalogScanner
             AddCandidate(entries, "ui", text, "event:plugin-command", source, node, rpgMakerEvent: true);
     }
 
+    private enum RpgMakerDisplayPlugin { None, EventInformation, SkillTree }
+
+    // EventInformation only reads the contiguous comment block at the
+    // beginning of a map event page. ASCII/ideographic spaces split commands,
+    // but NBSP belongs to the label. The bridge looks up ordinary spaces.
+    private static void ScanRpgMakerEventInformation(JsonElement list, string path, string source,
+        ICollection<CatalogEntry> entries, CancellationToken token)
+    {
+        int index = 0;
+        foreach (var command in list.EnumerateArray())
+        {
+            token.ThrowIfCancellationRequested();
+            if (command.ValueKind != JsonValueKind.Object || !command.TryGetProperty("code", out var code)
+                || code.ValueKind != JsonValueKind.Number || !code.TryGetInt32(out var id) || id is not (108 or 408))
+                break;
+            var position = index++;
+            if (!command.TryGetProperty("parameters", out var parameters) || parameters.ValueKind != JsonValueKind.Array
+                || !TryGetJsonArrayElement(parameters, 0, out var value) || value.ValueKind != JsonValueKind.String)
+                continue;
+            var comment = value.GetString()!;
+            if (comment.Length > MaximumCatalogTextChars || !comment.Contains("info", StringComparison.OrdinalIgnoreCase))
+                continue;
+            int info = 0;
+            foreach (var part in comment.Split([' ', '\u3000'], StringSplitOptions.RemoveEmptyEntries))
+            {
+                if (part.Length < 5 || part[4] is not (':' or '：' or ',')
+                    || !part.StartsWith("info", StringComparison.OrdinalIgnoreCase)) continue;
+                var label = part.AsSpan(5);
+                var end = label.IndexOfAny(':', '：', ',');
+                if (end >= 0) label = label[..end];
+                AddRpgMakerDisplayLabel(label.ToString().Replace('\u00a0', ' '), "plugin:EventInformation",
+                    source, $"{path}[{position}].parameters[0]:info[{info++}]", entries);
+            }
+        }
+    }
+
+    // FTKR uses drawText or drawTextEx once per line. Also keep the whole
+    // description for standard help windows and other consumers.
+    private static void ScanRpgMakerSkillLines(string text, string path, string source,
+        ICollection<CatalogEntry> entries, CancellationToken token)
+    {
+        if (!text.Contains('\n') || text.Length > MaximumCatalogTextChars) return;
+        int index = 0;
+        foreach (var line in text.Split('\n'))
+        {
+            token.ThrowIfCancellationRequested();
+            AddRpgMakerDisplayLabel(line, "plugin:FTKR_SkillTreeSystem", source, $"{path}:line[{index++}]", entries);
+        }
+    }
+
+    // Exclude scripts and bare RPG Maker formulas even when they contain
+    // whitespace. Captions that describe an effect may include a formula.
+    private static readonly Regex RpgMakerNonDisplayValue = new(
+        @"\A(?:(?:a|b|v|Math|this)\.|(?:return|function|var|let|const)\s|\w*_\w*\z|[A-Za-z_$][\w$.]*(?:\(|\s*=))",
+        RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
+
+    private static void AddRpgMakerDisplayLabel(string text, string context, string source,
+        string node, ICollection<CatalogEntry> entries)
+    {
+        text = text.Trim();
+        if (text.Length is 0 or > MaximumCatalogTextChars || bool.TryParse(text, out _)
+            || text is "null" or "undefined" || text.StartsWith('$') || text.StartsWith('#')
+            || text.StartsWith('{') || text.StartsWith("//", StringComparison.Ordinal)
+            || RpgMakerNonDisplayValue.IsMatch(text)) return;
+        AddCandidate(entries, "ui", text, context, source, node, rpgMakerEvent: true);
+    }
+
+    // Of the structs used by TMSoloMenu only battle parameters and free
+    // texts actually draw .name. Rate structs store IDs there instead.
+    private static bool RpgMakerSoloMenuLabel(string field, JsonElement value) =>
+        field is "menuMhp" or "menuMmp" or "menuAtk" or "menuDef" or "menuMat" or "menuMdf"
+            or "menuAgi" or "menuLuc" or "menuHit" or "menuEva" or "menuCri" or "menuCev" or "menuMev"
+            or "menuMrf" or "menuCnt" or "menuHrg" or "menuMrg" or "menuTrg" or "menuTgr" or "menuGrd"
+            or "menuRec" or "menuPha" or "menuMcr" or "menuTcr" or "menuPdr" or "menuMdr" or "menuFdr"
+            or "menuExr" or "freeText1" or "freeText2" or "freeText3" or "freeText4" or "freeText5"
+            or "freeText6" or "freeText7" or "freeText8" or "freeText9" or "freeText10"
+        && value.TryGetProperty("width", out var width) && width.ValueKind is JsonValueKind.String or JsonValueKind.Number
+        && double.TryParse(width.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var pixels)
+        && double.IsFinite(pixels) && pixels > 0;
+
     // Plugin parameters often contain nested, stringified JSON, including
     // arrays of stringified structs. Only a leaf with a display role can pass.
     private static void ScanRpgMakerPluginFields(JsonElement value, string path, string field,
@@ -85,6 +165,14 @@ internal sealed partial class GameTextCatalogScanner
             foreach (var property in value.EnumerateObject())
             {
                 var key = property.Name;
+                if (key == "name" && property.Value.ValueKind == JsonValueKind.String
+                    && context.Equals("plugin:TMSoloMenu", StringComparison.OrdinalIgnoreCase)
+                    && (depth == 1 || depth == 2 && path.EndsWith(":json", StringComparison.Ordinal))
+                    && RpgMakerSoloMenuLabel(field, value))
+                {
+                    AddRpgMakerDisplayLabel(property.Value.GetString()!, context, source, path + ".name", entries);
+                    continue;
+                }
                 if ((field.EndsWith("HelpTexts", StringComparison.OrdinalIgnoreCase) || field == "helpCalcTexts")
                     && key is "end" or "timeup" or "prestart") key = "helpText";
                 ScanRpgMakerPluginFields(property.Value, JsonPropertyPath(path, property.Name), key,

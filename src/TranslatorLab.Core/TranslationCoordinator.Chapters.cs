@@ -45,6 +45,7 @@ internal sealed partial class TranslationCoordinator
         CatalogSourceBatchIndex? catalogIndex = null, CancellationToken catalogToken = default,
         StoryChapterIndex? storyIndex = null)
     {
+        _cache.IndexRpgDisplays(entries, engine, _settings.SourceLanguage, _settings.TargetLanguage, catalogToken);
         IndexRuntimeUiTemplates(entries,engine,catalogToken);
         var provider = _provider is ResilientTranslationProvider wrapped ? wrapped.Inner : _provider;
         _localChapter = submit == null ? provider as OfflineTranslationProvider : null;
@@ -250,7 +251,11 @@ internal sealed partial class TranslationCoordinator
             // RPG Maker can split bracketed narration across message commands.
             // Escape only the literal delimiters left by the syntax protector.
             var pattern = Regex.Escape(p.PlaceholderPrefix) + @"[0-9]+__|\r\n?|\n";
-            if (p.RpgMakerSyntax) pattern += @"|[\[\]{}]";
+            if (p.RpgMakerSyntax)
+            {
+                pattern += @"|[\[\]{}]";
+                if (!story && e.Kind=="ui") pattern += @"|\t+";
+            }
             if (localStory && e.Kind=="dialogue" && HasRpgPauseMarks(p))
                 pattern += "|"+RpgPauseMark;
             List<GameNameTerm>? names = null;

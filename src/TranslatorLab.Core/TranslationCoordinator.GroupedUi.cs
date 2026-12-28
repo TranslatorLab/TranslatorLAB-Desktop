@@ -18,6 +18,13 @@ internal sealed partial class TranslationCoordinator
         {
             var row = lines[i];
             var masked = row.Masked;
+            if (!choice && row.Entry.Kind=="ui" && row.Protected.RpgMakerSyntax && row.Markers.Count==0
+                && _cache.IsRpgDisplay(_settings.SourceLanguage,_settings.TargetLanguage,row.Source)
+                && RpgStatLabel(row.Source, _settings.TargetLanguage) is { } stat)
+            {
+                direct[i.ToString(CultureInfo.InvariantCulture)]=stat;
+                continue;
+            }
             if (masked.Length is 0 or >8000 || OfflineTranslationProvider.BadControl(masked)
                 || row.Protected.RenPySyntax && !RenPyTextProtector.HasSameRenPyControls(row.Source, row.Source))
                 continue;
@@ -55,7 +62,9 @@ internal sealed partial class TranslationCoordinator
             if (input.Length > 1000) continue;
             var kind = choice ? "choice" : CatalogSchedule.Role(row.Entry);
             texts.Add(input);
-            contexts.Add(new(Kind:kind,Previous:choice ? ChoiceHistory(row.Entry) : ""));
+            contexts.Add(new(Kind:kind,Previous:choice ? ChoiceHistory(row.Entry) : "",
+                Terms:kind=="ui" && _cache.IsRpgDisplay(_settings.SourceLanguage,_settings.TargetLanguage,row.Source)
+                    ? "rpgm-display-label" : ""));
             slots.Add((texts.Count - 1, i, location, visible, row.Masked[..start], row.Masked[end..]));
         }
 
@@ -103,6 +112,32 @@ internal sealed partial class TranslationCoordinator
             return result;
         }
         return new(new(texts, "", contexts), Restore);
+    }
+
+    // Compact database state names encode an engine parameter, a modifier
+    // and sometimes a tier. Preserve the tier instead of interpreting M as
+    // gender or MAT as the unrelated physical defense attribute.
+    internal static string? RpgStatLabel(string text, string language)
+    {
+        if (language is not ("zh-CN" or "zh-TW") || text.Length>48) return null;
+        var match=Regex.Match(text,@"\A(ATK|DEF|MAT|MDF|AGI|LUK|M\.Attack|M\.Defense)(?: *(Up|Down)(?: *\((Small|Medium|Large|S|M|L)\))?)?\z",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        if (!match.Success) return null;
+        bool tw=language=="zh-TW";
+        var stat=match.Groups[1].Value.ToUpperInvariant() switch
+        {
+            "ATK"=>tw ? "攻擊" : "攻击", "DEF"=>tw ? "防禦" : "防御",
+            "MAT" or "M.ATTACK"=>tw ? "魔法攻擊" : "魔法攻击",
+            "MDF" or "M.DEFENSE"=>tw ? "魔法防禦" : "魔法防御",
+            "AGI"=>"敏捷", _=>tw ? "幸運" : "幸运"
+        };
+        if (!match.Groups[2].Success) return stat;
+        var action=match.Groups[2].Value.Equals("up",StringComparison.OrdinalIgnoreCase) ? "提升" : "降低";
+        var tier=match.Groups[3].Value.ToUpperInvariant() switch
+        {
+            "SMALL" or "S"=>"小", "MEDIUM" or "M"=>"中", "LARGE" or "L"=>"大", _=>""
+        };
+        return stat+action+(tier.Length>0 ? "（"+tier+"）" : "");
     }
 
     // Remove only literal, balanced Ren'Py styles that wrap the entire

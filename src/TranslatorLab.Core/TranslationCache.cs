@@ -402,7 +402,7 @@ internal sealed partial class TranslationCache
             var initiallyDisplayableKeys = _entries
                 .Where(pair => pair.Key.StartsWith(languagePrefix, StringComparison.Ordinal)
                     && IsDisplayable(pair.Value, QualityForKey(pair.Key))
-                    && IsSafeOwnedRenPyTranslation(pair.Key, pair.Value))
+                    && IsSafeOwnedRenPyTranslation(pair.Key, pair.Value) && !CopiedRpgDisplay(pair.Key, pair.Value))
                 .Select(static pair => pair.Key)
                 .ToHashSet(StringComparer.Ordinal);
             var initiallyRefinedKeys = initiallyDisplayableKeys
@@ -534,7 +534,8 @@ internal sealed partial class TranslationCache
             var key = Key(sourceLanguage, targetLanguage, kind, context, text);
             if (kind == "ui" && _interfaceMenus.Count>0)
                 key = InterfaceMenuFallback(sourceLanguage, targetLanguage, context, text, key);
-            if (_entries.TryGetValue(key, out translation!) && IsSafeOwnedRenPyTranslation(key, translation)) return true;
+            if (_entries.TryGetValue(key, out translation!) && IsSafeOwnedRenPyTranslation(key, translation)
+                && !CopiedRpgDisplay(key, translation)) return true;
             translation = null!;
             return false;
         }
@@ -573,7 +574,8 @@ internal sealed partial class TranslationCache
             var key = Key(sourceLanguage, targetLanguage, kind, context, text);
             if (kind == "ui" && _interfaceMenus.Count>0)
                 key = InterfaceMenuFallback(sourceLanguage, targetLanguage, context, text, key);
-            if (!_entries.TryGetValue(key, out var value) || !IsSafeOwnedRenPyTranslation(key, value))
+            if (!_entries.TryGetValue(key, out var value) || !IsSafeOwnedRenPyTranslation(key, value)
+                || CopiedRpgDisplay(key, value))
             {
                 translation = default;
                 return false;
@@ -614,6 +616,7 @@ internal sealed partial class TranslationCache
         lock (_gate)
             return !LeakedLine(key, translation, TranslationResultQuality.MachineDraft)
                 && IsSafeOwnedRenPyTranslation(key, translation, TranslationResultQuality.MachineDraft)
+                && !CopiedRpgDisplay(key, translation, TranslationResultQuality.MachineDraft)
                 && !IsNativeScriptCode(kind, context, source)
                 && !HasDefiniteDraftError(sourceLanguage, targetLanguage, kind, source, translation)
                 && !(UsesRenPySyntax && HasDisplacedRenPyVariable(sourceLanguage, targetLanguage, kind, source, translation))
@@ -663,12 +666,13 @@ internal sealed partial class TranslationCache
             if (LeakedLine(key, translation, quality) || !IsSafeOwnedRenPyTranslation(key, translation, quality)
                 || quality == TranslationResultQuality.MachineDraft
                     && (IsNativeScriptCode(kind, context, text)
+                        || CopiedRpgDisplay(key, translation, quality)
                         || HasDefiniteDraftError(sourceLanguage, targetLanguage, kind, text, translation)
                         || UsesRenPySyntax && HasDisplacedRenPyVariable(sourceLanguage, targetLanguage, kind, text, translation)
                         || UsesRpgMakerTextSyntax && RpgMakerTextSyntax.HasUntranslatedVisibleBracket(text, translation, targetLanguage, kind, sourceLanguage)))
             {
                 var retained = _entries.TryGetValue(key, out var existing)
-                    && IsSafeOwnedRenPyTranslation(key, existing);
+                    && IsSafeOwnedRenPyTranslation(key, existing) && !CopiedRpgDisplay(key, existing);
                 return new CachePublishResult(retained ? existing! : text,
                     retained ? QualityForKey(key) : quality, CandidateAccepted: false,
                     StateChanged: false, TextChanged: false, Revision: _contentRevision);
@@ -685,7 +689,8 @@ internal sealed partial class TranslationCache
                 _choiceReviews[identity]=stamp;
                 return true;
             }
-            if (_entries.TryGetValue(key, out var current) && IsSafeOwnedRenPyTranslation(key, current))
+            if (_entries.TryGetValue(key, out var current) && IsSafeOwnedRenPyTranslation(key, current)
+                && !CopiedRpgDisplay(key, current))
             {
                 var currentQuality = QualityForKey(key);
                 var qualityComparison = quality.CompareTo(currentQuality);
