@@ -117,6 +117,130 @@ def server(slow_path):
         serving.join(timeout=2)
 
 
+class SingleChapterGenerationTests(unittest.TestCase):
+    class Response:
+        status = 200
+
+        def __init__(self, clock, entries):
+            self.clock, self.entries = clock, entries
+
+        def __iter__(self):
+            for delay, content, finish in self.entries:
+                self.clock[0] += delay
+                if isinstance(content, bytes):
+                    yield content
+                    continue
+                packet = dict(choices=[dict(delta=dict(content=content), finish_reason=finish)])
+                yield ('data: ' + json.dumps(packet) + '\n\n').encode()
+
+    @staticmethod
+    def model():
+        model = backend()
+        model.chapter_window = model.window_limit
+        model.url = 'http://127.0.0.1:32100'
+        return model
+
+    @staticmethod
+    def request(identifier, **options):
+        return dict(type='translate', prompt_profile='game-chapter-v1', id=identifier,
+                    texts=['Hello.', 'Wait.'], **options)
+
+    @staticmethod
+    def drain(out):
+        frames = []
+        while True:
+            frames.append(out.get(timeout=3))
+            if 'type' not in frames[-1]:
+                return frames
+
+    def test_real_delta_clock_and_sequence_span_a_truncated_retry(self):
+        clock, emitted = [0], []
+        first = self.Response(clock, [(14, '001|', None), (1, '你好。\n', None), (9, '002|', 'length')])
+        retry = self.Response(clock, [(2, '001|', None), (4, '你好。\n', None), (1, '002|', None),
+                                     (13, '等', None), (1, '一会', None), (15, '。', None),
+                                     (30, '', 'stop')])
+        with patch.object(worker.time, 'monotonic', lambda: clock[0]), \
+                patch.object(worker.http.client, 'HTTPConnection') as connection, \
+                patch.object(worker, 'retry_budget', wraps=worker.retry_budget) as budget, \
+                wire(self.model()) as (send, out):
+            connection.return_value.getresponse.side_effect = [first, retry]
+
+            def record(frame):
+                if frame.get('type') == 'generation':
+                    emitted.append(clock[0])
+                out.put(frame)
+
+            with patch.object(worker, 'emit', record):
+                send(self.request('retry', report_generation=True))
+                frames = self.drain(out)
+            self.assertEqual(2, connection.return_value.getresponse.call_count)
+            budget.assert_called_once()
+            self.assertEqual((65536 - 200 - 128, 1), budget.call_args.args[3])
+        self.assertEqual([15, 30, 45, 60], emitted)
+        self.assertEqual([dict(type='generation', id='retry', seq=i) for i in range(1, 5)],
+                         [f for f in frames if f.get('type') == 'generation'])
+        self.assertEqual([dict(type='progress', id='retry', done=1)],
+                         [f for f in frames if f.get('type') == 'progress'])
+        self.assertEqual(['你好。', '等一会。'], frames[-1]['texts'])
+        self.assertFalse(frames[-1]['cancelled'])
+
+    def test_ping_empty_delta_and_legacy_clients_never_emit_activity(self):
+        clock = [0]
+        with patch.object(worker.time, 'monotonic', lambda: clock[0]), \
+                patch.object(worker.http.client, 'HTTPConnection') as connection, \
+                wire(self.model()) as (send, out):
+            for index, opt in enumerate([None, False, 1, 'true', True, True]):
+                with self.subTest(opt=opt):
+                    args = {} if opt is None else dict(report_generation=opt)
+                    connection.return_value.getresponse.return_value = self.Response(clock, [
+                        (20, b': ping\n', None), (20, b'data: {"choices":[]}\n', None),
+                        (20, '', None), (20, None, None), (20, '001|你好。\n002|等等。', 'stop')])
+                    send(self.request(index, **args))
+                    frames = self.drain(out)
+                    expected = [dict(type='generation', id=index, seq=1)] if opt is True else []
+                    self.assertEqual(expected, [f for f in frames if f.get('type') == 'generation'])
+                    self.assertEqual(['你好。', '等等。'], frames[-1]['texts'])
+
+    def test_cancellation_suppresses_late_generation_callback_and_completion(self):
+        clock, entered = [0], threading.Event()
+
+        def delayed(model, prompt, count, event, report, available, generated=None):
+            clock[0] += 15
+            if generated:
+                generated()
+            entered.set()
+            if not event.wait(timeout=2):
+                raise AssertionError('Reader did not pass cancellation to the active request')
+            clock[0] += 30
+            if generated:
+                generated()
+            raise worker.TranslationCancelled()
+
+        with patch.object(worker.time, 'monotonic', lambda: clock[0]), \
+                patch.object(worker, 'chapter_http', side_effect=delayed), \
+                wire(self.model()) as (send, out):
+            send(self.request('cancel-one', report_generation=True))
+            self.assertTrue(entered.wait(timeout=2))
+            send(dict(type='cancel', id='cancel-one'))
+            frames = self.drain(out)
+        self.assertEqual([dict(type='generation', id='cancel-one', seq=1),
+                          dict(id='cancel-one', texts=[], cancelled=True)], frames)
+
+    def test_generation_does_not_claim_success_or_add_an_extra_attempt(self):
+        clock = [0]
+        with patch.object(worker.time, 'monotonic', lambda: clock[0]), \
+                patch.object(worker.http.client, 'HTTPConnection') as connection, \
+                wire(self.model()) as (send, out):
+            connection.return_value.getresponse.side_effect = [
+                self.Response(clock, [(16, '001|你', 'length')]) for _ in range(2)]
+            send(self.request('failed', report_generation=True, report_chapter_errors=True))
+            frames = self.drain(out)
+            self.assertEqual(2, connection.return_value.getresponse.call_count)
+        self.assertEqual([dict(type='generation', id='failed', seq=1),
+                          dict(type='generation', id='failed', seq=2),
+                          dict(id='failed', error='OUTPUT_LIMIT')], frames)
+
+
 class RollingGroupTests(unittest.TestCase):
     def test_retry_generation_only_for_real_deltas_and_opted_in_clients(self):
         # The first attempt reached the penultimate line. No further visible

@@ -91,11 +91,11 @@ public partial class MainWindow
         var groups = history ? remembered : owner == null ? null
             : owner == _runtime && _progressOwnerKey == key && remembered != null ? remembered : owner.TranslationGroups;
         var paused = owner?.SessionMode == TranslationSessionMode.OfflineOnly && !owner.OfflineTranslationEnabled;
-        if (queue) CurrentWorkTextBlock.Text = _allOfflineLabel;
+        if (queue) CurrentWorkTextBlock.Text = QueueStatus;
         else if (!_previewMode && history)
             CurrentWorkTextBlock.Text = remembered == null ? UiText("待开始") : UiText("上次翻译进度");
         else if (paused) CurrentWorkTextBlock.Text = UiText("离线已暂停");
-        else if (_queuedProject?.Id == project?.Id && owner != _runtime) CurrentWorkTextBlock.Text = _allOfflineLabel;
+        else if (_queuedProject?.Id == project?.Id && owner != _runtime) CurrentWorkTextBlock.Text = QueueStatus;
         RenderTranslationGroups(groups, history, paused);
         var details = owner?.TranslationDetails ?? (history && key != null && _progressHistory.TryGetValue(key, out var entry)
             ? entry.Details : null);

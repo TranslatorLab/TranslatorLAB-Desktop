@@ -41,10 +41,20 @@ public partial class MainWindow
                         _pausePending = true;
                         bool pause = !_manuallyPaused;
                         if (pause) _manuallyPaused = true;
-                        try { await Task.Run(() => current.Runtime.SetQueuedTranslationEnabled(!pause)); }
-                        catch { if (_queuedSession == current) _manuallyPaused = !pause; throw; }
+                        try
+                        {
+                            await Task.Run(() => current.Runtime.SetQueuedTranslationEnabled(!pause));
+                            if (_queuedSession != current || current.OwnerStopping
+                                || _allOfflineCancellation?.IsCancellationRequested != false) return;
+                            _manuallyPaused = pause;
+                        }
+                        catch { if (_queuedSession == current && !current.OwnerStopping) _manuallyPaused = !pause; throw; }
                         finally { _pausePending = false; SyncCommandBarSettings(); }
-                        if (_queuedSession == current) _manuallyPaused = pause;
+                        _queueReport?.Progress(current.Progress, pause);
+                        AllOfflineSummary.Text = QueueStatus;
+                        // A shared live session retains its own activity indicator.
+                        if (_runningProjectId != selected.Id)
+                            SetProjectIndicator(selected.Id, pause ? ProjectIndicatorState.Paused : ProjectIndicatorState.Translating);
                         UpdateShellSummary();
                     }
                     else if (_offlineQueue?.Prioritize(selected) == true)
@@ -78,7 +88,7 @@ public partial class MainWindow
                 _runningLanguageSummary = project.SourceLanguage + " → " + project.TargetLanguage;
                 ResetTranslationProgress();
                 BindForegroundRuntime(currentSession.Runtime,++_lifecycleGeneration);
-                SetRunningState(true, _allOfflineLabel);
+                SetRunningState(true, QueueStatus);
             }
             if (_runtime?.SessionMode == TranslationSessionMode.OfflineOnly)
             {
@@ -117,7 +127,9 @@ public partial class MainWindow
         ClearPendingRuntimeUi();
         ClearRunningProject();
         _uiState = RuntimeUiState.Idle;
-        SetRunningState(false,_allOfflineLabel);
+        if (_queuedProject is { } project)
+            SetProjectIndicator(project.Id, _manuallyPaused ? ProjectIndicatorState.Paused : ProjectIndicatorState.Translating);
+        SetRunningState(false,QueueStatus);
         UpdateShellSummary();
     }
 }

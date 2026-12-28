@@ -8,9 +8,7 @@ namespace TranslatorLab.App;
 
 public partial class MainWindow
 {
-    private sealed record ProgressPanelMemory(TranslationProgressSnapshot Progress,
-        OfflineFailureSummary? Failure = null, bool Retried = false, TranslationGroupsSnapshot? Groups = null, TranslationGroupDetails? Details = null);
-    private readonly Dictionary<string, ProgressPanelMemory> _progressHistory = new(StringComparer.Ordinal);
+    private readonly ProgressPanelHistory _progressHistory = new();
     private readonly UISettings _progressUiSettings = new();
     private string? _progressOwnerKey;
 
@@ -26,12 +24,9 @@ public partial class MainWindow
     private void RememberTranslationProgress(TranslationRuntime runtime)
     {
         if (_progressOwnerKey is null) return;
-        _progressHistory[_progressOwnerKey] = new(runtime.ProgressSnapshot,
-            runtime.SessionMode == TranslationSessionMode.OfflineOnly ? runtime.OfflineProgressSnapshot.Failure : null,
-            Groups: runtime.TranslationGroups, Details: runtime.TranslationDetails);
-        TrimDetailHistory(_progressOwnerKey);
-        while (_progressHistory.Count > 16)
-            _progressHistory.Remove(_progressHistory.Keys.First(key => key != _progressOwnerKey));
+        var offline = runtime.SessionMode == TranslationSessionMode.OfflineOnly ? runtime.OfflineProgressSnapshot : null;
+        _progressHistory.Remember(_progressOwnerKey, new(runtime.ProgressSnapshot, offline?.Failure,
+            Groups: runtime.TranslationGroups, Details: runtime.TranslationDetails, FaultStage: offline?.FaultStage));
     }
 
     private void UpdateTranslationProgress(TranslationRuntimeActivitySnapshot? activity)
@@ -42,7 +37,7 @@ public partial class MainWindow
             var state = session.Progress;
             RenderTranslationProgress(session.Runtime.ProgressSnapshot,session.Runtime.ActivitySnapshot,
                 RuntimeUiState.Running,new(state.Enabled,state.IsScanning,state.PrioritizingLiveText,
-                    state.RemainingLines,true), state.Failure, _queuedRetry);
+                    state.RemainingLines,true,state.IsFinished), state.Failure, _queuedRetry, state.FaultStage);
             return;
         }
         if (_runtime is { } runtime) RememberTranslationProgress(runtime);
@@ -53,13 +48,29 @@ public partial class MainWindow
         RenderTranslationProgress(remembered?.Progress, activity, _uiState,
             offline is null ? _startingOffline ? new(true, true, false, 0, true) : null
                 : new(offline.Enabled, offline.IsScanning, offline.PrioritizingLiveText,
-                    offline.RemainingLines, _runtime!.SessionMode == TranslationSessionMode.OfflineOnly),
-            remembered?.Failure, remembered?.Retried == true);
+                    offline.RemainingLines, _runtime!.SessionMode == TranslationSessionMode.OfflineOnly, offline.IsFinished),
+            remembered?.Failure, remembered?.Retried == true, remembered?.FaultStage);
     }
 
     private string DescribeOfflineFailure(OfflineFailureSummary failure)
     {
         var details = new List<string> { UiText("项目仍有 {0:N0} 行未译", failure.RemainingLines) };
+        if (failure.RemainingByKind is { } counts)
+        {
+            foreach (var (kind, count) in counts.OrderByDescending(pair => pair.Value))
+            {
+                var format = kind switch
+                {
+                    "dialogue" => "对白 {0:N0} 行",
+                    "menu" => "选项 {0:N0} 行",
+                    "name" => "名称 {0:N0} 行",
+                    "ui" => "界面 {0:N0} 行",
+                    "description" => "说明 {0:N0} 行",
+                    _ => "其他 {0:N0} 行"
+                };
+                details.Add(UiText(format, count));
+            }
+        }
         foreach (var issue in failure.Chapters)
         {
             var reason = UiText(UiStrings.ChapterFailureReason(issue.Code));
@@ -72,7 +83,7 @@ public partial class MainWindow
 
     private void RenderTranslationProgress(TranslationProgressSnapshot? progress, TranslationRuntimeActivitySnapshot? activity,
         RuntimeUiState state, OfflineProgressPresentation? offline = null, OfflineFailureSummary? failure = null,
-        bool retried = false)
+        bool retried = false, OfflineFaultStage? faultStage = null)
     {
         var known = progress?.IsCatalogInitialized == true;
         var total = progress?.TotalKnownLines ?? 0;
@@ -100,9 +111,10 @@ public partial class MainWindow
             var percent = PrimaryPercentValue;
             var speed = PrimarySpeedValue;
             var bar = PrimaryProgressBar;
-            var terminalFailure = failure != null || running && offline?.OfflineOnly == true
+            var terminalFailure = faultStage.HasValue || failure != null || running && offline?.OfflineOnly == true
                 && activity?.Catalog is { Processed: true, HasError: true };
-            var allDone = !terminalFailure && known && total > 0 && completed >= total;
+            var allDone = !terminalFailure && offline?.CanShowCompletion != false
+                && known && total > 0 && completed >= total;
             var laneHealth = health.FirstOrDefault();
             var waiting = running && !terminalFailure && !allDone && (laneHealth?.State == TranslationProviderAvailability.CoolingDown
                 || providers.Count > 0 && providers.All(p => p.ActiveRequests == 0 && p.WaitingRequests > 0));
@@ -142,9 +154,11 @@ public partial class MainWindow
         }
         RenderLane(translated, primarySpeed, primaryProviders);
 
-        if (failure != null && !languagePaused)
+        if ((failure != null || faultStage.HasValue) && !languagePaused)
         {
-            SessionHintTextBlock.Text = (retried ? UiText("队列已重试一次") + " · " : "") + DescribeOfflineFailure(failure);
+            var issue = failure != null ? DescribeOfflineFailure(failure)
+                : UiText(OfflineProgressPresentation.FaultLabel(faultStage));
+            SessionHintTextBlock.Text = (retried ? UiText("队列已重试一次") + " · " : "") + issue;
             ToolTipService.SetToolTip(SessionHintTextBlock, SessionHintTextBlock.Text);
             return;
         }
@@ -156,7 +170,7 @@ public partial class MainWindow
         // The composer always belongs to the running project, even while another project's logs are selected.
         // Replace this bounded current status every timer tick; never append countdowns to observation logs.
         var healthSummary = ProviderHealthPresentation.Summary(health, DateTimeOffset.UtcNow, _effectiveUiLanguage);
-        var offlineHint = AllOfflineActive && _runtime == null ? _allOfflineLabel
+        var offlineHint = AllOfflineActive && _runtime == null ? QueueStatus
             : offline is not null && (offline.Enabled || offline.OfflineOnly)
             ? UiText(offline.Hint, Math.Max(0, offline.RemainingLines)) : null;
         SessionHintTextBlock.Text = languagePaused

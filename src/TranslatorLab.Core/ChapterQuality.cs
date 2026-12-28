@@ -8,6 +8,29 @@ internal static class ChapterQuality
     private static Regex Rule(string pattern) =>
         new(pattern, RegexOptions.CultureInvariant | RegexOptions.IgnoreCase | RegexOptions.NonBacktracking);
 
+    private static readonly Regex NamedSpeaker = Rule(
+        @"(?:^|[.!?] +)(\[[a-z_][a-z_0-9]{0,39}\]) said\b");
+    private static readonly Regex EchoedSpeaker = Rule(
+        @"(?:^|[。！？.!?] *)(\[[a-z_][a-z_0-9]{0,39}\])( +[她他])[说說]");
+
+    // Only a newly generated Ren'Py line can reach this helper. An explicit
+    // "[speaker] said" has one subject. Keep any pronoun after the verb.
+    internal static string ReviewSpeaker(string source, string value, string targetLanguage)
+    {
+        if (targetLanguage is not ("zh-CN" or "zh-TW") || source.Length > 1200 || value.Length > 2400
+            || !source.Contains("] said",StringComparison.OrdinalIgnoreCase)
+            || !(value.Contains(" 她",StringComparison.Ordinal) || value.Contains(" 他",StringComparison.Ordinal)))
+            return value;
+        var speaker = NamedSpeaker.Match(source);
+        var echo = EchoedSpeaker.Match(value);
+        if (!speaker.Success || !echo.Success || speaker.Groups[1].Value != echo.Groups[1].Value
+            || speaker.NextMatch().Success || echo.NextMatch().Success) return value;
+        var name = speaker.Groups[1].Value;
+        if (source.IndexOf(name,StringComparison.Ordinal) != source.LastIndexOf(name,StringComparison.Ordinal)
+            || value.IndexOf(name,StringComparison.Ordinal) != value.LastIndexOf(name,StringComparison.Ordinal)) return value;
+        return value.Remove(echo.Groups[2].Index,echo.Groups[2].Length);
+    }
+
     // Restrict amount substitutions to a single explicit currency on both sides.
     // Leave ranges, multiple numbers, exchange rates, scaled amounts and markup alone.
     private const string Decimal = @"[0-9]+(?:,[0-9]{3})*(?:\.[0-9]+)?";

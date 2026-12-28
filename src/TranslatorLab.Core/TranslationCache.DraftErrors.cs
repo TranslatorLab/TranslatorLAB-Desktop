@@ -9,6 +9,21 @@ internal sealed partial class TranslationCache
     internal static bool HasDefiniteDraftError(string sourceLanguage, string targetLanguage,
         string kind, string source, string translation, string? previous = null)
     {
+        if (DisplayWebAddress.Changed(source, translation) && !(kind == "ui" && DisplayWebAddress.IsHostLabel(source, translation))
+            || IsEmptyDialogueDraft(sourceLanguage, targetLanguage, kind, source, translation)
+            || IsMissingProseDraft(sourceLanguage, targetLanguage, kind, source, translation)) return true;
+        // Count only new replacement characters. Some sources already carry
+        // one and preserving it is not evidence of a damaged model response.
+        if (translation.Contains('\uFFFD')
+            && translation.AsSpan().Count('\uFFFD') > source.AsSpan().Count('\uFFFD')) return true;
+        if (TargetLanguageValidation.HasUnexpectedDraftLanguage(
+                sourceLanguage, targetLanguage, kind, source, translation)) return true;
+        if (sourceLanguage is "auto" or "en" && targetLanguage is "zh-CN" or "zh-TW"
+            && (kind is "dialogue" or "menu" && ChapterRowLeak.IsLeak(source, translation)
+                || kind is "dialogue" or "menu" or "text" or "ui" or "script" or "description" or "other"
+                   && HasInstructionEcho(source,translation)
+                || kind == "dialogue" && (HasSplicedDialogue(source,translation)
+                    || HasImitationSlot(source,translation)))) return true;
         // Keep current publication, inherited rows and backed-up draft
         // repairs aligned. Human edits may intentionally retain a spelling.
         if (sourceLanguage is "auto" or "en" && targetLanguage is "zh-CN" or "zh-TW"
@@ -23,7 +38,9 @@ internal sealed partial class TranslationCache
                     && DisguisedMask.IsMatch(translation) && !DisguisedMask.IsMatch(source)
                 || source.Contains('[') && translation.Contains('V') && BareMask.IsMatch(translation)
                     && !BareMask.IsMatch(source)
+                || IsOrphanParenthesis(source,translation)
                 || IsTruncatedStammer(source,translation)
+                || CopiedHesitantQuestion(source,translation)
                 || source.Length >= 20 && translation.Length >= 12 && IsEnglishEcho(source,translation))) return true;
         if (sourceLanguage is "en" or "auto" && targetLanguage is "zh-CN" or "zh-TW"
             && kind is "dialogue" or "menu" or "ui" && source is { Length: >= 40 and <= 1200 }
@@ -93,6 +110,25 @@ internal sealed partial class TranslationCache
     private static bool ProseOnly(string text) => text.All(c => char.IsAsciiLetter(c) || char.IsWhiteSpace(c)
         || c is '.' or ',' or '!' or '?' or '…' or '。' or '，' or '！' or '？' or '、'
             or '-' or '—' or '–' or '\'' or '"' or '‘' or '’' or '“' or '”');
+
+    // A copied question can be shorter than an English clause. Require
+    // a repeated initial AND a paused interrogative or a subject and verb.
+    // Preserve plain sounds, acronyms, names and markup.
+    private static readonly Regex HesitantQuestion = new(
+        @"\A(?:-[A-Za-z][a-z]{2,11}-(?:\.{3}|…+) +)?([A-Za-z])-"
+        + @"((?:[Ww](?:ho|hat|hen|here|hy|hich)|[Hh]ow)(?:\.{3}|…+)"
+        + @"|(?:[Dd](?:id|o|oes)|[Cc](?:an|ould)|[Ww](?:ill|ould|as|ere)|[Ss]hould|[Aa](?:re|m)|[Ii]s|[Hh]a(?:ve|s))"
+        + @" (?:I|you|he|she|it|we|they)(?: [a-z]+){1,4}(?:\.{3}|…+)?)\?{1,3}\z",
+        RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
+
+    private static bool CopiedHesitantQuestion(string source, string translation)
+    {
+        if (source.Length > 80 || source[^1] != '?' || source != translation
+            || !source.Contains('-')) return false;
+        var question = HesitantQuestion.Match(source);
+        return question.Success && char.ToUpperInvariant(question.Groups[1].Value[0])
+            == char.ToUpperInvariant(question.Groups[2].Value[0]);
+    }
 
     // E.g. "T-the ..." collapsed to "T--". Do not infer omissions from
     // a short utterance or a repeated vocalization. Keep controls out of it.
@@ -190,6 +226,26 @@ internal sealed partial class TranslationCache
     private static readonly Regex EchoPrompt = DraftPattern(
         @"\b(?:are you sure|do you want|would you like)\b.*\b(?:quit|exit|overwrite|delete|save|load|restart|continue|skip|resume)\b");
 
+    // A model can emit just the opening of an aside and then advance to
+    // the next numbered row. This is distinct from a deliberate pause.
+    internal static bool IsOrphanParenthesis(string source,string translation)
+    {
+        var value = translation.AsSpan().Trim();
+        if (value.Length != 1 || value[0] is not ('(' or ')' or '（' or '）')
+            || source.Length is < 11 or > 1200 || source[^1] is not ('.' or '?' or '!' or '…')
+            || source.Any(c => !char.IsAsciiLetter(c) && c is not (' ' or '.' or ',' or '!' or '?' or '…'
+                or '-' or '—' or '–' or '\'' or '’' or '*'))
+            || KeyInstruction.IsMatch(source) || ParenthesisTopic.IsMatch(source)) return false;
+        return source.Count(char.IsAsciiLetter) >= 8
+            && (ProseWord.Matches(source).Select(m => m.Value)
+                .Distinct(StringComparer.OrdinalIgnoreCase).Take(3).Count() == 3 || PausedLaugh.IsMatch(source));
+    }
+
+    private static readonly Regex PausedLaugh = DraftPattern(
+        @"^[a-z]{4,10}(?:\.{3}|…) +(?:ha-ha|he-he|ho-ho)[.!?]$");
+    private static readonly Regex ParenthesisTopic = DraftPattern(
+        @"\b(?:parenthes[ei]s|parens?|brackets?|symbols?|punctuation|glyphs?|emoticons?)\b");
+
     // A stammer can leave just its initial. Restrict rejection to a single
     // Latin letter for clearly sentence-like English. Preserve short labels,
     // bindings, markup, identifiers, and title case even in menu/UI entries.
@@ -249,6 +305,184 @@ internal sealed partial class TranslationCache
 
     private static Regex DraftPattern(string pattern) => new(pattern,
         RegexOptions.CultureInvariant | RegexOptions.IgnoreCase | RegexOptions.NonBacktracking);
+
+    // Compact generation can echo diamond-shaped stand-ins for names
+    // after the real controls were restored. Check authored style wrappers
+    // only. Do not take a symbol from UI, item names or an actual glyph.
+    private const string SlotImitations = "◊◎◦\uF0B7";
+    private static readonly Regex AppendedSlot = DraftPattern(@"(?:…|\.{3})\s*◊\s*的[\u3400-\u9fff]");
+    private static readonly Regex GlyphTopic = DraftPattern(
+        @"\b(?:diamonds?|circles?|dots?|symbols?|glyphs?|bullets?|marks?|icons?|rings?|shapes?|rhombus|targets?)\b");
+    internal static bool HasImitationSlot(string source,string translation)
+    {
+        if (source.Length is < 12 or > 4096 || translation.Length > 8192
+            || translation.AsSpan().IndexOfAny(SlotImitations) < 0 || source.AsSpan().IndexOfAny(SlotImitations) >= 0
+            || source[0] != '{' || source[1] is not ('i' or 'u' or 'b') || source[2] != '}'
+            || !source.EndsWith("{/" + source[1] + "}", StringComparison.Ordinal)
+            || source.AsSpan(3,source.Length-7).IndexOfAny("{}[]\r\n") >= 0) return false;
+        int words = EnglishLetters.Count(source);
+        // Short asides normally lack sufficient evidence. A new possessive
+        // subject after the final ellipsis is a separate, invented clause.
+        bool tail = words == 2 && source.AsSpan(0,source.Length-4).EndsWith("...",StringComparison.Ordinal)
+            && AppendedSlot.IsMatch(translation);
+        return (words >= 3 || tail) && !GlyphTopic.IsMatch(source) && HanCharacter.IsMatch(translation);
+    }
+
+    private const string StrayGeometry = "⦊⦉⧄⧆⧺⦋";
+    private static readonly Regex ExtraTurns = DraftPattern("[。！？?!…]—");
+    private static readonly Regex SourceSentenceEnds = DraftPattern("[.?!]+");
+    private static readonly Regex HanCharacter = DraftPattern(@"[\u3400-\u9fff]");
+
+    private static readonly Regex PausedWord = DraftPattern(@"[a-z]+(?:['’-][a-z]+)*");
+
+    // A Ren'Py interpolation immediately before the first pause can drift
+    // several sentences into a long draft even when all control IDs survive.
+    // Check the restored text only. Never move a variable to a guessed position.
+    private static bool HasDisplacedRenPyVariable(string from, string to, string kind, string source, string value)
+    {
+        if (kind != "dialogue" || from is not ("auto" or "en") || to is not ("zh-CN" or "zh-TW")
+            || source.Length is < 86 or > 4096 || value.Length is < 25 or > 8192) return false;
+        int open = source.IndexOf('[');
+        if (open < 40) return false;
+        int close = source.IndexOf("]...", open, StringComparison.Ordinal);
+        if (close <= open + 1 || close - open > 65 || source.Length - close - 4 < 40) return false;
+        var name = source.AsSpan(open + 1, close - open - 1);
+        if (char.IsAsciiDigit(name[0])) return false;
+        foreach (char c in name)
+            if (!char.IsAsciiLetterOrDigit(c) && c != '_') return false;
+
+        int at = value.IndexOf('[');
+        var slot = source.AsSpan(open, close - open + 1);
+        if (at < 22 || !value.AsSpan(at).StartsWith(slot, StringComparison.Ordinal)
+            || value.AsSpan().IndexOfAny("()（）{}\\\r\n") >= 0
+            || value.AsSpan(at + slot.Length).IndexOfAny('[', ']') >= 0) return false;
+
+        int han = 0, pauses = 0;
+        bool clause = false;
+        foreach (char c in value.AsSpan(0, at))
+        {
+            if (c is >= '\u3400' and <= '\u4dbf' or >= '\u4e00' and <= '\u9fff')
+            {
+                han++;
+                clause = true;
+            }
+            else if (c is '…' or '.' or '!' or '?' or '。' or '！' or '？')
+            {
+                // A second pause needs intervening prose, even for spaced dots.
+                if (clause) pauses++;
+                clause = false;
+            }
+            else if (c is not (' ' or '\t' or '　' or '，' or ',' or '、' or '；' or '：')) return false;
+        }
+        if (han < 20 || pauses < 2) return false;
+        return EnglishClause(source.AsSpan(0, open).Trim(' '), false)
+            && EnglishClause(source.AsSpan(close + 4).Trim(' '), true);
+
+        static bool EnglishClause(ReadOnlySpan<char> text, bool allowStops)
+        {
+            if (text.Length < 40 || !char.IsAsciiLetter(text[0])) return false;
+            foreach (char c in text)
+                if (!char.IsAsciiLetter(c) && c is not (' ' or ',' or '-' or '\'' or '’')
+                    && !(allowStops && c is '.' or '!' or '?')) return false;
+            return PausedWord.Matches(text.ToString()).Select(m => m.Value)
+                .Distinct(StringComparer.OrdinalIgnoreCase).Take(7).Count() == 7;
+        }
+    }
+
+    private static readonly Regex ExtraTurnBoundary = DraftPattern(@"\)[ \t]+\(");
+    private static readonly Regex ExtraTurnMarkup = DraftPattern(@"\{[^{}\r\n]*\}|\[[^\[\]\r\n]*\]");
+    private static readonly Regex ExtraTurnWords = new(@"[A-Za-z]+(?:['’][A-Za-z]+)*",
+        RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
+    private static readonly HashSet<string> ExtraTurnGrammar = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "i", "me", "my", "myself", "you", "your", "it", "its", "is", "was", "we", "our", "he", "she", "they",
+        "this", "that", "those", "these", "not", "never", "the", "a", "an", "and", "but", "for", "of", "in",
+        "to", "at", "on", "why", "where", "when", "what", "how", "do", "did", "could", "would", "can", "am",
+        "will", "if", "are", "or", "no", "with", "so", "have", "has", "her", "his", "him", "some"
+    };
+    private static readonly Regex ExtraTurnTopic = DraftPattern(
+        @"\b(?:english|bilingual|translat\w*|interpret\w*|subtitles?|lyrics?|languages?|dictionary|original|quotes?|headings?|titles?|captions?)\b");
+    private static readonly Regex ExtraTurnLabel = DraftPattern(
+        @"\b(?:transcripts?|transcription|romanization|glossary|foreign|latin|spelling|locali[sz]\w*|sms|text messages?|proper names?|phone messages?|quotations?)\b");
+    private static readonly Regex ExtraTurnUrl = DraftPattern(@"https?://|www\.");
+
+    // Some whole-chapter drafts append another English turn to a
+    // translated aside. Require a new boundary and English prose after
+    // it. Never trim the tail, since it may contain one of the slots.
+    private static bool HasExtraEnglishTurn(string source, string target)
+    {
+        if (!target.Contains(')') || !ExtraTurnBoundary.IsMatch(target)
+            || ExtraTurnUrl.IsMatch(source) || ExtraTurnUrl.IsMatch(target)) return false;
+        var src = ExtraTurnMarkup.Replace(source, "◆").Trim();
+        var dst = ExtraTurnMarkup.Replace(target, "◆").Trim();
+        if (src.Any(c => char.IsLetter(c) && !char.IsAsciiLetter(c))
+            || ExtraTurnWords.Count(src) < 5 || ExtraTurnTopic.IsMatch(src) || ExtraTurnLabel.IsMatch(src)) return false;
+        var boundary = ExtraTurnBoundary.Match(dst);
+        if (!boundary.Success) return false;
+        string head = dst[..boundary.Index];
+        if (src.StartsWith('(') && src.EndsWith(')'))
+        {
+            if (!head.StartsWith('(')) return false;
+            src = src[1..^1];
+            head = head[1..];
+        }
+        if (src.AsSpan().IndexOfAny("()（）") >= 0 || head.AsSpan().IndexOfAny("()（）") >= 0
+            || HanCharacter.Count(head) < 5 || EnglishLetters.IsMatch(head)) return false;
+        var tail = dst[(boundary.Index + boundary.Length)..];
+        if (!ProseWord.Matches(tail).Any(m => ExtraTurnGrammar.Contains(m.Value))) return false;
+        int count = 0, lower = 0;
+        var distinct = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (Match match in ExtraTurnWords.Matches(tail))
+        {
+            count++;
+            if (!match.Value.Any(char.IsAsciiLetterUpper)) lower++;
+            distinct.Add(match.Value);
+            if (count >= 5 && lower >= 3 && distinct.Count >= 4) return true;
+        }
+        return false;
+    }
+
+    // Match the chapter worker when recalling previously accepted machine
+    // drafts. Preserve authored multi-speaker lines and decorative glyphs.
+    internal static bool HasSplicedDialogue(string source,string translation)
+    {
+        if (source.Length > 4096 || translation.Length > 8192) return false;
+        if (HasExtraEnglishTurn(source, translation)) return true;
+        bool dash = translation.Contains('—');
+        bool stray = translation.AsSpan().IndexOfAny(StrayGeometry) >= 0;
+        if ((!dash && !stray) || source.Contains('—') || source.Contains("--",StringComparison.Ordinal)
+            || source.AsSpan().IndexOfAny(StrayGeometry) >= 0
+            || !EnglishLetters.IsMatch(source) || !HanCharacter.IsMatch(translation)) return false;
+        if (stray && (dash || translation.Count(c => StrayGeometry.Contains(c)) >= 2)) return true;
+        int count = ExtraTurns.Count(translation);
+        return count >= 3 && EnglishLetters.Count(source) >= 3 && count > SourceSentenceEnds.Count(source) + 1;
+    }
+
+    // HY occasionally appends a heading before returning the remaining
+    // controls. Even ordered tags can then be attached to the wrong word.
+    private static readonly Regex InstructionEcho = DraftPattern(
+        @"(?:^|[。！？.!?）)\]}]|……|——)\s*翻[译譯][结結]果(?:如下)?\s*(?:[:：]|\[|\{|\z)|保留[编編][号號]和占位符|(?:此处|此處|原文).{0,20}占位符");
+    private static readonly Regex TranslationTopic = DraftPattern(
+        @"translat|interpret|locali[sz]|language|subtitle|dictionary|place[- ]?holders?|\b(?:tokens?|slots?)\b|占位符|翻[译譯訳]|[译譯]文|번역");
+    private static readonly Regex AddedNote = DraftPattern(
+        @"[注註]\s*[:：]\s*(?:原文|原句|此处|此處|本句|这句|這句)");
+    private static readonly Regex AuthoredNote = DraftPattern(
+        @"\b(?:notes?|original|transcri[a-z]*|annotations?)\b|[注註]|原文");
+    // A menu can echo multiple prompt headings without the word "translation".
+    // Require the entire numbering directive plus a second independent label.
+    private static readonly Regex MenuNumberDirective = DraftPattern(
+        @"[（(]\s*保留[编編][号號]\s*[、,，]\s*[竖豎竪][线線]和(?:括[号號][内內])?代[号號]\s*[:：]\s*[（(]?\s*[0-9０-９]{3}\s*[）)]");
+    private static readonly Regex MenuOutputHeading = DraftPattern(
+        @"[（(]\s*(?:[译譯]文|呼[应應]提[问問]|[简簡][洁潔]自然)\s*[:：]");
+    internal static bool HasInstructionEcho(string source,string translation) =>
+        translation.Length <= 8192 && source.Length <= 4096
+        && (translation.AsSpan().IndexOfAny('翻','注','註') >= 0 || translation.Contains("占位符",StringComparison.Ordinal)
+            || translation.Contains("保留", StringComparison.Ordinal))
+        && (InstructionEcho.IsMatch(translation) || AddedNote.IsMatch(translation) && !AuthoredNote.IsMatch(source)
+            || MenuNumberDirective.IsMatch(translation) && MenuOutputHeading.IsMatch(translation)
+               && !MenuNumberDirective.IsMatch(source))
+        && !TranslationTopic.IsMatch(source) && EnglishLetters.IsMatch(source);
+    private static readonly Regex EnglishLetters = DraftPattern("[a-z]{2,}");
 
     private static readonly Regex ForgetEvent = DraftPattern(
         @"\bforget (?:that )?(?:this|that|it|this incident|any of this) ever happened\b");
@@ -317,10 +551,23 @@ internal sealed partial class TranslationCache
 
     // A bare number may be a jersey or seat number. Only consult old script
     // locations for this exact candidate, never to supply translation history.
-    private static bool HasCachedDraftError(string[] parts, string? value, CacheDocument? document)
+    // A generic, unbound Ren'Py script key can come from an older pickle
+    // scan. Do not infer provenance for UI, marked lines or other engines.
+    private static bool IsNativeScriptCode(string kind, string context, string text) =>
+        kind == "script" && RenPyNativeLanguageContext.TryRead(context, out _, out var location)
+        && location.Length == 0 && RenPyCompiledMetadata.IsUnboundScriptCode(text);
+
+    private static bool HasCachedDraftError(string[] parts, string? value, CacheDocument? document,
+        bool rpgMaker = false, bool renPy = false)
     {
         if (parts.Length is not (4 or 5) || string.IsNullOrWhiteSpace(value)) return false;
-        if (HasDefiniteDraftError(parts[0], parts[1], parts[2], parts[^1], value) || EnglishUiDraft(parts,value)) return true;
+        if (HasDefiniteDraftError(parts[0], parts[1], parts[2], parts[^1], value) || EnglishUiDraft(parts,value)
+            || parts.Length == 5 && IsNativeScriptCode(parts[2], parts[3], parts[4])
+            || !rpgMaker && (renPy || parts.Length == 5 && RenPyNativeLanguageContext.TryRead(parts[3], out _, out _))
+                && HasDisplacedRenPyVariable(parts[0], parts[1], parts[2], parts[^1], value)
+            || !rpgMaker && parts.Length == 5 && CommonGameUiTranslations.IsMistypedSavePageDraft(
+                parts[0], parts[1], parts[2], parts[3], parts[4], value)
+            || rpgMaker && RpgMakerTextSyntax.HasUntranslatedVisibleBracket(parts[^1], value, parts[1], parts[2], parts[0])) return true;
         if (document == null || parts[1] != "es" || !IsAgeAnswer(parts[^1], value, out _)
             || !TryScriptLine(parts, out var line)) return false;
         var questions = document.AgeQuestions.Value;

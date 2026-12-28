@@ -40,7 +40,7 @@ internal sealed partial class TranslationCache
                     || !cache.IsSafeOwnedRenPyTranslation(key, value, quality)) return;
                 var parts = key.Split('\u001e');
                 if (HasWrongLanguage(parts, value, quality) || quality == TranslationResultQuality.MachineDraft
-                    && HasCachedDraftError(parts, value, null)) return;
+                    && HasCachedDraftError(parts, value, null, rpg)) return;
                 if (memory.Entries.TryGetValue(key, out var prior))
                 {
                     if (prior != value)
@@ -119,11 +119,13 @@ internal sealed partial class TranslationCache
     private bool Recall(string source, string target, string kind, string context, string text)
     {
         if (RecallMemory(source, target, kind, context, text)) return true;
+        if (UsesRenPySyntax && CommonGameUiTranslations.TrySavePageTab(source, target, kind, context, text, out var tab)
+            && (_libraryRenPy || _nativeStore!.OwnsKey(Key(source, target, kind, context, text))))
+            return TrySetIfAbsent(source, target, kind, context, text, tab);
         // Compiled screen literals also occur outside menu:* contexts. Keep
         // their exact key, preserving prior imports and user edits.
         if (kind != "ui" || !UsesRenPySyntax
-            || !CommonGameUiTranslations.NumberedUiLabels.TryGetValue(text, out var translated)
-            || !CommonGameUiTranslations.NumberedLabelLanguage(source, text) || HyLanguageCatalog.Normalize(target) != "zh-CN"
+            || !CommonGameUiTranslations.TryNumberedUiLabel(source, target, text, out var translated)
             || (!_libraryRenPy && !_nativeStore!.OwnsKey(Key(source, target, kind, context, text)))
             || (RenPyNativeLanguageContext.TryRead(context, out var layer, out _) && layer.Length != 0
                 && !RenPySourceLanguageLayer.LanguageAliases("en").Contains(layer))) return false;
@@ -144,11 +146,18 @@ internal sealed partial class TranslationCache
                     && _sharedUi.TryAdd(ui, translated)) { _mutationVersion++; _contentRevision++; }
             }
         }
+        // Quarantine is completed during startup, before concurrent lookups.
         // Historical snapshots stay read-only. An old draft echo must not
         // hide a usable earlier spelling in the same source language layer.
         bool TryCandidate(string candidate, out string value)
         {
             if (!_memory.Entries.TryGetValue(candidate, out value!)) return false;
+            if (_libraryRenPy && CommonGameUiTranslations.IsMistypedSavePageDraft(source, target, kind, context, text, value)
+                && _memory.Qualities.GetValueOrDefault(candidate, TranslationResultQuality.CodexFinal)
+                    == TranslationResultQuality.MachineDraft) return false;
+            if (kind == "dialogue" && _shiftedDrafts.Contains(key)
+                && _memory.Qualities.GetValueOrDefault(candidate, TranslationResultQuality.CodexFinal) == TranslationResultQuality.MachineDraft)
+                return false;
             return kind != "name"
                 || _memory.Qualities.GetValueOrDefault(candidate, TranslationResultQuality.CodexFinal)
                     != TranslationResultQuality.MachineDraft

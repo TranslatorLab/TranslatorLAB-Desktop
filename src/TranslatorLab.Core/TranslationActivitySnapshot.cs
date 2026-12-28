@@ -1,4 +1,5 @@
 ﻿using System.Collections.Concurrent;
+using System.Text.Json.Serialization;
 
 namespace TranslatorLab.App;
 
@@ -31,6 +32,19 @@ internal sealed record OfflineChapterFailure
     public int ChapterRows { get; }
     public string Code { get; }
 
+    // Only locally defined text may be displayed for a worker reason.
+    // The raw provider exception and the message are not serialized.
+    internal static string? WorkerReason(string? code) => code switch
+    {
+        "CHAPTER_ROW_LIMIT" => "单行译文超出合理长度。",
+        "CHAPTER_ROW_IDS" => "译文中混入了章节行号。",
+        "CHAPTER_SHIFT" => "相邻译文疑似错位。",
+        "CHAPTER_REPEAT" => "不同对白中出现了大段重复译文。",
+        "CHAPTER_COPY" => "模型连续照抄了多行原文。",
+        "CHAPTER_NOTE" => "模型在译文中添加了额外说明。",
+        _ => null
+    };
+
     internal OfflineChapterFailure(int number, int rows, string? code)
     {
         Chapter = number + 1;
@@ -39,16 +53,38 @@ internal sealed record OfflineChapterFailure
         if (code?.StartsWith("OFFLINE_", StringComparison.Ordinal) == true) code = code[8..];
         Code = code switch
         {
+            // Timeouts stay transient. WorkerReason also identifies terminal content rejections.
+            "TIMEOUT" => code,
             "OUTPUT_LIMIT" or "CHAPTER_LIMIT" or "INPUT_LIMIT" or "CHAPTER_ALIGNMENT"
                 or "CHAPTER_MARKERS" or "CHAPTER_OUTPUT_REJECTED" or "INVALID_OUTPUT"
                 or "TARGET_LANGUAGE" or "LANGUAGE_INVALID" or "COOLDOWN" or "INFERENCE_FAILED" => code,
+            string detail when WorkerReason(detail) != null => detail,
             _ => "CHAPTER_FAILED"
         };
     }
 }
 
 internal sealed record OfflineFailureSummary(int RemainingLines, int FailedChapters,
-    IReadOnlyList<OfflineChapterFailure> Chapters);
+    IReadOnlyList<OfflineChapterFailure> Chapters)
+{
+    // Only the closed categories from the final cache pass are exported.
+    // Unknown provider or plugin labels can contain original text.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyDictionary<string, int>? RemainingByKind { get; init; }
+
+    internal static string Category(string? kind) => kind switch
+    {
+        "dialogue" or "menu" or "name" or "ui" or "description" => kind,
+        _ => "other"
+    };
+}
+
+// Empty catalogs and execution faults both set HasError. Keep their legacy
+// meaning, but export only a closed set of stages for unattended diagnostics.
+[JsonConverter(typeof(JsonStringEnumConverter<OfflineFaultStage>))]
+internal enum OfflineFaultStage { Open, Scan, Translate, Save, Release, MissingGame, LiveOnly, UnityCrashHandler }
+
+internal sealed class OfflineLiveOnlyException(string message) : InvalidOperationException(message) { }
 
 internal sealed record OfflineTranslationSnapshot(bool Enabled, bool IsScanning, int TotalLines,
     int CompletedLines, int RemainingLines, bool PrioritizingLiveText)
@@ -61,6 +97,8 @@ internal sealed record OfflineTranslationSnapshot(bool Enabled, bool IsScanning,
     public OfflineFailureSummary? Failure { get; init; }
     public bool WasCancelled { get; init; }
     public long ProgressVersion { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public OfflineFaultStage? FaultStage { get; init; }
 }
 
 internal sealed record CatalogActivitySnapshot(
@@ -73,6 +111,7 @@ internal sealed record CatalogActivitySnapshot(
     bool WasCancelled = false)
 {
     public OfflineFailureSummary? Failure { get; init; }
+    public OfflineFaultStage? FaultStage { get; init; }
 }
 
 internal sealed record TranslationRuntimeActivitySnapshot(

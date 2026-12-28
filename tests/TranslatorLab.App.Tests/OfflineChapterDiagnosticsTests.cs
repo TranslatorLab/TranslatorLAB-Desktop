@@ -17,6 +17,17 @@ public sealed class OfflineChapterDiagnosticsTests : IDisposable
         Assert.Equal(expected,new OfflineChapterFailure(2, 40, code).Code);
     }
 
+    [Theory]
+    [InlineData("dialogue", "dialogue")]
+    [InlineData("description", "description")]
+    [InlineData("name", "name")]
+    [InlineData("menu", "menu")]
+    [InlineData("ui", "ui")]
+    [InlineData("private plugin details", "other")]
+    [InlineData(null, "other")]
+    public void FailureCategoriesNeverExposeArbitraryKinds(string? raw, string expected) =>
+        Assert.Equal(expected, OfflineFailureSummary.Category(raw));
+
     private static CatalogEntry Row(int line, int chapter, string text) =>
         new("dialogue", text, $"label:scene_{chapter}", "game/story.rpy", $"line:{line}")
         { StoryChapter = chapter };
@@ -61,6 +72,9 @@ public sealed class OfflineChapterDiagnosticsTests : IDisposable
         });
         Assert.NotNull(failure);
         Assert.Equal(1, failure.RemainingLines);
+        var remaining = Assert.Single(failure.RemainingByKind!);
+        Assert.Equal("dialogue", remaining.Key);
+        Assert.Equal(1, remaining.Value);
         Assert.Equal(1, failure.FailedChapters);
         var issue = Assert.Single(failure.Chapters);
         Assert.Equal(2, issue.Chapter);
@@ -107,6 +121,8 @@ public sealed class OfflineChapterDiagnosticsTests : IDisposable
         });
         Assert.NotNull(failure);
         Assert.Equal(5, failure.FailedChapters);
+        Assert.Equal(5, failure.RemainingByKind!["dialogue"]);
+        Assert.Equal(failure.RemainingLines, failure.RemainingByKind.Values.Sum());
         Assert.Equal(new[] { 1, 2, 3 }, failure.Chapters.Select(x => x.Chapter));
         Assert.All(failure.Chapters, issue => Assert.Equal("CHAPTER_FAILED", issue.Code));
         Assert.DoesNotContain("private-detail", JsonSerializer.Serialize(failure));
@@ -141,6 +157,8 @@ public sealed class OfflineChapterDiagnosticsTests : IDisposable
             return Task.FromResult<IOfflineProjectSession>(new Session(state));
         }, (_, _, _, _) => { }, attempts.Add, default);
         Assert.Equal(2, attempts.Count);
+        Assert.Equal(OfflineProjectOutcome.Incomplete, attempts[0].Outcome);
+        Assert.Equal(recovered ? OfflineProjectOutcome.Completed : OfflineProjectOutcome.Incomplete, attempts[1].Outcome);
         Assert.False(attempts[0].Retry);
         Assert.True(attempts[1].Retry);
         Assert.Equal("OUTPUT_LIMIT", Assert.Single(attempts[0].Failure!.Chapters).Code);

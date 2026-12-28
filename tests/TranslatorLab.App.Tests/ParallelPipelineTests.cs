@@ -3,6 +3,7 @@ using TranslatorLab.App;
 
 namespace TranslatorLab.App.Tests;
 
+[Collection("Offline scheduling")]
 public sealed class ParallelPipelineTests
 {
     [Fact]

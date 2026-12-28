@@ -1,5 +1,11 @@
 namespace TranslatorLab.App.Tests;
 
+// These tests time worker wake-ups and task scheduling under real deadlines.
+// Keep the concurrency inside the tests independent of other suites.
+[CollectionDefinition("Offline scheduling", DisableParallelization = true)]
+public sealed class OfflineSchedulingCollection { }
+
+[Collection("Offline scheduling")]
 public sealed class OfflineProjectQueueTests
 {
     private static readonly OfflineTranslationSnapshot Done = new(true, false, 10, 10, 0, false)
@@ -26,6 +32,76 @@ public sealed class OfflineProjectQueueTests
         CancellationToken stop = default, params string[] names) =>
         queue.RunAsync(names.Select(P).ToArray(), start, (_, _, _, _) => { }, _results.Add, stop)
             .WaitAsync(TimeSpan.FromSeconds(5));
+
+    [Fact]
+    public async Task MissingExecutableIsClassifiedBeforeSetupAndCanReturnOnTheRetry()
+    {
+        var dir = Directory.CreateTempSubdirectory("tl-queue-registration-");
+        try
+        {
+            var exe = Path.Combine(dir.FullName, "private-name", "game.exe");
+            int opened = 0;
+            await Run(new(), (p, _) =>
+            {
+                if (p.Id == "next")
+                {
+                    Directory.CreateDirectory(Path.GetDirectoryName(exe)!);
+                    File.WriteAllBytes(exe, []);
+                }
+                MissingOfflineGameException.Check(exe);
+                opened++;
+                return Task.FromResult<IOfflineProjectSession>(new Fake(() => Done));
+            }, default, "missing", "next");
+            Assert.Equal(2, opened);
+            Assert.Equal(3, _results.Count);
+            Assert.Equal(OfflineFaultStage.MissingGame, _results[0].FaultStage);
+            Assert.Null(_results[0].Detail);
+            Assert.True(_results[0].NeedsRetry);
+            Assert.Equal("missing", _results[^1].Project.Id);
+            Assert.True(_results[^1].Retry);
+            Assert.Equal(OfflineProjectOutcome.Completed, _results[^1].Outcome);
+            Assert.Null(_results[^1].FaultStage);
+            Assert.Throws<MissingOfflineGameException>(() => MissingOfflineGameException.Check(dir.FullName));
+            Assert.Throws<MissingOfflineGameException>(() => MissingOfflineGameException.Check(exe+".gone"));
+        }
+        finally { dir.Delete(true); }
+    }
+
+    [Fact]
+    public async Task LiveOnlyAndHelperExecutablesHaveDistinctReasonsAndDoNotStopTheNextGame()
+    {
+        var dir = Directory.CreateTempSubdirectory("tl-queue-helper-");
+        try
+        {
+            var exe = Path.Combine(dir.FullName, "UnityCrashHandler64.exe");
+            File.WriteAllBytes(exe, []);
+            File.WriteAllBytes(Path.Combine(dir.FullName, "UnityPlayer.dll"), []);
+            await Run(new(), (p, _) =>
+            {
+                if (p.Id == "helper") GameDetector.Detect(exe);
+                if (p.Id == "live") throw new OfflineLiveOnlyException("do not export");
+                return Task.FromResult<IOfflineProjectSession>(new Fake(() => Done));
+            }, default, "live", "helper", "next");
+            Assert.Equal(OfflineProjectOutcome.Completed, _results[2].Outcome);
+            Assert.Equal(OfflineFaultStage.LiveOnly, _results[0].FaultStage);
+            Assert.Equal(OfflineFaultStage.UnityCrashHandler, _results[1].FaultStage);
+            Assert.All(_results.Where(r => r.Project.Id != "next"), r =>
+            {
+                Assert.Equal(OfflineProjectOutcome.Failed, r.Outcome);
+                Assert.Null(r.Detail);
+                Assert.NotEqual("需要处理", OfflineProgressPresentation.FaultLabel(r.FaultStage));
+            });
+        }
+        finally { dir.Delete(true); }
+    }
+
+    [Fact]
+    public async Task MissingInternalFileIsAnOpenErrorNotAMissingGame()
+    {
+        await Run(new(), (_, _) => throw new FileNotFoundException("dependency"), default, "game");
+        Assert.Equal(2, _results.Count);
+        Assert.All(_results, r => Assert.Equal(OfflineFaultStage.Open, r.FaultStage));
+    }
 
     [Fact]
     public async Task CachedSkippedAndOnlyProblemsRetriedOnceAfterOtherGames()
@@ -57,6 +133,67 @@ public sealed class OfflineProjectQueueTests
         Assert.Equal(OfflineProjectOutcome.Empty, _results[4].Outcome);
         Assert.True(_results.Last().Retry);
         Assert.Equal(OfflineProjectOutcome.Completed, _results.Last().Outcome);
+    }
+
+    [Fact]
+    public async Task TerminalGapsAreIncompleteButStageAndQualityErrorsStillFail()
+    {
+        var gaps = Done with { CompletedLines = 8, RemainingLines = 2, FailedLines = 2, HasError = true };
+        await Run(new(), (project, _) =>
+        {
+            var status = project.Id switch
+            {
+                "quality" => Done with { HasError = true },
+                "save" => gaps with { FaultStage = OfflineFaultStage.Save },
+                "early" => gaps with { IsFinished = false },
+                _ => gaps
+            };
+            return Task.FromResult<IOfflineProjectSession>(new Fake(() => status));
+        }, default, "gaps", "quality", "save", "early");
+        Assert.Equal(8, _results.Count);
+        foreach (var retry in new[] { false, true })
+        {
+            var attempts = _results.Where(x => x.Retry == retry).ToArray();
+            Assert.Equal(new[] { OfflineProjectOutcome.Incomplete, OfflineProjectOutcome.Failed,
+                OfflineProjectOutcome.Failed, OfflineProjectOutcome.Failed }, attempts.Select(x => x.Outcome));
+            Assert.Equal(OfflineFaultStage.Save, attempts[2].FaultStage);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ManualRetryOwnsLibraryBeforeOpenDeadlineAndSurvivesStoppingQueue(bool stopEarly)
+    {
+        using var stop = new CancellationTokenSource();
+        var manual = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var queue = new OfflineProjectQueue
+        {
+            ActiveChapterRetry = p => p.Id == "busy" ? manual.Task : null,
+            IdleLimit = TimeSpan.FromMilliseconds(100)
+        };
+        var opened = new List<string>();
+        var run = Run(queue, (project, token) =>
+        {
+            token.ThrowIfCancellationRequested();
+            opened.Add(project.Id);
+            return Task.FromResult<IOfflineProjectSession>(new Fake(() => Done));
+        }, stop.Token, "other", "busy");
+        try
+        {
+            await Task.Delay(250);
+            Assert.False(run.IsCompleted);
+            Assert.Equal(new[] { "other" }, opened);
+            if (stopEarly) stop.Cancel();
+            else manual.SetResult();
+            await run;
+            Assert.Equal(2, _results.Count);
+            Assert.False(_results[1].Retry);
+            Assert.Equal(stopEarly ? OfflineProjectOutcome.Stopped : OfflineProjectOutcome.Completed, _results[1].Outcome);
+            Assert.Equal(stopEarly ? 1 : 2, opened.Count);
+            Assert.Equal(!stopEarly, manual.Task.IsCompleted);
+        }
+        finally { manual.TrySetResult(); }
     }
 
     [Fact]
@@ -134,9 +271,37 @@ public sealed class OfflineProjectQueueTests
     }
 
     [Fact]
+    public async Task ZeroRowsDistinguishEmptyFromScanAndSaveFaultsAndRetryOnce()
+    {
+        var empty = Done with { TotalLines = 0, CompletedLines = 0, HasError = true };
+        await Run(new(), (p, _) =>
+        {
+            var snap = p.Id switch
+            {
+                "scan" => empty with { FaultStage = OfflineFaultStage.Scan },
+                "save" => empty with { FaultStage = OfflineFaultStage.Save },
+                "open" => throw new IOException("private path"),
+                _ => empty
+            };
+            return Task.FromResult<IOfflineProjectSession>(new Fake(() => snap));
+        }, default, "scan", "save", "empty", "open");
+        Assert.Equal(8, _results.Count);
+        foreach (var retry in new[] { false, true })
+        {
+            var attempts = _results.Where(item => item.Retry == retry).ToArray();
+            Assert.Equal(new[] { OfflineProjectOutcome.Failed, OfflineProjectOutcome.Failed,
+                OfflineProjectOutcome.Empty, OfflineProjectOutcome.Failed }, attempts.Select(item => item.Outcome));
+            Assert.Equal(new OfflineFaultStage?[] { OfflineFaultStage.Scan, OfflineFaultStage.Save,
+                null, OfflineFaultStage.Open }, attempts.Select(item => item.FaultStage));
+        }
+    }
+
+    [Fact]
     public void QueueLabelsHaveEnglishAndTraditionalChinese()
     {
         Assert.Equal("Translate all offline", UiStrings.Translate("全部离线翻译", "en"));
+        Assert.Equal("Offline text scan failed", UiStrings.Translate("离线文本扫描失败", "en"));
+        Assert.Equal("離線譯文儲存失敗", UiStrings.Translate("离线译文保存失败", "zh-Hant"));
         Assert.Equal("停止全部", UiStrings.Translate("停止全部", "zh-Hant"));
         Assert.Equal("五分鐘無進度，已跳過", UiStrings.Translate("五分钟无进度，已跳过", "zh-Hant"));
     }

@@ -478,6 +478,9 @@ internal sealed partial class GameTextCatalogScanner
         if (reports.Count != 0)
             document.Entries.RemoveAll(row => row != null && reports.Contains(row.Source)
                 && row.Context?.StartsWith("file:", StringComparison.Ordinal) == true);
+        RemoveDistributionNotices(document.Entries);
+        RemoveDevelopmentExports(document.Entries, cancellationToken);
+        RenPyCompiledMetadata.PlaybackBindings.RemoveFromLegacyCatalog(document.Entries);
         return NormalizeEntries(document.Entries);
     }
 
@@ -507,6 +510,8 @@ internal sealed partial class GameTextCatalogScanner
         }
 
         ScanOrdinaryTextFiles(root, dataDirectory, engine, entries, cancellationToken);
+        RemoveDistributionNotices(entries);
+        RemoveDevelopmentExports(entries, cancellationToken);
         if (engine == GameEngineKind.RenPy && !string.IsNullOrWhiteSpace(_sourceLanguage))
             entries.RemoveAll(entry => !RenPySourceLanguageLayer.IsCompatibleSourceText(entry.Text, _sourceLanguage));
         return NormalizeEntries(entries);
@@ -2176,6 +2181,7 @@ internal sealed partial class GameTextCatalogScanner
             : SelectManualSourceLayer(dataDirectory,_sourceLanguage,cancellationToken));
         var overlay=new RenPyCatalogOverlay(layer);
         var baseEntries = new List<CatalogEntry>();
+        var playback = new RenPyCompiledMetadata.PlaybackBindings();
         var characterScope = new RenPySourceReader.CharacterDefinitions();
         foreach (var path in EnumerateFiles(dataDirectory, cancellationToken))
         {
@@ -2188,13 +2194,14 @@ internal sealed partial class GameTextCatalogScanner
             }
             else if (extension.Equals(".rpyc", StringComparison.OrdinalIgnoreCase))
             {
-                ScanRenPyCompiledFile(root, path, baseEntries, cancellationToken, characterScope, overlay);
+                ScanRenPyCompiledFile(root, path, baseEntries, cancellationToken, characterScope, overlay, playback);
             }
             else if (extension.Equals(".rpa", StringComparison.OrdinalIgnoreCase))
             {
-                ScanRenPyArchive(root, path, baseEntries, cancellationToken, characterScope, overlay);
+                ScanRenPyArchive(root, path, baseEntries, cancellationToken, characterScope, overlay, playback);
             }
         }
+        playback.RemoveMatches(baseEntries);
         characterScope.Resolve((text,source,node) =>
             AddCandidate(baseEntries,"name",text,"character",source,node), cancellationToken,
             (text,source,node) => AddCandidate(baseEntries,"name",text,"character-display",source,node));
@@ -2296,7 +2303,8 @@ internal sealed partial class GameTextCatalogScanner
             }, enterLabel: line => chapter = lineOffset + line,
             includeCharacterNames: readNames, characterScope:declarations, characterSource:source, characterOffset:lineOffset,
             choiceMenu: line => choiceMenu = line > 0 ? lineOffset + line : 0,
-            choiceFlow: line => choiceFlow = line > 0 ? lineOffset + line : 0);
+            choiceFlow: line => choiceFlow = line > 0 ? lineOffset + line : 0,
+            chat: readNames ? entries.Add : null);
         if (readNames && characterScope == null)
         {
             declarations.Resolve((text,file,node) => AddCandidate(entries,"name",text,"character",file,node), cancellationToken,
@@ -2316,7 +2324,8 @@ internal sealed partial class GameTextCatalogScanner
         ICollection<CatalogEntry> entries,
         CancellationToken cancellationToken,
         RenPySourceReader.CharacterDefinitions characterScope,
-        RenPyCatalogOverlay overlay)
+        RenPyCatalogOverlay overlay,
+        RenPyCompiledMetadata.PlaybackBindings playback)
     {
         var archiveSource = RelativeSource(root, archivePath);
         try
@@ -2401,7 +2410,7 @@ internal sealed partial class GameTextCatalogScanner
                     else
                     {
                         ScanRenPyCompiledBytes(content, source, entries, cancellationToken,
-                            !index.ContainsKey(pair.Key[..^1]), characterScope, overlay);
+                            !index.ContainsKey(pair.Key[..^1]), characterScope, overlay, playback);
                     }
                 }
                 catch (Exception exception) when (IsRecoverableCatalogException(exception))
@@ -2428,7 +2437,8 @@ internal sealed partial class GameTextCatalogScanner
         ICollection<CatalogEntry> entries,
         CancellationToken cancellationToken,
         RenPySourceReader.CharacterDefinitions characterScope,
-        RenPyCatalogOverlay overlay)
+        RenPyCatalogOverlay overlay,
+        RenPyCompiledMetadata.PlaybackBindings playback)
     {
         var source = RelativeSource(root, path);
         try
@@ -2443,7 +2453,7 @@ internal sealed partial class GameTextCatalogScanner
                 File.ReadAllBytes(path),
                 source,
                 entries,
-                cancellationToken, !File.Exists(path[..^1]), characterScope, overlay);
+                cancellationToken, !File.Exists(path[..^1]), characterScope, overlay, playback);
         }
         catch (Exception exception) when (IsRecoverableCatalogException(exception))
         {
@@ -2487,7 +2497,8 @@ internal sealed partial class GameTextCatalogScanner
         CancellationToken cancellationToken,
         bool includeStructure,
         RenPySourceReader.CharacterDefinitions characterScope,
-        RenPyCatalogOverlay overlay)
+        RenPyCatalogOverlay overlay,
+        RenPyCompiledMetadata.PlaybackBindings playback)
     {
         HashSet<string>? structured = null;
         foreach (var (slot, payload) in ReadRpc2Payloads(bytes, source))
@@ -2596,7 +2607,8 @@ internal sealed partial class GameTextCatalogScanner
                     }
                     if (marked < 0)
                     {
-                        ScanRenPyCompiledCodeContainer(text, offset, source, entries, overlay.Language, mixed:true, displayCalls:marked==-2);
+                        ScanRenPyCompiledCodeContainer(text, offset, source, entries, overlay.Language, includeStructure,
+                            cancellationToken, mixed:true, displayCalls:marked==-2);
                         continue;
                     }
                     if (marked > 0)
@@ -2616,7 +2628,9 @@ internal sealed partial class GameTextCatalogScanner
                             literal,
                             $"compiled:{Path.GetFileName(source)}",
                             source,
-                            $"pickle@0x{offset:X}");
+                            RenPyCompiledMetadata.IsScreenKey(source, literal)
+                                || literal.StartsWith("K_", StringComparison.Ordinal) && RenPyCompiledMetadata.IsPotentialAsset(literal)
+                                ? $"pickle@0x{offset:X}/literal:1" : $"pickle@0x{offset:X}");
                         continue;
                     }
 
@@ -2624,7 +2638,7 @@ internal sealed partial class GameTextCatalogScanner
                             text,
                             offset,
                             source,
-                            entries, overlay.Language))
+                            entries, overlay.Language, includeStructure, cancellationToken))
                     {
                         continue;
                     }
@@ -2651,7 +2665,11 @@ internal sealed partial class GameTextCatalogScanner
                     }
 
                     var kind = InferKind("renpy-compiled", text, "script");
-                    if (RenPyCompiledMetadata.IsUnboundExpression(kind, text)) continue;
+                    if (RenPyCompiledMetadata.IsUnboundExpression(kind, text))
+                    {
+                        if (kind == "script") playback.RecordCommand(source, offset, text);
+                        continue;
+                    }
                     AddCandidate(
                         entries,
                         kind,
@@ -2680,10 +2698,13 @@ internal sealed partial class GameTextCatalogScanner
         string text,
         int offset,
         string source,
-        ICollection<CatalogEntry> entries, string? language, bool mixed=false, bool displayCalls=false)
+        ICollection<CatalogEntry> entries, string? language, bool includeStructure, CancellationToken cancellationToken,
+        bool mixed=false, bool displayCalls=false)
     {
         var quoted = ExtractQuotedTexts(text);
-        if (!LooksLikeRenPyCodeContainer(text, quoted))
+        var phoneCalls = RenPySourceReader.PhoneCallRanges(text, source, offset,
+            includeStructure ? entries.Add : null, cancellationToken);
+        if (phoneCalls == null && !LooksLikeRenPyCodeContainer(text, quoted))
         {
             return false;
         }
@@ -2698,6 +2719,11 @@ internal sealed partial class GameTextCatalogScanner
         for (var index = 0; index < quoted.Count; index++)
         {
             var value = quoted[index];
+            if (phoneCalls != null)
+            {
+                while (phoneCalls.TryPeek(out var previous) && previous.End <= value.Start) phoneCalls.Dequeue();
+                if (phoneCalls.TryPeek(out var current) && current.Start <= value.Start) continue;
+            }
             if (displayCalls)
             {
                 // Python comments can contain unmatched quotes or parentheses.
@@ -3854,6 +3880,42 @@ internal sealed partial class GameTextCatalogScanner
         }
     }
 
+    // Loose text files can contain a story, credits or redistributable
+    // licenses. Require both a distribution filename and a header in that
+    // file. A phrase spoken in the game, even in a runtime miss, stays visible.
+    private static void RemoveDistributionNotices(List<CatalogEntry> rows)
+    {
+        HashSet<string>? notices = null;
+        foreach (var row in rows)
+        {
+            if (row?.Context?.StartsWith("file:", StringComparison.Ordinal) != true ||
+                string.IsNullOrEmpty(row.Source) || row.Text == null ||
+                row.Node?.StartsWith("line:", StringComparison.Ordinal) != true ||
+                !int.TryParse(row.Node.AsSpan(5), out var n) || n is < 1 or > 32 ||
+                !row.Source.EndsWith(".txt", StringComparison.OrdinalIgnoreCase)) continue;
+
+            var name = Path.GetFileNameWithoutExtension(row.Source);
+            if (!(name.Contains("license", StringComparison.OrdinalIgnoreCase)
+                || name.Contains("licence", StringComparison.OrdinalIgnoreCase)
+                || name.Contains("copyright", StringComparison.OrdinalIgnoreCase)
+                || name.StartsWith("OFL", StringComparison.OrdinalIgnoreCase)
+                || name.EndsWith("-OFL", StringComparison.OrdinalIgnoreCase))) continue;
+            var t = row.Text.AsSpan().Trim();
+            if (t.Equals("Apache License", StringComparison.OrdinalIgnoreCase)
+                || t.StartsWith("The MIT License", StringComparison.OrdinalIgnoreCase)
+                || t.StartsWith("SIL OPEN FONT LICENSE", StringComparison.OrdinalIgnoreCase)
+                || t.StartsWith("Permission is hereby granted, free of charge,", StringComparison.OrdinalIgnoreCase)
+                || t.StartsWith("This Font Software is licensed under", StringComparison.OrdinalIgnoreCase)
+                || t.StartsWith("TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION", StringComparison.OrdinalIgnoreCase)
+                || t.StartsWith("Copyright (c)", StringComparison.OrdinalIgnoreCase)
+                || t.StartsWith("Copyright ©", StringComparison.OrdinalIgnoreCase))
+                (notices ??= new(StringComparer.Ordinal)).Add(row.Source);
+        }
+        if (notices != null)
+            rows.RemoveAll(row => row?.Context?.StartsWith("file:", StringComparison.Ordinal) == true
+                && notices.Contains(row.Source));
+    }
+
     private void ScanPlainLines(
         string root,
         string path,
@@ -3903,7 +3965,7 @@ internal sealed partial class GameTextCatalogScanner
         // each code verbatim in the catalog key and in the translation request.
         var checkedText = rpgMakerEvent ? RpgMakerTextSyntax.MessageValidationText(kind, context, normalized) : normalized;
         if ((rpgMakerEvent && !IsStructurallyValidText(checkedText))
-            || !IsPlayerVisibleCandidate(rpgMakerEvent ? RpgMakerTextSyntax.EventVisibilityText(checkedText) : checkedText)
+            || !IsPlayerVisibleCandidate(rpgMakerEvent ? RpgMakerTextSyntax.EventVisibilityText(kind, context, checkedText) : checkedText)
                 // Only established attribute tables admit abbreviations
                 // such as M.Defense and M.Evade, never arbitrary identifiers.
                 && !(kind == "ui" && (string.Equals(context,"System:terms",StringComparison.OrdinalIgnoreCase)
@@ -3933,6 +3995,7 @@ internal sealed partial class GameTextCatalogScanner
         // translation must not erase the later line/event that anchors playback.
         var selected = new Dictionary<
             (string Kind, string Text, string Context, string Source, string Node, int Sequence), CatalogEntry>();
+        Dictionary<string, CatalogEntry>? phoneMessages = null;
         foreach (var entry in entries)
         {
             if (entry is null)
@@ -3959,6 +4022,20 @@ internal sealed partial class GameTextCatalogScanner
             };
             // Also applies to an older catalog loaded without a fresh scan.
             if (RenPyCompiledMetadata.IsControl(normalized) || DiagnosticTextPolicy.IsRenPyParseReport(text)) continue;
+            if (RenPyCompiledChat.TryReadPhoneAppend(normalized, out var message))
+            {
+                // Loose pickle offsets are not story anchors. Preserve the
+                // actual screen location if the UI already exposes this text.
+                if (message != null)
+                {
+                    message = NormalizeText(message);
+                    (phoneMessages ??= new(StringComparer.Ordinal)).TryAdd(message,
+                        RenPyCompiledChat.MarkPhoneBody(normalized with
+                            { Kind = "ui", Context = "compiled-chat", Text = message }));
+                }
+                continue;
+            }
+            normalized = RenPyCompiledChat.MarkPhoneBody(normalized);
             var key = (normalized.Kind, normalized.Text, normalized.Context,
                 normalized.Source.ToUpperInvariant(), normalized.Node, normalized.StorySequence);
             if (!selected.TryGetValue(key, out var current)
@@ -3968,7 +4045,22 @@ internal sealed partial class GameTextCatalogScanner
             }
         }
 
-        return selected.Values
+        var rows = RenPyCompiledMetadata.WithoutAssetSeries(selected.Values);
+        if (RenPyCompiledMetadata.FindTemplateIds(selected.Values) is { } templateIds)
+            rows = rows.Where(row => !templateIds.Contains(row));
+        if (RenPyTranslationArtifacts.Find(selected.Values) is { } artifacts)
+            rows = rows.Where(row => !artifacts.Contains(row));
+        if (RenPySupporterCredits.Find(selected.Values) is { } credits)
+            rows = rows.Where(row => !credits.Contains(row));
+        if (phoneMessages != null)
+        {
+            foreach (var row in selected.Values)
+                if (row.Kind == "ui" && phoneMessages.ContainsKey(row.Text)
+                    && RenPyCompiledChat.IsIndependentUi(row))
+                    phoneMessages.Remove(row.Text);
+            rows = rows.Concat(phoneMessages.Values);
+        }
+        return rows
             .OrderBy(RuntimePriorityRank)
             .ThenBy(entry => entry.Source, StringComparer.OrdinalIgnoreCase)
             .ThenBy(entry => entry.Node, StringComparer.Ordinal)

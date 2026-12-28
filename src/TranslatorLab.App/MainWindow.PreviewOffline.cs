@@ -115,7 +115,7 @@ public partial class MainWindow
             // Project and language history must be isolated even when the global
             // progress bar belongs to a different session.
             var key = SelectedProgressKey()!;
-            _progressHistory[key] = new(sample, Groups: sampleGroups);
+            _progressHistory.Remember(key, new(sample, Groups: sampleGroups));
             UpdateGroupWorkspace();
             AssertPreview("groups-history", _groupRows[0].Row.Ratio == 100 && _chapterRows.Count == 2,
                 "Stopped projects show validated counts and recent results, without live slots.");

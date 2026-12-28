@@ -1,11 +1,27 @@
 namespace TranslatorLab.App;
 
+// A missing registered executable is different from a missing dependency
+// inside an otherwise valid game. Do not export file names or exception text.
+internal sealed class MissingOfflineGameException : IOException
+{
+    public static void Check(string executable)
+    {
+        try
+        {
+            if (!File.GetAttributes(executable).HasFlag(FileAttributes.Directory)) return;
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException) { }
+        throw new MissingOfflineGameException();
+    }
+}
+
 internal enum OfflineProjectOutcome { Completed, Cached, Empty, Incomplete, Failed, Paused, Stalled, ReleaseTimeout, Stopped }
 
 internal sealed record OfflineProjectResult(GameProject Project, bool Retry, OfflineProjectOutcome Outcome,
     string? Detail = null)
 {
     public OfflineFailureSummary? Failure { get; init; }
+    public OfflineFaultStage? FaultStage { get; init; }
     public bool NeedsRetry => Outcome is not (OfflineProjectOutcome.Completed or OfflineProjectOutcome.Cached
         or OfflineProjectOutcome.Stopped);
 }
@@ -26,6 +42,7 @@ internal sealed class OfflineProjectQueue
 {
     internal Func<bool>? PausedByUser { get; init; }
     internal Action<OfflineTranslationSnapshot>? OnProgress { get; init; }
+    internal Func<GameProject, Task?>? ActiveChapterRetry { get; init; }
     internal TimeSpan IdleLimit { get; init; } = TimeSpan.FromMinutes(5);
     internal TimeSpan ReleaseLimit { get; init; } = TimeSpan.FromSeconds(30);
     internal TimeSpan StopGrace { get; init; } = TimeSpan.FromSeconds(5);
@@ -113,9 +130,18 @@ internal sealed class OfflineProjectQueue
                 }
                 starting(project, retry, number, total);
                 OfflineProjectResult result;
+                var stage = OfflineFaultStage.Open;
                 try
                 {
                     stop.ThrowIfCancellationRequested();
+                    // A manual retry can still own this project's library. It has
+                    // its own generation timeout. The open deadline starts only
+                    // when the queue can actually try to acquire the library.
+                    if (ActiveChapterRetry?.Invoke(project) is { } manual)
+                    {
+                        await manual.WaitAsync(stop);
+                        stop.ThrowIfCancellationRequested();
+                    }
                     using var opening = CancellationTokenSource.CreateLinkedTokenSource(stop);
                     opening.CancelAfter(IdleLimit);
                     var pendingOpen = start(project, opening.Token);
@@ -131,26 +157,47 @@ internal sealed class OfflineProjectQueue
                         opening.CancelAfter(Timeout.InfiniteTimeSpan);
                         opening.Token.ThrowIfCancellationRequested();
                         session.Attach();
+                        stage = OfflineFaultStage.Translate;
                         result = await MonitorAsync(session, project, retry, stop);
                     }
                     finally
                     {
+                        // Keep the original stage if unwinding an earlier exception.
+                        var previous = stage;
+                        stage = OfflineFaultStage.Release;
                         try { session.Detach(); }
                         finally { await ReleaseAsync(session, stop); }
+                        stage = previous;
                     }
                 }
                 catch (OperationCanceledException)
                 {
                     result = new(project, retry, stop.IsCancellationRequested
-                        ? OfflineProjectOutcome.Stopped : OfflineProjectOutcome.Stalled);
+                        ? OfflineProjectOutcome.Stopped : OfflineProjectOutcome.Stalled)
+                        { FaultStage = stop.IsCancellationRequested ? null : stage };
                 }
-                catch (TimeoutException)
+                catch (OfflineLiveOnlyException) when (stage == OfflineFaultStage.Open)
                 {
-                    result = new(project, retry, OfflineProjectOutcome.ReleaseTimeout);
+                    result = new(project, retry, OfflineProjectOutcome.Failed)
+                        { FaultStage = OfflineFaultStage.LiveOnly };
+                }
+                catch (UnityCrashHandlerException) when (stage == OfflineFaultStage.Open)
+                {
+                    result = new(project, retry, OfflineProjectOutcome.Failed)
+                        { FaultStage = OfflineFaultStage.UnityCrashHandler };
+                }
+                catch (MissingOfflineGameException) when (stage == OfflineFaultStage.Open)
+                {
+                    result = new(project, retry, OfflineProjectOutcome.Failed)
+                        { FaultStage = OfflineFaultStage.MissingGame };
+                }
+                catch (TimeoutException) when (stage == OfflineFaultStage.Release)
+                {
+                    result = new(project, retry, OfflineProjectOutcome.ReleaseTimeout) { FaultStage = stage };
                 }
                 catch (Exception error)
                 {
-                    result = new(project, retry, OfflineProjectOutcome.Failed, error.Message);
+                    result = new(project, retry, OfflineProjectOutcome.Failed, error.Message) { FaultStage = stage };
                 }
                 lock (_gate)
                 {
@@ -211,13 +258,18 @@ internal sealed class OfflineProjectQueue
                 continue;
             }
             if (p.WasCancelled || !p.Enabled && !p.IsFinished) return new(project, retry, OfflineProjectOutcome.Paused);
+            // A normal empty pass also sets HasError. A scan or save exception
+            // before the first row must take precedence over the zero count.
+            if (p.IsFinished && p.FaultStage.HasValue)
+                return new(project, retry, OfflineProjectOutcome.Failed) { Failure = p.Failure, FaultStage = p.FaultStage };
             if (p.IsFinished && p.TotalLines <= 0) return new(project, retry, OfflineProjectOutcome.Empty);
-            // Preserve the exact terminal snapshot before detaching or switching projects.
+            // Finish also sets HasError for any remaining lines. Only a terminal
+            // snapshot without a stage fault can classify those gaps as incomplete.
+            if (p.IsFinished && (p.FailedLines > 0 || p.RemainingLines > 0 || p.CompletedLines < p.TotalLines))
+                return new(project, retry, OfflineProjectOutcome.Incomplete) { Failure = p.Failure };
             if (p.HasError) return new(project, retry, OfflineProjectOutcome.Failed) { Failure = p.Failure };
             if (p.IsFinished)
             {
-                if (p.FailedLines > 0 || p.RemainingLines > 0 || p.CompletedLines < p.TotalLines)
-                    return new(project, retry, OfflineProjectOutcome.Incomplete) { Failure = p.Failure };
                 return new(project, retry, session.CachedLines >= p.TotalLines
                     ? OfflineProjectOutcome.Cached : OfflineProjectOutcome.Completed);
             }
@@ -229,7 +281,8 @@ internal sealed class OfflineProjectQueue
                 lastChange = Timestamp();
             }
             else if (Timestamp() - lastChange >= IdleLimit.TotalMilliseconds)
-                return new(project, retry, OfflineProjectOutcome.Stalled);
+                return new(project, retry, OfflineProjectOutcome.Stalled)
+                    { FaultStage = p.IsScanning ? OfflineFaultStage.Scan : OfflineFaultStage.Translate };
             await Poll(stop);
         }
     }
@@ -244,27 +297,35 @@ internal sealed class OfflineQueueReport(string directory, int total)
     private readonly List<object> _attempts = [];
     private long _updated;
     private string? _current;
-    private bool _retry;
+    private bool _retry, _paused;
     private OfflineTranslationSnapshot? _progress;
 
     internal void Start(GameProject project, bool retry)
     {
         _current = project.Id;
         _retry = retry;
+        _paused = false;
         _progress = null;
         Save("Running");
     }
 
-    internal void Progress(OfflineTranslationSnapshot progress)
+    internal void Progress(OfflineTranslationSnapshot progress, bool pausedByUser = false)
     {
         _progress = progress;
-        if (Environment.TickCount64 - _updated >= 15_000) Save("Running");
+        // A cancelled pass can also be yielding to a different game. Only a
+        // deliberate user hold suspends the queue, and transitions cannot wait
+        // for the next periodic write.
+        var paused = pausedByUser && !progress.IsFinished && !progress.HasError;
+        var changed = _paused != paused;
+        _paused = paused;
+        if (changed || Environment.TickCount64 - _updated >= 15_000) Save(paused ? "Paused" : "Running");
     }
 
     internal void End(OfflineProjectResult result)
     {
         _attempts.Add(new { id = result.Project.Id, retry = result.Retry, outcome = result.Outcome.ToString(),
-            finished = DateTimeOffset.UtcNow, progress = _progress });
+            finished = DateTimeOffset.UtcNow, progress = _progress, failureStage = result.FaultStage?.ToString() });
+        _paused = false;
         _progress = null;
         _current = null;
         Save("Running");

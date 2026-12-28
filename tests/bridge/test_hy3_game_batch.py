@@ -103,6 +103,33 @@ class DynamicBatchTests(unittest.TestCase):
         self.assertEqual(2,stream.call_count)
         self.assertEqual(2,stream.call_args.args[1].grammar.splitlines()[0].count('uihan'))
 
+    def test_ui_field_grammar_keeps_the_label_and_the_agent_predicate(self):
+        rows = ['Coat seen by [V002]', 'Get greeted by [V005]', 'LOCAL SCORE: [V008]']
+        ctx = [{'kind':'ui'}] * 3
+        bad = '001|被[V002]看到\n002|被[V005]\n003|LOCAL SCORE: [V008]'
+        good = '001|外套被[V002]看到\n002|被[V005]问候\n003|本地得分：[V008]'
+        feed = unittest.mock.Mock(side_effect=[bad,good])
+        self.assertEqual(['外套被[V002]看到','被[V005]问候','本地得分：[V008]'],
+                         worker.translate_game_batch(None,rows,ctx,'en','zh-CN',self.event,feed,isolate_ui=True))
+        for call in feed.call_args_list:
+            root = call.args[1].grammar.splitlines()[0]
+            self.assertEqual(3,root.count('uihan'))
+            self.assertIn('"[V002]" span',root)
+            self.assertIn('"[V005]" span',root)
+            self.assertNotIn('"[V008]" span',root)
+        self.assertEqual(2,feed.call_count)
+
+    def test_only_unambiguous_terminal_ui_labels_are_constrained(self):
+        for text in ('CPU GPU: [V002]', 'New York: [V002]', 'Press F2: [V002]',
+                     'Go by [V002]', 'Stand by [V002]', 'Device [V001]: [V002]',
+                     'Coat seen by [V002] today', 'https://example.org/seen/by/[V002]'):
+            self.assertIsNone(worker._terminal_ui_field(text))
+        for value in ('大衣被[V002]', '被[V002]看見的', '被[V002]看到'):
+            self.assertTrue(worker._unfinished_ui_passive('Coat seen by [V002]', value))
+        self.assertFalse(worker._unfinished_ui_passive('Coat seen by [V002]', '被[V002]看到的外套'))
+        self.assertFalse(worker._unfinished_ui_passive('Made by [V002]', '製作者：[V002]'))
+        self.assertIsNone(worker._terminal_ui_field('Author: [V002]'))
+
     def test_continuation_card_preserves_end_punctuation(self):
         for target,expected in [('zh-CN','未完待续...'),('zh-TW','未完待續...')]:
             rows=worker.game_batch_rows('001|接続待续...', ['TO BE CONTINUED...'], [{'kind':'ui'}],target,True)

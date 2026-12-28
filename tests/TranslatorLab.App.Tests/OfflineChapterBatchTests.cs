@@ -26,6 +26,67 @@ public sealed class OfflineChapterBatchTests
         JsonSerializer.Serialize(new { type="generation", id="g", index, seq });
 
     [Fact]
+    public async Task SingleChapterRenewsThirtyMinutesOnlyWhenTheValidatedWatermarkAdvances()
+    {
+        // Simulate the first pass and a long retry without wall-clock sleeps.
+        int[] minutes = [1, 22, 26, 31, 38, 43, 46, 49, 52, 56];
+        int[] reports = [0, 1, 1, 0, 2, 3, 1, 2, 4];
+        var renewals = new List<int>();
+        var visible = new List<int>();
+        int index = -1;
+        var deadline = TimeSpan.FromMinutes(30);
+        Task<JsonDocument> Read()
+        {
+            index++;
+            Assert.True(TimeSpan.FromMinutes(minutes[index]) < deadline);
+            return Task.FromResult(index < reports.Length
+                ? JsonSerializer.SerializeToDocument(new { id="g", type="progress", done=reports[index] })
+                : JsonSerializer.SerializeToDocument(new { id="g", texts=new[] { "甲", "乙", "丙", "丁" } }));
+        }
+        var result = await OfflineWorkerClient.ReadTranslationsAsync("g", 4, Read, null, default,
+            visible.Add, renewChapter: delay =>
+            {
+                Assert.Equal(TimeSpan.FromMinutes(30), delay);
+                renewals.Add(minutes[index]);
+                deadline = TimeSpan.FromMinutes(minutes[index]) + delay;
+            });
+        Assert.Equal(new[] { 22, 38, 43 }, renewals);
+        Assert.Equal(reports, visible);
+        Assert.Equal(new[] { "甲", "乙", "丙", "丁" }, result);
+    }
+
+    [Theory]
+    [InlineData("""{"id":"other","type":"progress","done":1}""")]
+    [InlineData("""{"id":"g","type":"progress","done":-1}""")]
+    [InlineData("""{"id":"g","type":"progress","done":3}""")]
+    [InlineData("""{"id":"g","type":"progress"}""")]
+    public async Task InvalidSingleChapterProgressCannotRenewTheDeadline(string invalid)
+    {
+        await Assert.ThrowsAsync<TranslationProviderException>(() => OfflineWorkerClient.ReadTranslationsAsync(
+            "g", 2, Frames(invalid), null, default, _ => Assert.Fail(), renewChapter: _ => Assert.Fail()));
+    }
+
+    [Fact]
+    public async Task CancellationAndUnrelatedFramesDoNotExtendSingleChapterTime()
+    {
+        using var stop = new CancellationTokenSource();
+        var read = Frames("""{"id":"g","type":"progress","done":1}""",
+            """{"id":"g","type":"progress","done":2}""",
+            """{"id":"g","cancelled":true}""");
+        int renewals = 0;
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => OfflineWorkerClient.ReadTranslationsAsync(
+            "g", 3, read, null, stop.Token, _ => stop.Cancel(), renewChapter: _ => renewals++));
+        Assert.Equal(1, renewals);
+
+        await OfflineWorkerClient.ReadTranslationsAsync("g", 2, Frames(
+            """{"id":"g","type":"progress","done":1,"index":0}""",
+            """{"id":"g","texts":["甲","乙"]}"""), null, default, _ => { }, renewChapter: _ => Assert.Fail());
+        await OfflineWorkerClient.ReadTranslationsAsync("g", 2, Frames(
+            """{"id":"g","type":"item","index":0,"text":"甲"}""",
+            """{"id":"g","texts":["甲","乙"]}"""), null, default, renewChapter: _ => Assert.Fail());
+    }
+
+    [Fact]
     public async Task RollingGenerationRenewsActivityWithoutRepeatingProgressOrConsumingASlot()
     {
         using var request = JsonDocument.Parse(OfflineWorkerClient.EncodeChapters("g",

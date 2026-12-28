@@ -85,16 +85,14 @@ internal sealed partial class TranslationRuntime
         // A missing Failure on a completed pass can mean a save, configuration
         // or provider error. Never erase it by inferring success from memory.
         if (!standalone && previous.Failure == null) return previous;
-        var snapshot = TranslationGroups;
-        TranslationGroupCount[] rows = [snapshot.Names,snapshot.Interface,snapshot.Other,snapshot.StoryLines];
-        int total = rows.Sum(row => row.Total);
-        int done = rows.Sum(row => row.Completed);
-        int cached = standalone ? rows.Sum(row => row.Cached) : Math.Min(done,previous.Cached);
+        if (_coordinator.RetryCounts(identity.Layer) is not { } retry) return previous;
+        var (total,done,cached,failed) = retry.Counts;
+        if (!standalone) cached = Math.Min(done,previous.Cached);
         int remaining = total - done;
         if (!standalone && total != previous.Total) return previous;
         // An isolated click did not attempt the entire catalog. Unattempted
         // rows remain pending; do not relabel them as failed translations.
-        int failed = standalone ? rows.Sum(row => row.Failed) : remaining;
+        if (!standalone) failed = remaining;
         var activity = new CatalogActivitySnapshot(total,done-cached,cached,failed,Processed:true,
             HasError:failed != 0 || _coordinator.RequiredResultQuality < _coordinator.ConfiguredResultQuality);
         if (failed == 0) return activity;
@@ -109,6 +107,46 @@ internal sealed partial class TranslationRuntime
             examples.Add(previous.Failure?.Chapters.FirstOrDefault(c => c.Chapter == item.Chapter)
                 ?? new OfflineChapterFailure(item.Chapter-1,item.TotalLines,null));
         }
-        return activity with { Failure = new OfflineFailureSummary(remaining,page.Total,examples.ToArray()) };
+        return activity with
+        {
+            Failure = new OfflineFailureSummary(remaining,page.Total,examples.ToArray())
+                { RemainingByKind = retry.RemainingByKind }
+        };
+    }
+}
+
+internal sealed partial class TranslationCoordinator
+{
+    internal (TranslationGroupCount Counts, IReadOnlyDictionary<string,int> RemainingByKind)? RetryCounts(string layer) =>
+        _progress.RetryCounts(layer);
+}
+
+internal sealed partial class TranslationProgressTracker
+{
+    // A retry can satisfy repeated lines in several chapters. Count each cache
+    // identity once, including choices, after publication. Dashboard groups
+    // mix kinds (e.g. compiled chat in Story), so use the stored row kinds.
+    // This scan runs only when a manual retry settles, never on a UI tick.
+    internal (TranslationGroupCount Counts, IReadOnlyDictionary<string,int> RemainingByKind)? RetryCounts(string layer)
+    {
+        lock (_gate)
+        {
+            if (_disposed || !_layers.TryGetValue(Layer(layer), out var state) || !state.Initialized) return null;
+            int done = 0, cached = 0, failed = 0;
+            var remaining = new Dictionary<string,int>(StringComparer.Ordinal);
+            foreach (var row in state.Rows)
+            {
+                if (row.GroupDone)
+                {
+                    done++;
+                    if (row.GroupCached) cached++;
+                    continue;
+                }
+                if (row.GroupFailed) failed++;
+                var category = OfflineFailureSummary.Category(row.Kind);
+                remaining[category] = remaining.GetValueOrDefault(category) + 1;
+            }
+            return (new TranslationGroupCount(state.Rows.Count,done,cached,failed), remaining);
+        }
     }
 }

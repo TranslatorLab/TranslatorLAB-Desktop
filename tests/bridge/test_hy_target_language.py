@@ -48,6 +48,37 @@ class HyTargetLanguageTests(unittest.TestCase):
             self.assertFalse(worker.target_script_mismatch('HP', 'HP', target))
         self.assertFalse(worker.target_script_mismatch('source', '中文', 'ja'))
 
+    def test_joined_and_spaced_korean_conjunction_in_chinese_ui(self):
+        for kind in ('ui', 'menu'):
+            for target in ('zh-CN', 'zh-TW'):
+                for label in ('风景 및여행지 사진', '风景및 여행지 사진', '风景및여행지 사진'):
+                    self.assertTrue(worker.target_script_mismatch(
+                        'Maps AND photos [V1]', label + ' [V1]', target, kind))
+                for source, label in (
+                        ('Maps or photos', '风景 및여행지 사진'),
+                        ('Maps [and] photos', '风景 및여행지 사진'),
+                        ('Maps and 사진', '风景 및여행지 사진'),
+                        ('Maps and photos', '风景「및여행지 사진」'),
+                        ('Maps and photos', '风景 김및여행지 사진'),
+                        ('Maps and photos', '风景 및민 수'),
+                        ('Maps and photos', '风景 {font=및여행지 사진.ttf}')):
+                    self.assertFalse(worker.target_script_mismatch(source, label, target, kind))
+        self.assertFalse(worker.target_script_mismatch('Maps and photos', '风景 및여행지 사진', 'zh-CN', 'name'))
+
+    def test_mixed_ui_retries_before_callback(self):
+        backend = object.__new__(worker.HyMt)
+        replies = iter(['地图及风景 및여행지 사진', '地图和照片'])
+        delivered = []
+        def http(path, payload):
+            if path == '/tokenize':
+                return {'tokens': [1]}
+            return {'choices': [{'finish_reason': 'stop', 'message': {'content': next(replies)}}]}
+        backend._http = http
+        values = backend.translate(['Maps and photos'], threading.Event(), lambda *v: delivered.append(v),
+            contexts=[dict(kind='ui', previous='', speaker='', terms='')], target_language='zh-CN')
+        self.assertEqual(['地图和照片'], values)
+        self.assertEqual([(0, '地图和照片')], delivered)
+
     def test_wrong_game_output_retries_only_current_fragment_and_publishes_valid_result(self):
         backend = object.__new__(worker.HyMt)
         calls, delivered = [], []

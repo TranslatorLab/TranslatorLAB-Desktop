@@ -117,6 +117,104 @@ public sealed class FailedChapterRetryTests : IDisposable
         Assert.Equal(2,runtime.ProgressSnapshot.TranslatedLines);
         Assert.Equal(2,runtime.ProgressSnapshot.SessionNewlyTranslatedLines);
         Assert.Equal(1,runtime.TranslationGroups.Interface.Pending);
+        var kinds = runtime.OfflineProgressSnapshot.Failure!.RemainingByKind!;
+        Assert.Equal(1,kinds["dialogue"]);
+        Assert.Equal(1,kinds["ui"]);
+        Assert.Equal(2,kinds.Values.Sum());
+    }
+
+    [Fact]
+    public async Task LastFailedChapterCanRecoverWhileAnUnattemptedChoiceIsStillPending()
+    {
+        CatalogEntry[] rows =
+        [
+            Rows[0],
+            new("menu","Take the side road.","label:second","game/story.rpy","line:2")
+                { StoryChapter = 2, ChoiceMenu = 1 }
+        ];
+        int calls = 0;
+        await using var runtime = Open((_,_,_,_,_) => ++calls == 1
+            ? Reject() : Task.FromResult<IReadOnlyList<string>>(["在这里等。"]),
+            out var coordinator,out _,rows:rows);
+        Assert.False(await coordinator.EnsureChapterAsync(0,default));
+        var details = runtime.TranslationDetails;
+        Assert.Equal(ChapterRetryResult.Completed,await runtime.RetryFailedChapterAsync(details,Failed(details,1),default));
+        var progress = runtime.OfflineProgressSnapshot;
+        Assert.Equal(2,progress.TotalLines);
+        Assert.Equal(1,progress.RemainingLines);
+        Assert.Equal(1,runtime.TranslationGroups.Choices.Pending);
+        Assert.Equal(0,progress.FailedLines);
+        Assert.Null(progress.Failure);
+        Assert.Equal(2,calls);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RetryCountsCurrentUniqueKindsIncludingChoicesAndKeepsOnlyThreeExamples(bool standalone)
+    {
+        CatalogEntry[] rows =
+        [
+            Rows[0], Rows[1], Rows[2],
+            Rows[0] with { Node = "line:4", StoryChapter = 2 },
+            new("menu","Take the side road.","label:third","game/story.rpy","line:5")
+                { StoryChapter = 3, ChoiceMenu = 1 },
+            new("dialogue","Arrive before dawn.","label:fourth","game/story.rpy","line:6") { StoryChapter = 4 },
+            new("ui","The train just left.","compiled-chat","game/z.rpyc","pickle@0x1") { StoryChapter = 1 },
+            Rows[3],
+            new("name","Amber gate","file:items.json","items.json","$.name"),
+            new("description","A gate in the forest.","file:items.json","items.json","$.description"),
+            new("private classifier","Painted amber.","file:items.json","items.json","$.color")
+        ];
+        int calls = 0;
+        await using var runtime = Open((_,_,_,_,_) => ++calls <= 6
+            ? Reject() : Task.FromResult<IReadOnlyList<string>>(["在这里等。","快看，[V001]！"]),
+            out var coordinator,out _,rows:rows);
+        Assert.Equal(5,runtime.TranslationGroups.Chapters.Total);
+        Assert.Equal(1,runtime.TranslationGroups.Choices.Total);
+        for (int i = 0; i < 5; i++)
+            Assert.False(await coordinator.EnsureChapterAsync(i,default));
+        if (!standalone)
+        {
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+            void Set(string field, object value) => typeof(TranslationRuntime).GetField(field,flags)!.SetValue(runtime,value);
+            var terminal = new CatalogActivitySnapshot(10,Failed:10,Processed:true,HasError:true)
+            {
+                Failure = new OfflineFailureSummary(10,5,[])
+                    { RemainingByKind = new Dictionary<string,int> { ["other"] = 10 } }
+            };
+            Set("_backgroundWorkStarted",1);
+            Set("_catalogActivity",terminal);
+            Set("_offlineTerminal",terminal);
+        }
+        var details = runtime.TranslationDetails;
+        Assert.Equal(ChapterRetryResult.Failed,await runtime.RetryFailedChapterAsync(details,Failed(details,5),default));
+        var first = runtime.OfflineProgressSnapshot.Failure!;
+        Assert.Equal(5,first.FailedChapters);
+        Assert.Equal(5,first.Chapters[0].Chapter);
+        Assert.Equal(3,first.Chapters.Count);
+        Assert.Equal(4,first.RemainingByKind!["dialogue"]);
+        Assert.Equal(10,first.RemainingByKind.Values.Sum());
+        Assert.Equal(ChapterRetryResult.Completed,await runtime.RetryFailedChapterAsync(details,Failed(details,1),default));
+        var progress = runtime.OfflineProgressSnapshot;
+        Assert.Equal(10,progress.TotalLines);
+        Assert.Equal(2,progress.CompletedLines);
+        Assert.Equal(8,progress.RemainingLines);
+        Assert.Equal(standalone ? 4 : 8,progress.FailedLines);
+        var summary = progress.Failure!;
+        Assert.Equal(4,summary.FailedChapters);
+        Assert.Equal(3,summary.Chapters.Count);
+        Assert.DoesNotContain(summary.Chapters,c => c.Chapter == 1);
+        var counts = summary.RemainingByKind!;
+        Assert.Equal(2,counts["dialogue"]);
+        Assert.Equal(1,counts["menu"]);
+        Assert.Equal(2,counts["ui"]);
+        Assert.Equal(1,counts["name"]);
+        Assert.Equal(1,counts["description"]);
+        Assert.Equal(1,counts["other"]);
+        Assert.Equal(6,counts.Count);
+        Assert.Equal(summary.RemainingLines,counts.Values.Sum());
+        Assert.Equal(7,calls);
     }
 
     [Fact]

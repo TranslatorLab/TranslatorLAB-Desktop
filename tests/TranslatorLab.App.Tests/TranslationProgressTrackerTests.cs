@@ -180,14 +180,29 @@ public sealed class TranslationProgressTrackerTests
         var gate = typeof(TranslationCache).GetField("_gate", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(cache)!;
         using var held = new ManualResetEventSlim();
         using var release = new ManualResetEventSlim();
-        var blocker = Task.Run(() => { lock (gate) { held.Set(); release.Wait(TimeSpan.FromSeconds(5)); } });
-        held.Wait(TimeSpan.FromSeconds(2));
+        // A saturated pool can queue the reader behind the thread holding the lock.
+        // Give both sides dedicated threads and prove the lock covers the actual read.
+        var blocker = Task.Factory.StartNew(() =>
+        {
+            lock (gate)
+            {
+                held.Set();
+                return release.Wait(TimeSpan.FromSeconds(5));
+            }
+        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
         try
         {
-            var snapshot = await Task.Run(() => tracker.Snapshot).WaitAsync(TimeSpan.FromSeconds(1));
+            Assert.True(held.Wait(TimeSpan.FromSeconds(2)));
+            var reader = Task.Factory.StartNew(() => tracker.Snapshot, CancellationToken.None,
+                TaskCreationOptions.LongRunning, TaskScheduler.Default);
+            var snapshot = await reader.WaitAsync(TimeSpan.FromSeconds(1));
             Assert.Equal(1, snapshot.TotalKnownLines);
         }
-        finally { release.Set(); await blocker; }
+        finally
+        {
+            release.Set();
+            Assert.True(await blocker);
+        }
     }
 
     [Fact]

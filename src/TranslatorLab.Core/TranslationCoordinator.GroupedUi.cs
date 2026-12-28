@@ -10,9 +10,10 @@ internal sealed partial class TranslationCoordinator
     private OfflineUiPlan PrepareGroupedUi(ChapterLine[] lines, bool choice=false)
     {
         var direct = new Dictionary<string,string>(StringComparer.Ordinal);
+        var counters = new List<(int Row, Func<IReadOnlyList<string>, string?> Join)>();
         var texts = new List<string>();
         var contexts = new List<GameTranslationContext>();
-        var slots = new List<(int Index, LocationCodes? Location, string Visible, string Prefix, string Suffix)>();
+        var slots = new List<(int Position, int Index, LocationCodes? Location, string Visible, string Prefix, string Suffix)>();
         for (int i = 0; i < lines.Length; i++)
         {
             var row = lines[i];
@@ -20,6 +21,19 @@ internal sealed partial class TranslationCoordinator
             if (masked.Length is 0 or >8000 || OfflineTranslationProvider.BadControl(masked)
                 || row.Protected.RenPySyntax && !RenPyTextProtector.HasSameRenPyControls(row.Source, row.Source))
                 continue;
+            if (!choice && row.Entry.Kind == "ui" && row.Protected.RenPySyntax
+                && row.Names is not { Count: > 0 } && RenPyUiCounters.IsLayout(row.Source)
+                && CommonGameUiTranslations.English(_settings.SourceLanguage)
+                && NativeSourceLanguageHint is "" or "en"
+                && HyLanguageCatalog.Normalize(_settings.TargetLanguage) is "zh-CN" or "zh-TW")
+            {
+                counters.Add((i, RenPyUiCounters.Plan(row.Source, row.Protected, label =>
+                {
+                    texts.Add(label);
+                    contexts.Add(new(Kind:CatalogSchedule.Role(row.Entry)));
+                }, texts.Count, HyLanguageCatalog.Normalize(_settings.TargetLanguage) == "zh-TW")));
+                continue;
+            }
             var (start,end) = UiStyleBody(row);
             masked = masked[start..end];
             if (masked.Length is 0 or >1000) continue;
@@ -42,17 +56,16 @@ internal sealed partial class TranslationCoordinator
             var kind = choice ? "choice" : CatalogSchedule.Role(row.Entry);
             texts.Add(input);
             contexts.Add(new(Kind:kind,Previous:choice ? ChoiceHistory(row.Entry) : ""));
-            slots.Add((i, location, visible, row.Masked[..start], row.Masked[end..]));
+            slots.Add((texts.Count - 1, i, location, visible, row.Masked[..start], row.Masked[end..]));
         }
 
         IReadOnlyDictionary<string,string> Restore(IReadOnlyList<string> values)
         {
-            if (values.Count != slots.Count)
+            if (values.Count != texts.Count)
                 throw new InvalidDataException("界面译文数量与请求不符，本批未回填。");
             var result = new Dictionary<string,string>(direct,StringComparer.Ordinal);
-            for (int i = 0; i < slots.Count; i++)
+            foreach (var (i,index,location,source,prefix,suffix) in slots)
             {
-                var (index,location,source,prefix,suffix) = slots[i];
                 var value = values[i];
                 if (string.IsNullOrWhiteSpace(value) || value.Length > 8000 || OfflineTranslationProvider.BadControl(value))
                     continue;
@@ -84,6 +97,9 @@ internal sealed partial class TranslationCoordinator
                 if (valid && pos == row.Markers.Count)
                     result.Add(index.ToString(CultureInfo.InvariantCulture), restored);
             }
+            foreach (var (index, join) in counters)
+                if (join(values) is { } value)
+                    result.Add(index.ToString(CultureInfo.InvariantCulture), value);
             return result;
         }
         return new(new(texts, "", contexts), Restore);

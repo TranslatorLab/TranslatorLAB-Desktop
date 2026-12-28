@@ -28,19 +28,6 @@ public partial class MainWindow
     private long _viewGeneration, _nextDetailRefresh;
     private Task? _detailRead;
 
-    private void TrimDetailHistory(string keep)
-    {
-        const long maximum = 128L * 1024 * 1024;
-        long bytes = 0;
-        foreach (var pair in _progressHistory.Reverse().ToArray())
-        {
-            if (pair.Value.Details is not { } details) continue;
-            bytes += details.EstimatedBytes;
-            if (bytes > maximum && pair.Key != keep && pair.Key != _progressOwnerKey)
-                _progressHistory[pair.Key] = pair.Value with { Details = null };
-        }
-    }
-
     private void BindDetails(string? key, GameProject? project, TranslationRuntime? runtime,
         TranslationGroupDetails? details, bool paused)
     {

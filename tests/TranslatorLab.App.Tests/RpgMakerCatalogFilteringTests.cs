@@ -297,6 +297,53 @@ public sealed class RpgMakerCatalogFilteringTests
         Assert.Equal("<mood:red>",Assert.Single(RenPyTextProtector.Protect("<mood:red>", rpgMakerSyntax:true).Tokens.Values));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void InterruptedSpeechKeepsItsOriginalEventRoleAndControls(bool mz)
+    {
+        using var fixture = new FixtureDirectory();
+        const string styled = @"\C[2]--Wait!\C[0]";
+        fixture.Write("data/CommonEvents.json", """
+            [null,{"id":1,"list":[
+              {"code":101,"parameters":["",0,0,2,"--Speaker"]},
+              {"code":401,"parameters":["--Wait for me!"]},
+              {"code":401,"parameters":["\\C[2]--Wait!\\C[0]"]},
+              {"code":105,"parameters":[2,false]},
+              {"code":405,"parameters":["-- And so it ended."]},
+              {"code":102,"parameters":[["--Wait for me!","--待って！"],-1,0]},
+              {"code":402,"parameters":[0,"--Old choice!"]},
+              {"code":0,"parameters":[]}
+            ]}]
+            """);
+        var entries = new GameTextCatalogScanner().ScanDirectory(fixture.Path,Engine(mz));
+        Assert.Equal(5,entries.Count);
+        Assert.Contains(entries,e=>e is { Text:"--Wait for me!", Kind:"dialogue", Context:"event:show-text" });
+        Assert.Contains(entries,e=>e is { Text:"-- And so it ended.", Kind:"dialogue", Context:"event:scrolling-text" });
+        Assert.Contains(entries,e=>e is { Text:"--Wait for me!", Kind:"menu", Context:"event:show-choices" });
+        Assert.Contains(entries,e=>e is { Text:"--待って！", Kind:"menu", Context:"event:show-choices" });
+        var message = Assert.Single(entries,e=>e.Text==styled && e.Kind=="dialogue");
+        var p=RenPyTextProtector.Protect(message.Text,rpgMakerSyntax:true);
+        Assert.Equal(@"\C[2]--等等！\C[0]",RenPyTextProtector.Restore(p.Text.Replace("Wait!","等等！"),p));
+        var admission = new CatalogAdmission(rpgMakerSyntax:true);
+        Assert.All(entries,e=>Assert.True(admission.Admit(e,TextIdentity.Canonicalize(e.Text))));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void InterruptedSpeechDoesNotAdmitSeparatorsFlagsPathsOrOtherFields(bool mz)
+    {
+        using var fixture = new FixtureDirectory();
+        fixture.Write("data/Map001.json", Map("--- Items ---","-- Tools --","--","--debug","--enable-audio",
+            "--debug=true","--Assets/secret.png","--Main.png","--https://local.invalid/","--store.player",
+            @"\C[1]--\C[0]","---Do not add this!","--user_name","--Info: Debug mode"));
+        fixture.Write("data/Items.json","""[null,{"name":"--Wait for me!","description":"--A section heading."}]""");
+        fixture.Write("data/CommonEvents.json","""[null,{"list":[{"code":356,"parameters":["D_TEXT --Banner text!"]}]}]""");
+        Assert.Empty(new GameTextCatalogScanner().ScanDirectory(fixture.Path,Engine(mz)));
+        Assert.False(GameTextCatalogScanner.IsPlayerVisibleCandidate("--Wait for me!"));
+    }
+
     private static GameEngineKind Engine(bool mz) => mz ? GameEngineKind.RpgMakerMz : GameEngineKind.RpgMakerMv;
 
     private static string Map(params string[] lines) => JsonSerializer.Serialize(new

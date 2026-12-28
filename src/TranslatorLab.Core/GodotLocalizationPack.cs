@@ -2,7 +2,7 @@ using System.Text;
 
 namespace TranslatorLab.App;
 
-// Godot 4 PCK v2/v3: read the directory and plain localization CSVs and bounded project settings.
+// Godot 4 PCK v2/v3/v4: read the directory and plain localization CSVs and bounded project settings.
 // Resource paths are data, never local paths or ZIP entry names.
 internal static class GodotLocalizationPack
 {
@@ -57,19 +57,24 @@ internal static class GodotLocalizationPack
         }
         long start=input.Position-4;
         uint version=reader.ReadUInt32();
-        if(version is not (2 or 3) || reader.ReadUInt32()!=4)
-            throw new InvalidDataException("Requires Godot 4 PCK v2 or v3.");
+        if(version is not (2 or 3 or 4) || reader.ReadUInt32()!=4)
+            throw new InvalidDataException("Requires Godot 4 PCK v2, v3 or v4.");
         uint minor=reader.ReadUInt32(),patch=reader.ReadUInt32();
-        if(live!=null && minor is >=4 and <=6 && patch<=999)
+        if(version==4 && (minor!=7 || patch>999))
+            throw new InvalidDataException("Requires Godot 4.7 for PCK v4.");
+        if(live!=null && (version==4 || minor is >=4 and <=6) && patch<=999)
             live.Version=$"4.{minor}.{patch}";
         uint options=reader.ReadUInt32();
         if(options is not (0 or 2))throw new InvalidDataException("Requires a plain Godot pack.");
-        long data=checked((version==3 || options==2 ? start : 0)+reader.ReadInt64());
-        // v2 places the directory before the resources. v3 puts it after them.
-        long index=version==3 ? checked(start+reader.ReadInt64()) : start+96;
-        long directoryEnd=version==3 ? end : data;
-        long dataEnd=version==3 ? index : end;
-        if(data<start+(version==3?104:100) || data>dataEnd || index>directoryEnd-4 ||
+        // Godot 4.7 core/io/file_access_pack.cpp uses the same relative bases
+        // for v3 and plain v4. Sparse bundles and encrypted directories are
+        // excluded by the options check above. v2 has a leading directory.
+        bool trailingDirectory=version is 3 or 4;
+        long data=checked((trailingDirectory || options==2 ? start : 0)+reader.ReadInt64());
+        long index=trailingDirectory ? checked(start+reader.ReadInt64()) : start+96;
+        long directoryEnd=trailingDirectory ? end : data;
+        long dataEnd=trailingDirectory ? index : end;
+        if(data<start+(trailingDirectory?104:100) || data>dataEnd || index>directoryEnd-4 ||
            directoryEnd-index>64*1024*1024)
             throw new InvalidDataException("Invalid pack offsets.");
         input.Position=index;
@@ -93,8 +98,11 @@ internal static class GodotLocalizationPack
             input.Position+=16;
             uint flags=reader.ReadUInt32();
             string resource=name.StartsWith("res://",StringComparison.Ordinal)?name[6..]:name;
-            if(live!=null && (flags!=0 || relative<0 || size<0 || size>dataEnd-data || relative>dataEnd-data-size ||
-                resource.EndsWith(".gdextension",StringComparison.OrdinalIgnoreCase) ||
+            // Do not admit encrypted, removal or delta entries in v4, even
+            // when importing a localization table without the live bridge.
+            if((live!=null || version==4) && (flags!=0 || relative<0 || size<0 || size>dataEnd-data || relative>dataEnd-data-size))
+                throw new InvalidDataException("Unsupported or invalid Godot pack record.");
+            if(live!=null && (resource.EndsWith(".gdextension",StringComparison.OrdinalIgnoreCase) ||
                 resource.EndsWith(".cs",StringComparison.OrdinalIgnoreCase) ||
                 resource.StartsWith(".godot/mono/",StringComparison.OrdinalIgnoreCase) ||
                 resource.Equals(".godot/extension_list.cfg",StringComparison.OrdinalIgnoreCase) ||

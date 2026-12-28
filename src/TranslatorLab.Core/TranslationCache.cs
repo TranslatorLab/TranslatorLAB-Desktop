@@ -178,7 +178,7 @@ internal sealed partial class TranslationCache
         }
         RejectedLabelCount = QuarantineLeakedLines(document, path, nativeStore, originalJson, originalLegacyJson);
         (RejectedLanguageEntryCount, RejectedDraftErrorCount) = QuarantineLanguageErrors(document, path,
-            nativeStore, originalJson, originalLegacyJson, activePair, libraryRenPy);
+            nativeStore, originalJson, originalLegacyJson, activePair, libraryRenPy, repairRpgMakerText);
         if (repairRpgMakerText && document.RpgMakerTextSyntaxVersion < RpgMakerTextSyntax.Version)
         {
             var repair = QuarantineLegacyRpgMakerText(document, path, originalJson);
@@ -239,9 +239,9 @@ internal sealed partial class TranslationCache
         return (rejected.Length, backup);
     }
 
-    private static (int Language, int Draft) QuarantineLanguageErrors(CacheDocument document, string path,
+    private (int Language, int Draft) QuarantineLanguageErrors(CacheDocument document, string path,
         RenPyNativeTranslationStore? nativeStore, byte[]? originalJson, byte[]? originalLegacyJson,
-        string? activePair, bool libraryRenPy)
+        string? activePair, bool libraryRenPy, bool rpgMaker)
     {
         var rejected = new List<string>();
         var drafts = 0;
@@ -253,10 +253,18 @@ internal sealed partial class TranslationCache
             else if (quality == TranslationResultQuality.MachineDraft
                 && (activePair == null || key.StartsWith(activePair, StringComparison.Ordinal))
                 && nativeStore?.OwnsKey(key) != false
-                && (HasCachedDraftError(parts, value, document)
+                && (HasCachedDraftError(parts, value, document, rpgMaker, UsesRenPySyntax)
                     || (libraryRenPy || nativeStore != null) && !string.IsNullOrWhiteSpace(value)
                        && RenPyTextProtector.DamagedUiTemplate(parts, value)))
             {
+                // Retain only the endpoints of rejected wire sequences. The
+                // next line may continue one, even after its first row is gone.
+                if (parts.Length is 4 or 5 && parts[2] == "dialogue" && value != null
+                    && ChapterRowLeak.Inspect(parts[^1],value,0,out var ids))
+                {
+                    if (ids.Last != 0) _removedRowIds[key] = ids;
+                    else if (parts.Length == 5 && value == "001") (_removedBareFirstIds ??= new(StringComparer.Ordinal)).Add(key);
+                }
                 rejected.Add(key);
                 drafts++;
             }
@@ -606,7 +614,10 @@ internal sealed partial class TranslationCache
         lock (_gate)
             return !LeakedLine(key, translation, TranslationResultQuality.MachineDraft)
                 && IsSafeOwnedRenPyTranslation(key, translation, TranslationResultQuality.MachineDraft)
-                && !HasDefiniteDraftError(sourceLanguage, targetLanguage, kind, source, translation);
+                && !IsNativeScriptCode(kind, context, source)
+                && !HasDefiniteDraftError(sourceLanguage, targetLanguage, kind, source, translation)
+                && !(UsesRenPySyntax && HasDisplacedRenPyVariable(sourceLanguage, targetLanguage, kind, source, translation))
+                && !(UsesRpgMakerTextSyntax && RpgMakerTextSyntax.HasUntranslatedVisibleBracket(source, translation, targetLanguage, kind, sourceLanguage));
     }
 
     // The bridge still sees the ordinary menu key. Store only digests to
@@ -651,7 +662,10 @@ internal sealed partial class TranslationCache
             }
             if (LeakedLine(key, translation, quality) || !IsSafeOwnedRenPyTranslation(key, translation, quality)
                 || quality == TranslationResultQuality.MachineDraft
-                    && HasDefiniteDraftError(sourceLanguage, targetLanguage, kind, text, translation))
+                    && (IsNativeScriptCode(kind, context, text)
+                        || HasDefiniteDraftError(sourceLanguage, targetLanguage, kind, text, translation)
+                        || UsesRenPySyntax && HasDisplacedRenPyVariable(sourceLanguage, targetLanguage, kind, text, translation)
+                        || UsesRpgMakerTextSyntax && RpgMakerTextSyntax.HasUntranslatedVisibleBracket(text, translation, targetLanguage, kind, sourceLanguage)))
             {
                 var retained = _entries.TryGetValue(key, out var existing)
                     && IsSafeOwnedRenPyTranslation(key, existing);
@@ -659,6 +673,8 @@ internal sealed partial class TranslationCache
                     retained ? QualityForKey(key) : quality, CandidateAccepted: false,
                     StateChanged: false, TextChanged: false, Revision: _contentRevision);
             }
+            if (UsesRpgMakerTextSyntax && kind == "description" && quality == TranslationResultQuality.MachineDraft)
+                translation = RpgMakerEffectLabel.Format(sourceLanguage, targetLanguage, text, translation);
             bool reviewed=kind=="menu" && choiceHistory.Length!=0 && quality==TranslationResultQuality.MachineDraft;
             bool RecordReview()
             {

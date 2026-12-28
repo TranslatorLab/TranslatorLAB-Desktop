@@ -13,7 +13,8 @@ public sealed class OfflineProjectTerminalTests
         internal TranslationCache ReadSaved() => new(Path.Combine(_root, "translations.json"));
         internal int Calls;
 
-        internal Session(CatalogEntry[] rows, TranslationCoordinator.GroupSubmit submit, int cached = 0)
+        internal Session(CatalogEntry[] rows, TranslationCoordinator.GroupSubmit submit, int cached = 0,
+            IReadOnlyList<CatalogEntry>? scan = null)
         {
             var settings = new AppSettings();
             Cache = new TranslationCache(Path.Combine(_root, "translations.json"));
@@ -33,7 +34,7 @@ public sealed class OfflineProjectTerminalTests
                 timeline, TextWriter.Null, Path.Combine(_root, "debug.log"), _root, game, Cache, settings]);
             void Set(string key, object value) => typeof(TranslationRuntime).GetField(key,
                 BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(Runtime, value);
-            Set("_catalogEntries", rows);
+            Set("_catalogEntries", scan ?? rows);
             Set("_catalogSourceBatchIndex", new CatalogSourceBatchIndex(rows));
             Set("_liveAttached", 0);
             Runtime.SetOfflineTranslationEnabled(true);
@@ -260,6 +261,27 @@ public sealed class OfflineProjectTerminalTests
         Assert.Equal(1, run.Calls);
     }
 
+    private sealed class BrokenCatalog : IReadOnlyList<CatalogEntry>
+    {
+        public int Count => 1;
+        public CatalogEntry this[int index] => throw new IOException("private path");
+        public IEnumerator<CatalogEntry> GetEnumerator() => throw new IOException("private path");
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
+    [Fact]
+    public async Task UnreadableCatalogMarksScanFailureBeforeAnyCountIsPublished()
+    {
+        await using var run = new Session([], (_,_,_,_,_,_) => throw new InvalidOperationException(),
+            scan:new BrokenCatalog());
+        var result = await run.End();
+        Assert.True(result.HasError);
+        Assert.Equal(0, result.TotalLines);
+        Assert.Equal(OfflineFaultStage.Scan, result.FaultStage);
+        Assert.DoesNotContain("private path", System.Text.Json.JsonSerializer.Serialize(result));
+        Assert.Equal(0, run.Calls);
+    }
+
     [Theory]
     [InlineData("empty")]
     [InlineData("blank")]
@@ -285,6 +307,7 @@ public sealed class OfflineProjectTerminalTests
         Assert.False(run.Runtime.ActivitySnapshot.KnownCatalogCompleted);
         Assert.Equal(0, result.CompletedLines);
         Assert.Equal(kind is "empty" or "blank" ? 0 : 2, result.FailedLines);
+        Assert.Equal(kind == "worker-exit" ? OfflineFaultStage.Translate : (OfflineFaultStage?)null, result.FaultStage);
         Assert.Equal(kind is "empty" or "blank" ? 0 : 1, run.Calls);
     }
 

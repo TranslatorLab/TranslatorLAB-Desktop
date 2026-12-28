@@ -483,11 +483,13 @@ internal sealed class OfflineWorkerClient(string? runtimeRoot = null, string? wo
     private static readonly JsonSerializerOptions WireOptions = new()
         { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
     private const int WireLimit = 256 * 1024;
+    private static readonly TimeSpan GameRequestTimeout = TimeSpan.FromMinutes(30);
     // The first envelope is sent before the model is loaded. Its wire cap
     // is independent of the number of GPUs that can claim later refills.
     internal const int InitialSlots = 32;
     internal const int MaxRollingSlots = 4096;
     private int _rollingCapacity = InitialSlots;
+    private bool _chapterErrorsV2;
     private long _generationVersion;
     internal long GenerationVersion => Interlocked.Read(ref _generationVersion);
     private FrameReader? _frames;
@@ -519,7 +521,9 @@ internal sealed class OfflineWorkerClient(string? runtimeRoot = null, string? wo
             : CreateRequest(id, texts, settings, gameContexts, browserContexts);
         var count = texts.Count;
         return SendAsync(settings, initialized, token, id, Encode(request, chapterProgress != null),
-            (read, _, reject, caller) => ReadTranslationsAsync(id, count, read, itemCompleted, caller, chapterProgress, reject));
+            (read, _, reject, caller, renew) => ReadTranslationsAsync(id, count, read, itemCompleted, caller,
+                chapterProgress, reject, usage == "game" && chapterProgress != null ? renew : null,
+                usage == "game" && chapterProgress != null ? () => Interlocked.Increment(ref _generationVersion) : null));
     }
 
     internal Task TranslateChaptersAsync(IReadOnlyList<OfflineChapterInput> chapters, AppSettings settings,
@@ -533,7 +537,7 @@ internal sealed class OfflineWorkerClient(string? runtimeRoot = null, string? wo
         var json = EncodeChapters(id, chapters, settings, live, rolling);
         var counts = chapters.Select(chapter => chapter.Texts.Count).ToArray();
         return SendAsync(settings, () => { }, token, id, json,
-            (read, write, reject, caller) => ReadChaptersAsync(id, counts, read, completed, caller, live, progress,
+            (read, write, reject, caller, _) => ReadChaptersAsync(id, counts, read, completed, caller, live, progress,
                 reject, refill, write, _rollingCapacity, reportActivity:rolling,
                 generated:rolling ? () => Interlocked.Increment(ref _generationVersion) : null,
                 uiSlots:chapters.Select(chapter => chapter.Contexts != null).ToArray()),
@@ -541,7 +545,7 @@ internal sealed class OfflineWorkerClient(string? runtimeRoot = null, string? wo
     }
 
     private delegate Task<T> Receiver<T>(Func<Task<JsonDocument>> read, Func<string,Task> write,
-        Action reject, CancellationToken caller);
+        Action reject, CancellationToken caller, Action<TimeSpan> renewChapter);
 
     private async Task<T> SendAsync<T>(AppSettings settings, Action initialized, CancellationToken token,
         string id, string json, Receiver<T> receive, bool grouped = false, bool rolling = false)
@@ -603,7 +607,7 @@ internal sealed class OfflineWorkerClient(string? runtimeRoot = null, string? wo
         string id, string json, Receiver<T> receive, CancellationToken drainDeadline = default, bool rolling = false)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_shutdown.Token, drainDeadline);
-        var limit = usage=="game" ? TimeSpan.FromMinutes(30) : TimeSpan.FromSeconds(120);
+        var limit = usage=="game" ? GameRequestTimeout : TimeSpan.FromSeconds(120);
         timeout.CancelAfter(limit);
         // A rolling project can take hours. Give each new frame a fresh idle
         // interval, while cancellation always retains its separate short deadline.
@@ -629,14 +633,15 @@ internal sealed class OfflineWorkerClient(string? runtimeRoot = null, string? wo
             // Chapter progress extends this deadline, even during a long
             // detached run. If the last response disappears, reclaim the worker.
             if (rolling) limit = TimeSpan.FromMinutes(4);
-            await Write(json).ConfigureAwait(false);
+            await Write(NegotiateChapterErrors(json)).ConfigureAwait(false);
             Task? cancelWrite = null;
             // A pipe write must never hold up the cancelling thread or prevent
             // the deadline registration on the same token from running.
             var cancellation = caller.Register(() => cancelWrite = Task.Run(() => CancelRequestAsync(id, timeout.Token)));
             try
             {
-                return await receive(Read, Write, () => rejectedAtEnd=usage=="game", caller).ConfigureAwait(false);
+                return await receive(Read, Write, () => rejectedAtEnd=usage=="game", caller, timeout.CancelAfter)
+                    .ConfigureAwait(false);
             }
             finally
             {
@@ -709,8 +714,8 @@ internal sealed class OfflineWorkerClient(string? runtimeRoot = null, string? wo
         var target_language = HyLanguageCatalog.Normalize(settings.TargetLanguage);
         const string prompt_profile = "game-chapter-v1";
         return known is { Count: > 0 }
-            ? new { type="translate", id, texts, source_language, target_language, prompt_profile, terms, known, report_chapter_errors=true }
-            : new { type="translate", id, texts, source_language, target_language, prompt_profile, terms, report_chapter_errors=true };
+            ? new { type="translate", id, texts, source_language, target_language, prompt_profile, terms, known, report_generation=true, report_chapter_errors=true }
+            : new { type="translate", id, texts, source_language, target_language, prompt_profile, terms, report_generation=true, report_chapter_errors=true };
     }
 
     private static object ChapterPayload(OfflineChapterInput chapter)
@@ -747,7 +752,8 @@ internal sealed class OfflineWorkerClient(string? runtimeRoot = null, string? wo
             type="translate", id, prompt_profile=rolling ? "game-rolling-v1" : "game-offline-v1", live,
             source_language=HyLanguageCatalog.Normalize(settings.SourceLanguage,allowAuto:true),
             target_language=HyLanguageCatalog.Normalize(settings.TargetLanguage),
-            report_activity=rolling, report_generation=rolling, report_chapter_errors=true, chapters=chapters.Select(ValidatedPayload).ToArray()
+            report_activity=rolling, report_generation=rolling,
+            chapters=chapters.Select(ValidatedPayload).ToArray(), report_chapter_errors=true
         }, chapter: true);
     }
 
@@ -906,10 +912,13 @@ internal sealed class OfflineWorkerClient(string? runtimeRoot = null, string? wo
     }
 
     private static bool ContentRejection(string? code) => code is "CHAPTER_LIMIT" or "CHAPTER_ALIGNMENT"
-        or "CHAPTER_MARKERS" or "CHAPTER_OUTPUT_REJECTED" or "INPUT_LIMIT" or "OUTPUT_LIMIT" or "INVALID_OUTPUT" or "TARGET_LANGUAGE";
+        or "CHAPTER_MARKERS" or "CHAPTER_OUTPUT_REJECTED" or "INPUT_LIMIT" or "OUTPUT_LIMIT" or "INVALID_OUTPUT" or "TARGET_LANGUAGE"
+        || OfflineChapterFailure.WorkerReason(code) != null;
 
     private static TranslationProviderException WorkerFailure(string? code, bool chapter) => code switch
     {
+        string detail when OfflineChapterFailure.WorkerReason(detail) is string reason =>
+            OfflineTranslationProvider.Failure(reason + "整章未写入。",detail),
         "CHAPTER_LIMIT" => OfflineTranslationProvider.Failure("整章超出模型上下文上限，保留原文。","CHAPTER_LIMIT"),
         "CHAPTER_ALIGNMENT" => OfflineTranslationProvider.Failure("整章编号缺失或错位，未回填。","CHAPTER_ALIGNMENT"),
         "CHAPTER_MARKERS" => OfflineTranslationProvider.Failure("章节原文的控制符未通过检查，未提交。","CHAPTER_MARKERS"),
@@ -925,23 +934,59 @@ internal sealed class OfflineWorkerClient(string? runtimeRoot = null, string? wo
 
     internal static async Task<IReadOnlyList<string>> ReadTranslationsAsync(string id, int count,
         Func<Task<JsonDocument>> read, Action<int, string>? itemCompleted, CancellationToken caller,
-        Action<int>? chapterProgress = null, Action? terminalRejection = null)
+        Action<int>? chapterProgress = null, Action? terminalRejection = null, Action<TimeSpan>? renewChapter = null,
+        Action? generated = null)
     {
         var received = new Dictionary<int, string>();
+        var highWater = 0;
+        int generation = 0;
         while (true)
         {
             using var response = await read().ConfigureAwait(false);
             var root = response.RootElement;
-            if (!root.TryGetProperty("id", out var returned) || returned.GetString() != id)
+            if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("id", out var returned)
+                || returned.ValueKind != JsonValueKind.String || returned.GetString() != id)
                 throw OfflineTranslationProvider.Failure("离线模型返回的请求标识无效，本批结果未回填。", "INVALID_RESPONSE");
-            if (root.TryGetProperty("type", out var progressType) && progressType.GetString()=="progress" && chapterProgress!=null)
+            // A retry can decode for longer than the inactivity interval
+            // without overtaking its first pass. A generation frame does not
+            // announce a new row, change the HUD or commit any translation.
+            if (root.TryGetProperty("type", out var kind) && kind.ValueKind != JsonValueKind.String)
+                throw OfflineTranslationProvider.Failure("离线模型响应类型无效。", "INVALID_RESPONSE");
+            var frame = kind.ValueKind == JsonValueKind.String ? kind.GetString() : null;
+            if (frame == "generation")
             {
-                if (!root.TryGetProperty("done",out var done) || !done.TryGetInt32(out var n) || n<0 || n>count)
-                    throw OfflineTranslationProvider.Failure("章节进度无效。","INVALID_RESPONSE");
-                if (!caller.IsCancellationRequested) chapterProgress(n);
+                if (generated == null || renewChapter == null || chapterProgress == null || received.Count != 0
+                    || count <= 0 || root.EnumerateObject().Count() != 3
+                    || !root.TryGetProperty("seq", out var seq) || seq.ValueKind != JsonValueKind.Number
+                    || !seq.TryGetInt32(out var next) || next <= 0 || next != generation + 1)
+                    throw OfflineTranslationProvider.Failure("章节生成进度无效。", "INVALID_RESPONSE");
+                generation = next;
+                if (!caller.IsCancellationRequested)
+                {
+                    renewChapter(GameRequestTimeout);
+                    generated();
+                }
                 continue;
             }
-            if (root.TryGetProperty("type", out var type) && type.GetString() == "item")
+            if (frame == "progress" && chapterProgress != null)
+            {
+                if (!root.TryGetProperty("done",out var done) || done.ValueKind != JsonValueKind.Number
+                    || !done.TryGetInt32(out var n) || n<0 || n>count)
+                    throw OfflineTranslationProvider.Failure("章节进度无效。","INVALID_RESPONSE");
+                if (!caller.IsCancellationRequested)
+                {
+                    // Row progress alone earns more time only at a new watermark.
+                    if (renewChapter != null && n > highWater && received.Count == 0
+                        && root.EnumerateObject().Count() == 3)
+                    {
+                        highWater = n;
+                        if (n < count) renewChapter(GameRequestTimeout);
+                    }
+                    chapterProgress(n);
+                }
+                continue;
+            }
+            if (frame == "item")
             {
                 if (!root.TryGetProperty("index", out var indexValue) || !indexValue.TryGetInt32(out var index)
                     || index < 0 || index >= count || !root.TryGetProperty("text", out var textValue)
@@ -1020,7 +1065,7 @@ internal sealed class OfflineWorkerClient(string? runtimeRoot = null, string? wo
             StopProcess();
             throw OfflineTranslationProvider.Failure("离线模型加载失败，请检测模型或选择 CPU 模式。", "LOAD_FAILED", true);
         }
-        _rollingCapacity = usage == "game" ? RollingCapacity(r) : InitialSlots;
+        SetWorkerCapabilities(r);
         var cuda = r.GetProperty("device").GetString() == "cuda";
         DeviceDescription = cuda ? "NVIDIA GPU" : "CPU";
         if (cuda && r.TryGetProperty("gpu_count", out var devices) && devices.ValueKind == JsonValueKind.Number
@@ -1029,6 +1074,27 @@ internal sealed class OfflineWorkerClient(string? runtimeRoot = null, string? wo
         if (r.TryGetProperty("fallback", out var fallback) && fallback.GetString() == "GPU_UNAVAILABLE")
             DeviceDescription += " · GPU 不可用，已回退 CPU";
         _selection = selection;
+    }
+
+    internal void SetWorkerCapabilities(JsonElement ready = default)
+    {
+        bool game = usage == "game" && ready.ValueKind == JsonValueKind.Object;
+        _rollingCapacity = game ? RollingCapacity(ready) : InitialSlots;
+        _chapterErrorsV2 = game && ready.TryGetProperty("chapter_errors", out var version)
+            && version.ValueKind == JsonValueKind.Number && version.TryGetInt32(out int n) && n == 2;
+    }
+
+    // Requests must pass the wire size check before loading a model. Only after
+    // acquiring the gate and reading this worker's ready frame can we upgrade
+    // the final property. Both values occupy four bytes. Keep this field last
+    // in both chapter envelopes so no user text is searched or rewritten.
+    internal string NegotiateChapterErrors(string json)
+    {
+        const string legacy = ",\"report_chapter_errors\":true}";
+        const string detailed = ",\"report_chapter_errors\":\"v2\"}";
+        return _chapterErrorsV2 && json.EndsWith(legacy, StringComparison.Ordinal)
+            ? string.Concat(json.AsSpan(0, json.Length - legacy.Length), detailed)
+            : json;
     }
 
     internal static int RollingCapacity(JsonElement ready)
@@ -1115,7 +1181,7 @@ internal sealed class OfflineWorkerClient(string? runtimeRoot = null, string? wo
         var process = _process;
         _process = null;
         _frames = null;
-        _rollingCapacity = InitialSlots;
+        SetWorkerCapabilities();
         _selection = "";
         InterruptProcess(process);
         process?.Dispose();

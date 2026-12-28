@@ -31,6 +31,9 @@ internal sealed record GameInfo(
 /// <summary>A source-level preflight; the injected bridge still verifies the running engine APIs.</summary>
 internal sealed record RenPyRenderingCompatibility(bool CanAttempt, string ReasonCode, string EngineVersion);
 
+internal sealed class UnityCrashHandlerException()
+    : InvalidOperationException("选中的是 Unity 崩溃报告工具，请选择游戏主程序") { }
+
 internal static partial class GameDetector
 {
     internal static RenPyRenderingCompatibility GetRenPyRenderingCompatibility(GameInfo game)
@@ -92,6 +95,15 @@ internal static partial class GameDetector
 
         var root = Path.GetDirectoryName(fullPath)
             ?? throw new InvalidOperationException("无法确定游戏目录。");
+
+        // A Unity helper may sit beside a valid player. Never infer or
+        // launch a different executable on behalf of a saved registration.
+        var file = Path.GetFileName(fullPath);
+        if ((file.Equals("UnityCrashHandler64.exe", StringComparison.OrdinalIgnoreCase)
+             || file.Equals("UnityCrashHandler32.exe", StringComparison.OrdinalIgnoreCase)
+             || file.Equals("UnityCrashHandler.exe", StringComparison.OrdinalIgnoreCase))
+            && File.Exists(Path.Combine(root, "UnityPlayer.dll")))
+            throw new UnityCrashHandlerException();
 
         var renPy = TryDetectRenPy(fullPath, root);
         if (renPy is not null)

@@ -6,6 +6,13 @@ using TranslatorLab.App;
 
 namespace TranslatorLab.App.Tests;
 
+// The finite-retention cases must observe the writer before the real
+// 600 ms idle deadline. Keep their clock and I/O checks independent of
+// thread-pool pressure from the concurrent offline translation fixtures.
+[CollectionDefinition("Runtime log timing", DisableParallelization = true)]
+public sealed class RuntimeLogTimingCollection { }
+
+[Collection("Runtime log timing")]
 public sealed class RuntimeLogRetentionTests
 {
     [Fact]
@@ -84,6 +91,28 @@ public sealed class RuntimeLogRetentionTests
         await log.DisposeAsync();
         Assert.Contains("new capture", ReadShared(path));
         Assert.DoesNotContain("same capture", ReadShared(path));
+    }
+
+    [Fact]
+    public async Task FirstTextAfterADeadlineStartsTheNewSegment()
+    {
+        using var directory = new Temp();
+        var path = directory.File("debug-boundary.log");
+        await using var log = new RuntimeDiagnosticLog(path, cleanupInterval: TimeSpan.FromTicks(1));
+        // Exercise a text entry crossing the boundary, independently of
+        // scheduler load or a timer tick clearing the result afterwards.
+        var timer = (Timer)typeof(RuntimeDiagnosticLog).GetField("_timer",
+            BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(log)!;
+        await timer.DisposeAsync();
+        Assert.True(SpinWait.SpinUntil(() => File.Exists(path), TimeSpan.FromSeconds(5)));
+        log.WriteLine("previous segment");
+        var since = Stopwatch.GetTimestamp();
+        SpinWait.SpinUntil(() => Stopwatch.GetElapsedTime(since) >= TimeSpan.FromTicks(1));
+        log.WriteLine("new segment");
+        await log.DisposeAsync();
+        var text = ReadShared(path);
+        Assert.DoesNotContain("previous segment", text);
+        Assert.Contains("new segment", text);
     }
 
     [Fact]

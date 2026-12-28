@@ -97,11 +97,8 @@ public partial class MainWindow
             var result = await session.RetryFailedChapterAsync(previous, identity, token);
             if (result is ChapterRetryResult.Completed or ChapterRetryResult.Failed)
             {
-                _progressHistory[key] = new(session.ProgressSnapshot, session.OfflineProgressSnapshot.Failure,
-                    Groups: session.TranslationGroups, Details: session.TranslationDetails);
-                TrimDetailHistory(key);
-                while (_progressHistory.Count > 16)
-                    _progressHistory.Remove(_progressHistory.Keys.First(k => k != key && k != _progressOwnerKey));
+                _progressHistory.Remember(key, new(session.ProgressSnapshot, session.OfflineProgressSnapshot.Failure,
+                    Groups: session.TranslationGroups, Details: session.TranslationDetails), _runtime == null ? null : _progressOwnerKey);
                 var remaining = session.OfflineProgressSnapshot.RemainingLines;
                 SetProjectIndicator(project.Id, remaining == 0 ? ProjectIndicatorState.Completed
                     : result == ChapterRetryResult.Failed ? ProjectIndicatorState.Failed : ProjectIndicatorState.Stopped);

@@ -32,6 +32,20 @@ class ChapterTransportTests(unittest.TestCase):
             self.assertEqual(2, stream.call_count)
             self.assertEqual(body, stream.call_args_list[1].args[1].split('\n',1)[1])
 
+    def test_short_ellipsis_stays_before_the_mask_in_chinese_story_dialogue(self):
+        part = " Before we leave, we really should discuss how to get back to town."
+        src = "Wait here...[V001]" + part
+        for bounded in [True, False]:
+            grammar = worker.chapter_grammar([src], bounded, chinese=True, dialogue=True)
+            self.assertIn('"001|" pauseclause "[V001]"', grammar)
+            self.assertIn("pauseclause ::= pausehead1 [.…。]", grammar)
+            self.assertNotIn("Wait here", grammar)
+        self.assertNotIn("pauseclause", worker.chapter_grammar([src], chinese=True))
+        self.assertNotIn("pauseclause", worker.chapter_grammar([src], dialogue=True))
+        for text in ["Wait here.[V001]"+part, "Wait here...[V001] You!", "Alice Jones...[V001]"+part,
+                     "ABC DEF...[V001]"+part, "Wait here...[V001]"+part+"[V002]"]:
+            self.assertNotIn("pauseclause", worker.chapter_grammar([text], chinese=True, dialogue=True))
+
     def test_choice_direction_and_integrity(self):
         rows = ['Agree', 'Refuse [V001]']
         ctx = [{'kind':'choice'}]*2
@@ -351,6 +365,37 @@ class ChapterTransportTests(unittest.TestCase):
         self.assertEqual([len(pending)],calls)
         self.assertEqual([s if i in known else '阅读第%d站的消息。'%i
                           for i,s in enumerate(lines)],result)
+
+    def test_first_person_tail_retries_question_with_whole_context(self):
+        rows = ['A cached introduction.', 'The rain fell', 'all around me']
+        calls = []
+        def send(backend,prompt,count,event,report):
+            calls.append(prompt)
+            self.assertEqual(2,count)
+            self.assertIn('me 译为',prompt)
+            self.assertIn('\n'.join(rows),prompt)
+            return '001|雨落在\n002|' + ('我四周' if prompt.retry else '这是怎么回事？')
+        result=worker.translate_chapter(None,rows,'zh-CN','',self.event,None,send,[0])
+        self.assertEqual([rows[0], '雨落在', '我四周'], result)
+        self.assertEqual(2,len(calls))
+
+    def test_first_person_tail_cannot_vanish_into_punctuation(self):
+        with self.assertRaisesRegex(ValueError,'CHAPTER_OUTPUT_REJECTED'):
+            worker.translate_chapter(None,['right behind me'],'zh-TW','',self.event,None,
+                                     lambda *args:'001|……')
+        for answer in ('就在我身后', '在身後'):
+            self.assertEqual([answer],worker.translate_chapter(None,['right behind me'],'zh-TW','',
+                self.event,None,lambda *args:'001|'+answer))
+
+    def test_first_person_hint_is_not_a_general_question_rule(self):
+        for text,target in [('Next to me','zh-CN'), ('over me?','zh-CN'),
+                            ('left over me','zh-CN'), ('behind me','fr')]:
+            def send(backend,prompt,count,event,report):
+                self.assertNotIn('me 译为',prompt)
+                return '001|在我旁边？' if target=='zh-CN' else '001|derrière moi'
+            self.assertEqual(1,len(worker.translate_chapter(None,[text],target,'',self.event,None,send)))
+        self.assertFalse(worker._first_person_fragment('[V001]over me'))
+        self.assertFalse(worker._first_person_fragment('behind me\n'))
 
     def test_sparse_reply_still_sees_full_chapter(self):
         texts=['Station departure platform %d'%i for i in range(420)]

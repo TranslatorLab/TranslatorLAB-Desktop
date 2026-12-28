@@ -15,11 +15,20 @@ public sealed class RenPyAnonymousUiTemplateTests
     }
 
     [Theory]
+    [InlineData("{} likes", "{} 个赞")]
     [InlineData("Page {}", "第 {} 页")]
     [InlineData("Página {}", "第 {} 页")]
     [InlineData("Slot {}", "存档位 {}")]
     [InlineData("Save slot {}", "存档位 {}")]
     [InlineData("Chapter {}", "第 {} 章")]
+    [InlineData("Scene {}", "场景 {}")]
+    [InlineData("Episode {}", "第 {} 集")]
+    [InlineData("Episode {} - {}", "第 {} 集 - {}")]
+    [InlineData("{} / {} unlocked", "已解锁 {} / {}")]
+    [InlineData("Could not check the latest version: {}", "无法检查最新版本：{}")]
+    [InlineData("Could not start Patreon sign-in: {}", "无法启动 Patreon 登录：{}")]
+    [InlineData("Could not verify Patreon access: {}", "无法验证 Patreon 访问权限：{}")]
+    [InlineData("Download authorization failed: {}", "下载授权失败：{}")]
     [InlineData("DAY {}", "第 {} 天")]
     [InlineData("DAY {} · {}", "第 {} 天 · {}")]
     [InlineData("+{} more", "+{} 项")]
@@ -40,6 +49,38 @@ public sealed class RenPyAnonymousUiTemplateTests
         Assert.True(cache.TryGetEntry("auto","zh-CN","ui",Screen,source,out var hit));
         Assert.Equal(expected,hit.Text);
         Assert.Equal(1,cache.Count);
+    }
+
+    [Theory]
+    [InlineData("auto","zh-CN","{} likes", "{} 个赞")]
+    [InlineData("en","zh-TW","{} likes", "{} 個讚")]
+    [InlineData("de","zh-CN","{} likes", null)]
+    [InlineData("en","zh-CN","{} likes this", null)]
+    [InlineData("en","zh-CN","{} likes {}", null)]
+    [InlineData("en","zh-CN","{count} likes", null)]
+    [InlineData("auto","zh-CN","Scene {}", "场景 {}")]
+    [InlineData("en","zh-TW","SCENE {}", "場景 {}")]
+    [InlineData("fr","zh-CN","Scene {}", null)]
+    [InlineData("en","de","Scene {}", null)]
+    [InlineData("auto","zh-CN","Scene {0}", null)]
+    [InlineData("auto","zh-CN","Scene {}{}", null)]
+    public async Task CountersResolveOnlyForSupportedLabels(string language,string target,string title,string? expected)
+    {
+        using var temp = new TemporaryDirectory();
+        var path = Path.Combine(temp.Path,"test.json");
+        var store = new RenPyNativeTranslationStore(Path.Combine(temp.Path,"game"),language,target);
+        var cache = new TranslationCache(path,store);
+        var layer = RenPyNativeLanguageContext.Scope("","");
+        Assert.False(cache.TryGet(language,target,"dialogue",layer,title,out _));
+        Assert.Equal(expected != null,cache.TryGet(language,target,"ui",layer,title,out var value));
+        if (expected == null) return;
+        Assert.Equal(expected,value);
+        Assert.True(RenPyTextProtector.HasSameRenPyControls(title,value));
+        Assert.False(RenPyTextProtector.HasSameRenPyControls(title,value.Replace("{}","{0}")));
+        await cache.SavePendingAsync(default);
+        var loaded = new TranslationCache(path,store);
+        Assert.True(loaded.TryGet(language,target,"ui",layer,title,out var saved));
+        Assert.Equal(expected,saved);
     }
 
     [Theory]
@@ -75,6 +116,15 @@ public sealed class RenPyAnonymousUiTemplateTests
     [InlineData("Page {}", "第 “{}” 页")]
     [InlineData("Page {}", "第 {} 页 %s")]
     [InlineData("Page {}", "第 {} 页\n")]
+    [InlineData("Episode {} - {}", "第 {} 集")]
+    [InlineData("Episode {} - {}", "第 {} 集 / {}")]
+    [InlineData("Episode {} - {}", "第 {}-{} 集 {}")]
+    [InlineData("{} / {} unlocked", "已解锁 {} {} /")]
+    [InlineData("{} / {} unlocked", "已解锁 {0} / {1}")]
+    [InlineData("Could not start Patreon sign-in: {}", "登录失败{}")]
+    [InlineData("Download authorization failed: {}", "下载授权失败：{}[x]")]
+    [InlineData("Download authorization failed: {}", "下载授权失败：{{}}")]
+    [InlineData("Episode {} - {name}", "第 {} 集 - {name}")]
     [InlineData("DAY {} · {}", "第 {} 天")]
     [InlineData("DAY {} · {}", "第 {} 天 {}")]
     [InlineData("DAY {} · {}", "第 {} 天 {} ·")]

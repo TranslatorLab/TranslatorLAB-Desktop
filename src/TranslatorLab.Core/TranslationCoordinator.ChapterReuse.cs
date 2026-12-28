@@ -24,8 +24,8 @@ internal sealed partial class TranslationCoordinator
         if (group.Count <= MaxVariants) group.TryAdd(source,shape);
     }
 
-    // A link is either a previous still-to-be-generated row, or a validated
-    // cache hit. In both cases the target remains a NEW cache key at commit.
+    // Reuse a previous row, a validated cache hit or a local rendering.
+    // The target remains a NEW cache key until the whole chapter commits.
     private sealed record RowLink(int Leader, bool Rebind = false, ChapterSlotTemplate? To = null,
         string? Text = null, SlotScope Scope = default);
     private sealed record ChapterReuse(IReadOnlyList<int>? Original, List<int> Context, Dictionary<int,RowLink> Links);
@@ -52,6 +52,7 @@ internal sealed partial class TranslationCoordinator
         var leaders = new Dictionary<SlotScope,int>();
         var links = new Dictionary<int,RowLink>();
         var context = new List<int>();
+        string[]? dialogue = null;
         int next = 0;
         for (int i = 0; i < lines.Length; i++)
         {
@@ -72,6 +73,17 @@ internal sealed partial class TranslationCoordinator
                 continue;
             }
             exact.Add(key,i);
+            if (row.Protected.RpgMakerSyntax && row.Entry.Kind == "dialogue" && row.Entry.Node.StartsWith('$')
+                && layer.Length == 0 && NativeSourceLanguageHint is "" or "en"
+                && row.Source.Length is >= 6 and <= 42 && row.Source == row.Entry.Text
+                && row.Source.StartsWith(@"\.",StringComparison.Ordinal) && row.Source.EndsWith("...",StringComparison.Ordinal)
+                && TryPausedVoice(row, i, dialogue ??= Array.ConvertAll(lines,
+                    static x => x.Entry.Kind == "dialogue" ? x.Source : ""), out var voice))
+            {
+                links.Add(i,new RowLink(-1,Text:voice));
+                context.Add(i);
+                continue;
+            }
             if (_slotSources.Count == 0 || row.Markers.Count == 0) continue;
             var target = ChapterSlotTemplate.Create(row.Protected);
             if (target == null) continue;
@@ -97,6 +109,27 @@ internal sealed partial class TranslationCoordinator
         return links.Count == 0 ? null : new(known,context,links);
     }
 
+    private bool TryPausedVoice(ChapterLine row, int index, IReadOnlyList<string> dialogue, out string value)
+    {
+        value = "";
+        if (row.Protected.Tokens.Count != 1 || row.Protected.Tokens.First().Value != @"\."
+            || row.Markers.Count == 0 || !RpgMakerPausedVoice.TryRender(row.Source,dialogue,out var rendered,
+                traditional:_settings.TargetLanguage == "zh-TW")) return false;
+        // Pass the original pause and any resolved speaker back through the
+        // same ordered marker checks and name revision guard as model output.
+        var body = rendered[2..];
+        if (row.Names != null)
+        {
+            if (row.Names is not [var name] || row.Markers.Count != 2
+                || !body.Split('.',StringSplitOptions.RemoveEmptyEntries).Contains(name.Source)) return false;
+            body = body.Replace(name.Source,row.Markers[1].Id,StringComparison.Ordinal);
+        }
+        try { value = RestoreChapterLine(row,row.Markers[0].Id + body,index + 1); }
+        catch (InvalidDataException) { return false; }
+        return _cache.CanPublishChapterLine(_settings.SourceLanguage,_settings.TargetLanguage,
+            row.Entry.Kind,"",row.Source,value);
+    }
+
     private string ResolveChapterLink(RowLink link, string?[] restored, ChapterLine target, int index,
         IReadOnlyList<string> result)
     {
@@ -116,7 +149,7 @@ internal sealed partial class TranslationCoordinator
     {
         if (reuse == null) return;
         foreach (var link in reuse.Links.Values)
-            if (link.Leader < 0 && (!TryResolveSlot(link.Scope,layer,link.To!,out var current) || current != link.Text))
+            if (link.To != null && (!TryResolveSlot(link.Scope,layer,link.To,out var current) || current != link.Text))
                 throw new InvalidDataException("章节模板缓存已失效，整章未写入。");
     }
 }

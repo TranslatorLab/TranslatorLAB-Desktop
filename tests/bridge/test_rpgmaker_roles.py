@@ -54,6 +54,16 @@ class RpgMakerRoleTests(unittest.TestCase):
         custom = extract_document("Custom.json", {"objectives": ["Walk", "Sit"], "script": "Hidden"})
         self.assertEqual([("ui", "Walk"), ("ui", "Sit")], pairs(custom))
 
+    def test_interrupted_speech_keeps_event_keys_and_choice_role(self):
+        commands = [(101, ["", 0, 0, 2]), (401, ["--Wait for me!"]), (401, [r"\C[2]--Wait!\C[0]"]),
+                    (105, [2, False]), (405, ["-- And so it ended."]),
+                    (102, [["--Wait for me!", "--待って！"], -1, 0]), (402, [0, "--Old choice!"])]
+        rows = extract_document("CommonEvents.json", [None, {"id": 1,
+            "list": [{"code": code, "parameters": params} for code, params in commands]}])
+        self.assertEqual([("dialogue", "--Wait for me!"), ("dialogue", r"\C[2]--Wait!\C[0]"),
+                          ("dialogue", "-- And so it ended."), ("menu", "--Wait for me!"),
+                          ("menu", "--待って！")], pairs(rows))
+
     def test_event_metadata_and_popups_follow_engine_argument_positions(self):
         commands = [(101, ["FaceFile", 0, 0, 2, "Ada"]), (401, ["Hello there."]),
                     (320, [1, "Emma"]), (324, [1, "Captain"]), (325, [1, "An adventurer."]),

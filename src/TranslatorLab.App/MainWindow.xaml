@@ -10,6 +10,7 @@
                     <TextBlock Text="{x:Bind DisplayName, Mode=OneWay}" FontSize="14" MaxLines="1" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
                     <Grid Grid.Column="1" Width="14" Height="14" VerticalAlignment="Center" Visibility="{x:Bind IndicatorVisibility, Mode=OneWay}">
                         <ProgressRing Width="14" Height="14" MinWidth="0" MinHeight="0" IsActive="{x:Bind IsTranslating, Mode=OneWay}" IsIndeterminate="True" Visibility="{x:Bind ProgressVisibility, Mode=OneWay}" Foreground="{ThemeResource WorkspaceMuted}" IsTabStop="False" AutomationProperties.AccessibilityView="Raw" />
+                        <FontIcon Glyph="&#xE769;" FontSize="12" Visibility="{x:Bind PauseVisibility, Mode=OneWay}" Foreground="{ThemeResource WorkspaceMuted}" AutomationProperties.AccessibilityView="Raw" />
                         <FontIcon Glyph="&#x25A0;" FontFamily="Segoe UI" FontSize="9" Visibility="{x:Bind StopVisibility, Mode=OneWay}" Foreground="{ThemeResource WorkspaceMuted}" AutomationProperties.AccessibilityView="Raw" />
                         <Ellipse Width="7" Height="7" Fill="#3B82F6" Visibility="{x:Bind CompletedVisibility, Mode=OneWay}" AutomationProperties.AccessibilityView="Raw" />
                     </Grid>

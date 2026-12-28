@@ -118,9 +118,10 @@ internal static partial class RenPySourceReader
         Action<string,string,string,int> emit,Action<string,int>? emitSystemButton=null,
         Action<int>? enterLabel=null, bool includeCharacterNames=false,
         CharacterDefinitions? characterScope=null, string characterSource="", int characterOffset=0,
-        Action<int>? choiceMenu=null,Action<int>? choiceFlow=null)
+        Action<int>? choiceMenu=null,Action<int>? choiceFlow=null,Action<CatalogEntry>? chat=null)
     {
         int skipped=0;
+        var phone = chat == null ? null : new RenPyCompiledChat.Phone(characterSource, chat, characterOffset, compiled:false);
         HashSet<string>? sayLabels = null;
         int block=-1,screen=-1,initIndent=-1;
         int initPythonIndent=-1;
@@ -144,6 +145,7 @@ internal static partial class RenPySourceReader
         {
             var (n,indent,line,strings)=statement;
             if(line.Length==0){skipped++;continue;}
+            phone?.Read(statement, line[0] == '$' || python && block >= 0 && indent > block);
             // A dedent joins paths whose last spoken line may be different.
             // Keep a menu's incoming flow while giving each option body its own.
             if (flow==0 || indent<previousIndent || line is "return" or "else:"

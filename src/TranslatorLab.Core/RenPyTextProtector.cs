@@ -17,7 +17,34 @@ internal static class RenPyTextProtector
     private static readonly string[] MenuControlTokens =
         [" (F)", " (R)", " (S)", " (B)", " (I)", " (disabled)"];
 
-    public static ProtectedText Protect(string source, bool rpgMakerSyntax = false, bool renPySyntax = false)
+    public static ProtectedText Protect(string source, bool rpgMakerSyntax = false, bool renPySyntax = false) =>
+        ProtectCore(source, rpgMakerSyntax, renPySyntax, null);
+
+    // A run of decorative glyphs enclosed by explicit colour/reset pairs
+    // is one literal. Keeping its original bytes together prevents the model
+    // from reproducing dozens of marker pairs or rewriting the glyphs.
+    private static int RpgColourRun(ReadOnlySpan<char> text)
+    {
+        int consumed = 0;
+        while (text.Length >= 11 && text[0] == '\\' && text[1] is 'C' or 'c' && text[2] == '[')
+        {
+            int pos = 3;
+            while (pos < text.Length && pos < 7 && char.IsAsciiDigit(text[pos])) pos++;
+            if (pos == 3 || pos == text.Length || text[pos++] != ']') break;
+            int start = pos;
+            while (pos < text.Length && text[pos] is '♥' or '♡' or '❤' or '★' or '☆' or '♪' or '♫')
+            {
+                pos++;
+                if (pos < text.Length && text[pos] is '\uFE0E' or '\uFE0F') pos++;
+            }
+            if (pos == start || !text[pos..].StartsWith(@"\C[0]", StringComparison.OrdinalIgnoreCase)) break;
+            consumed += pos + 5;
+            text = text[(pos + 5)..];
+        }
+        return consumed;
+    }
+
+    private static ProtectedText ProtectCore(string source, bool rpgMakerSyntax, bool renPySyntax, string[]? originalRpgTokens)
     {
         var placeholderPrefix = SelectPlaceholderPrefix(source);
         var tokens = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -33,8 +60,16 @@ internal static class RenPyTextProtector
         void AppendSegment(string segment, bool allowNameBox)
         {
             int literalBrackets = 0;
+            bool fileTime = renPySyntax && segment.StartsWith(FileTimeTag, StringComparison.Ordinal);
             for (var index = 0; index < segment.Length;)
             {
+                if (rpgMakerSyntax && segment[index] == '\\'
+                    && RpgColourRun(segment.AsSpan(index)) is > 0 and var run)
+                {
+                    AddToken(segment.Substring(index, run));
+                    index += run;
+                    continue;
+                }
                 if (rpgMakerSyntax && allowNameBox
                     && RpgMakerTextSyntax.TryReadNameBox(segment, index, out var box))
                 {
@@ -47,6 +82,25 @@ internal static class RenPyTextProtector
                     }
                     else AddToken(segment.Substring(index, box.Length));
                     index += box.Length;
+                    continue;
+                }
+                if (rpgMakerSyntax && allowNameBox && segment[index] == '['
+                    && RpgMakerTextSyntax.VisibleBracketLength(segment, index,
+                        originalRpgTokens != null && tokens.Count < originalRpgTokens.Length
+                            && originalRpgTokens[tokens.Count] == "[") is > 0 and var labelLength)
+                {
+                    AddToken("[");
+                    var body = segment.Substring(index + 1, labelLength - 2);
+                    var position = 0;
+                    foreach (var literal in RpgMakerTextSyntax.BracketLiteral.EnumerateMatches(body))
+                    {
+                        builder.Append(body.AsSpan(position, literal.Index - position));
+                        AddToken(body.Substring(literal.Index, literal.Length));
+                        position = literal.Index + literal.Length;
+                    }
+                    builder.Append(body.AsSpan(position));
+                    AddToken("]");
+                    index += labelLength;
                     continue;
                 }
                 var tokenLength = rpgMakerSyntax ? RpgMakerTextSyntax.FontCodeLength(segment, index) : 0;
@@ -69,8 +123,11 @@ internal static class RenPyTextProtector
                 // A real interpolation consumes its own closing ']' below.
                 else if (renPySyntax && segment[index]==']' && literalBrackets>0)
                 {
+                    // Some authors write [[label]] instead of [[label].
+                    // Keep the second literal close with the first, without
+                    // consuming the close of a nested display bracket.
                     literalBrackets--;
-                    tokenLength=1;
+                    tokenLength=literalBrackets==0 && index+1<segment.Length && segment[index+1]==']' ? 2 : 1;
                 }
                 else if (renPySyntax && segment[index] is '[' or '{')
                 {
@@ -95,6 +152,7 @@ internal static class RenPyTextProtector
                         }
                     }
                 }
+                else if (fileTime && IsTimeDirective(segment, index)) tokenLength = 2;
                 else if (tokenLength == 0) tokenLength = ReadTokenLength(segment, index);
                 if (tokenLength <= 0)
                 {
@@ -105,10 +163,31 @@ internal static class RenPyTextProtector
                 index += tokenLength;
             }
         }
-        if (rpgMakerSyntax && RpgMakerTextSyntax.TryNarration(source,out var start,out var end))
+        if (rpgMakerSyntax && RpgMakerTextSyntax.MatchColouredStatus(source) is { Success: true } status)
+        {
+            AddToken("[");
+            builder.Append(status.Groups["caption"].Value);
+            AddToken(status.Groups["open"].Value);
+            builder.Append(status.Groups["value"].Value);
+            AddToken(status.Groups["reset"].Value);
+            AddToken("]");
+            return new ProtectedText(builder.ToString(), tokens, placeholderPrefix, RpgMakerSyntax: true);
+        }
+        if (rpgMakerSyntax && originalRpgTokens == null
+            && (RpgMakerTextSyntax.TryNarration(source, out var start, out var end)
+                || RpgMakerTextSyntax.TryAngleNarration(source, out start, out end)
+                || RpgMakerTextSyntax.TryPausedAside(source, out start, out end)))
         {
             AddToken(source[..start]);
-            builder.Append(source.AsSpan(start,end-start));
+            var prose = source[start..end];
+            var offset = 0;
+            foreach (var pause in RpgMakerTextSyntax.PauseRun.EnumerateMatches(prose))
+            {
+                builder.Append(prose.AsSpan(offset, pause.Index - offset));
+                AddToken(prose.Substring(pause.Index, pause.Length));
+                offset = pause.Index + pause.Length;
+            }
+            builder.Append(prose.AsSpan(offset));
             AddToken(source[end..]);
             return new ProtectedText(builder.ToString(),tokens,placeholderPrefix,true,false,true);
         }
@@ -116,9 +195,51 @@ internal static class RenPyTextProtector
         return new ProtectedText(builder.ToString(), tokens, placeholderPrefix, rpgMakerSyntax, renPySyntax);
     }
 
+    // Ren'Py FileTime passes these fields to strftime. Do not extend the
+    // general printf grammar: "%M" outside this tag need not be a minute.
+    private const string FileTimeTag = "{#file_time}";
+    private static bool IsTimeDirective(string value, int i) =>
+        value[i] == '%' && i + 1 < value.Length && "aAwdbBmyYHIpMSfzZjUWcxXGuV%".Contains(value[i+1]);
+
+    private static bool IsFileTimeFormat(string source)
+    {
+        if (!source.StartsWith(FileTimeTag, StringComparison.Ordinal)) return false;
+        int fields = 0;
+        for (int i = FileTimeTag.Length; i < source.Length; i++)
+        {
+            if (IsTimeDirective(source,i))
+            {
+                if (source[++i] != '%') fields++;
+            }
+            else if (!char.IsWhiteSpace(source[i]) && !",.:/-·".Contains(source[i])) return false;
+        }
+        return fields >= 2;
+    }
+
+    private static bool PreservesFileTime(string source, string translated)
+    {
+        if (source == translated) return true;
+        if (!translated.StartsWith(FileTimeTag, StringComparison.Ordinal)) return false;
+        // A localized date may change field order and use 年/月/日.
+        // Keep the case-sensitive counts, including escaped percent signs.
+        Span<int> fields = stackalloc int[128];
+        fields.Clear();
+        for (int i = FileTimeTag.Length; i < source.Length; i++)
+            if (source[i] == '%') fields[source[++i]]++;
+        for (int i = FileTimeTag.Length; i < translated.Length; i++)
+        {
+            if (translated[i] == '#') return false;
+            if (translated[i] != '%') continue;
+            if (!IsTimeDirective(translated,i) || --fields[translated[++i]] < 0) return false;
+        }
+        return !fields.ContainsAnyExcept(0);
+    }
+
     internal static bool DisplayControlOnly(string source)
     {
         if (source.AsSpan().IndexOfAny('[','{','%') < 0 || !HasSameRenPyControls(source,source)) return false;
+        if (source.StartsWith(FileTimeTag, StringComparison.Ordinal) && source.Contains('%'))
+            return IsFileTimeFormat(source);
         var masked = Protect(source,renPySyntax:true);
         if (masked.Tokens.Count == 0) return false;
         int offset = 0;
@@ -148,20 +269,34 @@ internal static class RenPyTextProtector
         }
         if (restored is not null && protectedText.RpgNarration)
         {
+            if (protectedText.Tokens.Count > 2)
+            {
+                var original = RestoreCore(protectedText.Text, protectedText.Tokens, protectedText.PlaceholderPrefix);
+                return original != null && RpgMakerTextSyntax.TryPausedAside(original, out var start, out var end)
+                    && RpgMakerTextSyntax.MatchesPausedAside(original, restored, start, end) ? restored : null;
+            }
             var prefix=protectedText.Tokens.Values.First();
             var suffix=protectedText.Tokens.Values.Last();
             if (!restored.StartsWith(prefix,StringComparison.Ordinal) || !restored.EndsWith(suffix,StringComparison.Ordinal)
                 || restored.Length<=prefix.Length+suffix.Length
                 || !RpgMakerTextSyntax.SafeNarrationBody(restored.AsSpan(prefix.Length,restored.Length-prefix.Length-suffix.Length)))
                 return null;
+            if (prefix == "<")
+            {
+                var original = RestoreCore(protectedText.Text, protectedText.Tokens, protectedText.PlaceholderPrefix);
+                if (original == null || !RpgMakerTextSyntax.MatchesAngle(original, restored)) return null;
+            }
             return restored;
         }
         // Name contents may be translated, but a generated '>' or a new escape
         // must not move the visible label outside its original control frame.
-        if (restored is not null && protectedText.RpgMakerSyntax
-            && (!HasValidNameBoxBoundaries(translated, protectedText)
-                || !Protect(restored, rpgMakerSyntax: true).Tokens.Values.SequenceEqual(protectedText.Tokens.Values)))
-            return null;
+        if (restored is not null && protectedText.RpgMakerSyntax)
+        {
+            var original = protectedText.Tokens.Values.ToArray();
+            if (!HasValidRpgBoundaries(translated, protectedText)
+                || !ProtectCore(restored, true, false, original).Tokens.Values.SequenceEqual(original))
+                return null;
+        }
         return restored;
     }
 
@@ -208,7 +343,12 @@ internal static class RenPyTextProtector
         {
             if (char.IsLetter(text[i])) label=true;
             else if (text[i]==' ') continue;
-            else if (text[i] is '+' or '·') shape.Append(text[i]);
+            // Only called for allowlisted labels. A hyphen in "sign-in"
+            // belongs to the word, while the one between two fields is literal.
+            else if (text[i]=='-' && i>0 && i+1<text.Length
+                && char.IsAsciiLetter(text[i-1]) && char.IsAsciiLetter(text[i+1])) continue;
+            else if (text[i] is ':' or '：') shape.Append(':');
+            else if (text[i] is '+' or '·' or '/' or '-') shape.Append(text[i]);
             else if (text[i]=='{' && i+1<text.Length && text[i+1]=='}')
             {
                 shape.Append("{}");
@@ -219,6 +359,46 @@ internal static class RenPyTextProtector
         return label ? shape.ToString() : null;
     }
 
+    // A compiled UI literal can be a complete sentence formatted before
+    // display. Recognize only plain prose with one or two standalone slots.
+    // Never make an empty Ren'Py tag legal in the general markup parser.
+    private static int SentenceFields(string text, bool original)
+    {
+        if (text.Length is 0 or > 1000
+            || original && text[0] != '{' && !char.IsAsciiLetterUpper(text[0])) return 0;
+        int fields = 0, words = 0;
+        int end = text.Length;
+        if (end >= 2 && char.IsSurrogatePair(text, end - 2)
+            && char.GetUnicodeCategory(text, end - 2) == System.Globalization.UnicodeCategory.OtherSymbol)
+            end -= end >= 3 && text[end - 3] == ' ' ? 3 : 2;
+        if (end == 0 || original && text[end - 1] is not ('.' or '!' or '?')) return 0;
+        for (int i = 0; i < end; i++)
+        {
+            char c = text[i];
+            if (original ? char.IsAsciiLetter(c) : char.IsLetter(c))
+            {
+                if (i == 0 || !char.IsLetter(text[i - 1])) words++;
+            }
+            else if (c == '{' && i + 1 < end && text[i + 1] == '}')
+            {
+                if (++fields > 2) return 0;
+                if (original && (i > 0 && text[i - 1] != ' ' || i + 2 >= end
+                    || text[i + 2] is not ('.' or ',' or '!' or '?') && !(i == 0 && text[i + 2] == ' ')))
+                    return 0;
+                i++;
+            }
+            else if (c == ' ' || c is '\'' or '’' && i > 0 && i + 1 < end
+                && char.IsLetter(text[i - 1]) && char.IsLetter(text[i + 1])) continue;
+            else if (c is '.' or ',' or '!' or '?')
+            {
+                if (original && i + 1 < end && char.IsAsciiLetter(text[i + 1])) return 0;
+            }
+            else if (original || c is not ('，' or '。' or '！' or '？' or '、' or '…')) return 0;
+        }
+        if (words == 0 || original && words == 1 && !text.AsSpan(0, end - 1).EndsWith(", {}")) return 0;
+        return fields;
+    }
+
     // Ren'Py interpolates expressions before interpreting text tags. Check
     // both without evaluating Python. Manual entries may move expressions,
     // but neither change their multiplicity nor rewrite ordered text tags.
@@ -226,11 +406,26 @@ internal static class RenPyTextProtector
     {
         if (source.AsSpan().IndexOfAny('[','{')<0 && translation.AsSpan().IndexOfAny('[','{')<0)
             return true;
+        if (checkTemplateTags && IsFileTimeFormat(source) && !PreservesFileTime(source,translation)) return false;
         int first=source.IndexOf('{');
         if (first>=0 && CommonGameUiTranslations.NumberedUiLabels.ContainsKey(source))
+        {
+            // Generated stat gains keep the sign, field and separating space
+            // together. Reviewed spellings still use the original shape check.
+            if (checkTemplateTags && CommonGameUiTranslations.NumberedStatLabels.ContainsKey(source)
+                && (!translation.StartsWith("+{} ", StringComparison.Ordinal)
+                    || translation.Length <= 4 || !char.IsLetter(translation[4]))) return false;
             return NumberedUiShape(source) is string shape && shape==NumberedUiShape(translation);
+        }
         if (first>0 && QuotedSlot(source,first-1))
             return SameQuotedTemplate(source,translation);
+        if (first >= 0 && source.AsSpan(first).StartsWith("{}") && SentenceFields(source, true) is > 0 and var fields)
+            return fields == SentenceFields(translation, false);
+        if (first >= 0 && source.AsSpan(first).StartsWith("{}"))
+        {
+            if (RenPyUiCounters.IsLayout(source)) return RenPyUiCounters.Matches(source, translation);
+            if (source == translation && RenPyUiCounters.IsLocalizedLayout(source)) return true;
+        }
         var variables=new Dictionary<string,int>(StringComparer.Ordinal);
         var tags=new List<string>();
         int nextTag=0;
@@ -300,6 +495,7 @@ internal static class RenPyTextProtector
     {
         if (parts.Length is not (4 or 5) || parts[2] != "ui") return false;
         var source = parts[^1];
+        if (IsFileTimeFormat(source)) return !HasSameRenPyControls(source,translation);
         for (int i=0; (i=source.IndexOf("{{",i,StringComparison.Ordinal))>=0; i+=2)
             if (RuntimeTextTemplate.ReadDoubledRenPyTag(source,i)!=0)
                 return !HasSameRenPyControls(source,translation);
@@ -361,11 +557,27 @@ internal static class RenPyTextProtector
         return 0;
     }
 
-    private static bool HasValidNameBoxBoundaries(string translated, ProtectedText protectedText)
+    private static bool HasValidRpgBoundaries(string translated, ProtectedText protectedText)
     {
         string? openingPlaceholder = null;
         foreach (var token in protectedText.Tokens.OrderBy(pair => pair.Key, StringComparer.Ordinal))
         {
+            if (token.Value == "[")
+            {
+                openingPlaceholder = token.Key;
+                continue;
+            }
+            if (openingPlaceholder != null && token.Value == "]")
+            {
+                int start = translated.IndexOf(openingPlaceholder, StringComparison.Ordinal) + openingPlaceholder.Length;
+                int end = translated.IndexOf(token.Key, StringComparison.Ordinal);
+                if (end <= start || translated.AsSpan(start, end - start).IndexOfAny('[', ']') >= 0) return false;
+                if (protectedText.Text.StartsWith(openingPlaceholder, StringComparison.Ordinal)
+                    && protectedText.Text.EndsWith(token.Key, StringComparison.Ordinal)
+                    && (start != openingPlaceholder.Length || end + token.Key.Length != translated.Length)) return false;
+                openingPlaceholder = null;
+                continue;
+            }
             // Only Protect's separated name-frame tokens match this shape;
             // opaque variable-only boxes and resource tags do not.
             if (openingPlaceholder is null
@@ -462,8 +674,11 @@ internal static class RenPyTextProtector
         return translated;
     }
 
-    private static int ReadTokenLength(string source, int index)
+    internal static int ReadTokenLength(string source, int index)
     {
+        if (source[index] is 'h' or 'H')
+            return DisplayWebAddress.Length(source.AsSpan(index));
+
         foreach (var token in MenuControlTokens)
         {
             if (index + token.Length <= source.Length

@@ -8,6 +8,7 @@ internal enum ProjectIndicatorState
 {
     Ready,
     Translating,
+    Paused,
     Stopped,
     Failed,
     Completed,
@@ -35,6 +36,7 @@ public sealed class GameProjectViewItem : INotifyPropertyChanged
         if (RemoveHint != hint) { RemoveHint = hint; Notify(nameof(RemoveHint)); }
     }
     public Visibility ProgressVisibility => IsTranslating ? Visibility.Visible : Visibility.Collapsed;
+    public Visibility PauseVisibility => _indicatorState == ProjectIndicatorState.Paused ? Visibility.Visible : Visibility.Collapsed;
     public Visibility StopVisibility => _indicatorState is ProjectIndicatorState.Stopped or ProjectIndicatorState.Failed
         ? Visibility.Visible : Visibility.Collapsed;
     public Visibility CompletedVisibility => _indicatorState == ProjectIndicatorState.Completed
@@ -45,6 +47,7 @@ public sealed class GameProjectViewItem : INotifyPropertyChanged
     private string StatusText => _indicatorState switch
     {
         ProjectIndicatorState.Translating => "正在翻译",
+        ProjectIndicatorState.Paused => "离线已暂停",
         ProjectIndicatorState.Stopped => "已停止",
         ProjectIndicatorState.Failed => "翻译异常",
         ProjectIndicatorState.Completed => "已完成",
@@ -81,6 +84,7 @@ public sealed class GameProjectViewItem : INotifyPropertyChanged
         _indicatorState = state;
         Notify(nameof(IsTranslating));
         Notify(nameof(ProgressVisibility));
+        Notify(nameof(PauseVisibility));
         Notify(nameof(StopVisibility));
         Notify(nameof(CompletedVisibility));
         Notify(nameof(IndicatorVisibility));

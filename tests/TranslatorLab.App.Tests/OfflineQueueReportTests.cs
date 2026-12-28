@@ -5,6 +5,41 @@ namespace TranslatorLab.App.Tests;
 public sealed class OfflineQueueReportTests
 {
     [Fact]
+    public void ExplicitPauseResumeAndFaultArePublishedWithoutWaitingForNextPeriodicWrite()
+    {
+        var folder = Directory.CreateTempSubdirectory("queue-status-");
+        try
+        {
+            var path = Path.Combine(folder.FullName, "offline-queue.json");
+            JsonElement Read() => JsonSerializer.Deserialize<JsonElement>(File.ReadAllText(path));
+            var queue = new OfflineQueueReport(folder.FullName, 1);
+            var game = new GameProject { Id = "id1", DisplayName = "hidden", ExecutablePath = "hidden.exe" };
+            var progress = new OfflineTranslationSnapshot(true, false, 10, 4, 6, false);
+            queue.Start(game, false);
+            queue.Progress(progress with { Enabled = false, WasCancelled = true }, pausedByUser:true);
+            Assert.Equal("Paused", Read().GetProperty("state").GetString());
+            Assert.Equal(4, Read().GetProperty("progress").GetProperty("CompletedLines").GetInt32());
+            queue.Progress(progress);
+            Assert.Equal("Running", Read().GetProperty("state").GetString());
+            Assert.True(Read().GetProperty("progress").GetProperty("Enabled").GetBoolean());
+            queue.Progress(progress with { IsFinished = true, HasError = true, FaultStage = OfflineFaultStage.Save });
+            queue.End(new(game, false, OfflineProjectOutcome.Failed, "hidden error") { FaultStage = OfflineFaultStage.Save });
+            queue.Start(game, true);
+            var attempt = Read().GetProperty("attempts")[0];
+            Assert.Equal("Save", attempt.GetProperty("failureStage").GetString());
+            Assert.Equal("Save", attempt.GetProperty("progress").GetProperty("FaultStage").GetString());
+            Assert.Equal(JsonValueKind.Null, Read().GetProperty("progress").ValueKind);
+            Assert.DoesNotContain("hidden", File.ReadAllText(path));
+            queue.Progress(progress, pausedByUser:true);
+            queue.End(new(game, true, OfflineProjectOutcome.Stopped));
+            queue.Finish(true);
+            Assert.Equal("Stopped", Read().GetProperty("state").GetString());
+            Assert.Single(folder.GetFiles());
+        }
+        finally { folder.Delete(true); }
+    }
+
+    [Fact]
     public void OnlyCountersAndIdsAreKeptAcrossRetries()
     {
         var folder = Directory.CreateTempSubdirectory("queue-status-");

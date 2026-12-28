@@ -1,4 +1,5 @@
-using System.Globalization;
+﻿using System.Globalization;
+using System.Text.RegularExpressions;
 
 namespace TranslatorLab.App;
 
@@ -97,6 +98,7 @@ internal sealed class CatalogSourceBatchIndex
     private readonly Dictionary<string, string?> _sourceByExactText;
     private readonly Dictionary<string, string?> _sourceByKindAndExactText;
     private readonly Dictionary<string, HashSet<string>> _sourcesByLogicalLocation;
+    private readonly Dictionary<(string Source, int Header), List<CatalogPositionedEntry>> _choices = [];
 
     internal IReadOnlyCollection<CatalogSourceBatch> Sources => _batchesBySource.Values;
 
@@ -151,6 +153,14 @@ internal sealed class CatalogSourceBatchIndex
                     _sourceByKindAndExactText,
                     KindAndTextKey(positioned.Entry.Kind, positioned.Entry.Text),
                     source);
+                if (positioned.Entry is { Kind: "menu", ChoiceMenu: > 0 } choice
+                    && TryNodeLine(choice.Node, out var line) && line >= choice.ChoiceMenu)
+                {
+                    var key = (source, choice.ChoiceMenu);
+                    if (!_choices.TryGetValue(key, out var groupChoices))
+                        _choices.Add(key, groupChoices = []);
+                    groupChoices.Add(positioned);
+                }
             }
 
             if (TryCatalogLogicalLocation(source, out var logicalLocation))
@@ -176,6 +186,13 @@ internal sealed class CatalogSourceBatchIndex
     {
         var canonical = TextIdentity.Canonicalize(sourceText ?? string.Empty);
         var normalizedKind = NormalizeKind(kind);
+        if (TryRenPyTuple(locationHint, out var path, out var line, out var menu))
+        {
+            if (menu.Length > 0)
+                return TryResolveMenuHeader(path, line, menu.Equals("narration", StringComparison.OrdinalIgnoreCase),
+                    normalizedKind, canonical, out anchor);
+            locationHint = path + ":" + line.ToString(CultureInfo.InvariantCulture);
+        }
         var sourceFromLocation = TryResolveHint(locationHint, out var source, normalizedKind, canonical);
         if (!sourceFromLocation
             && !TryResolveUniqueTextSource(normalizedKind, canonical, out source))
@@ -210,6 +227,74 @@ internal sealed class CatalogSourceBatchIndex
 
         anchor = null!;
         return false;
+    }
+
+    // The bridge appends Ren'Py's (filename, timestamp, serial) node name to
+    // the actual file:line. The timestamp is not a second source position.
+    private static readonly Regex RenPyTuple = new(
+        @"\A(?:renpy:)?(?<file>[^:#!\r\n]+\.rpyc?):(?<line>[1-9][0-9]*):" +
+        @"(?<name>[^:#!\r\n]+\.rpyc?):[1-9][0-9]{9}:[0-9]+(?:#(?:say|menu:(?<menu>narration|[0-9]+)))?\z",
+        RegexOptions.CultureInvariant | RegexOptions.IgnoreCase | RegexOptions.NonBacktracking);
+
+    private static bool TryRenPyTuple(string? hint, out string path, out int line, out string menu)
+    {
+        path = menu = string.Empty;
+        line = 0;
+        if (hint == null || hint.IndexOf(".rpy", StringComparison.OrdinalIgnoreCase) ==
+            hint.LastIndexOf(".rpy", StringComparison.OrdinalIgnoreCase)) return false;
+        var match = RenPyTuple.Match(hint.Replace('\\', '/'));
+        if (!match.Success || !int.TryParse(match.Groups["line"].ValueSpan, NumberStyles.None,
+                CultureInfo.InvariantCulture, out line)) return false;
+        var file = match.Groups["file"].Value;
+        var name = match.Groups["name"].Value;
+        if (!Relative(file) || !Relative(name) || !TryNormalizeRenPyLocation(file, out path)
+            || !TryNormalizeRenPyLocation(name, out var second)
+            || !path.Equals(second, StringComparison.OrdinalIgnoreCase)) return false;
+        menu = match.Groups["menu"].Value;
+        return true;
+
+        static bool Relative(string value) => !value.StartsWith('.') &&
+            value.Split('/').All(segment => segment is not ("" or "." or ".."));
+    }
+
+    private bool TryResolveMenuHeader(string path, int line, bool narration, string kind, string text,
+        out CatalogSourceAnchor anchor)
+    {
+        anchor = null!;
+        if (kind != (narration ? "dialogue" : "menu") || text.Length == 0
+            || !_sourcesByLogicalLocation.TryGetValue(path, out var sources)) return false;
+        // A menu's runtime line is its header, not the caption line. The
+        // displayed order is unreliable, so require one exact occurrence.
+        CatalogSourceAnchor? found = null;
+        foreach (var source in sources)
+        {
+            if (!_choices.TryGetValue((source, line), out var choices)) continue;
+            var batch = _batchesBySource[source];
+            if (narration)
+            {
+                // A prompt has no ChoiceMenu of its own. Only accept a
+                // single line directly after the header in the same branch
+                // as the first choice, with no other catalog row between.
+                var first = choices[0];
+                if (first.Ordinal == 0 || first.Entry.ChoiceFlow <= 0 || first.Entry.StoryChapter <= 0) continue;
+                var prompt = batch.Entries[first.Ordinal - 1];
+                if (prompt.Kind != kind || prompt.Text != text || prompt.ChoiceFlow != first.Entry.ChoiceFlow
+                    || prompt.StoryChapter != first.Entry.StoryChapter || !TryNodeLine(prompt.Node, out var number)
+                    || number - 1 != line || AtLine(batch, number).Skip(1).Any()) continue;
+                if (found != null) return false;
+                found = new(batch, first.Ordinal - 1, true);
+                continue;
+            }
+            foreach (var choice in choices)
+            {
+                if (choice.Entry.Text != text) continue;
+                if (found != null) return false;
+                found = new(batch, choice.Ordinal, true);
+            }
+        }
+        if (found == null) return false;
+        anchor = found;
+        return true;
     }
 
     internal CatalogSourceWindow CreateUniqueWindow(

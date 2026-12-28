@@ -74,7 +74,14 @@ internal sealed partial class TranslationCache
             catch (EncoderFallbackException) { throw Reject(TranslationCorrectionError.InvalidText); }
             var before=RenPyTextProtector.Protect(text,_rpg,_renPy);
             var after=RenPyTextProtector.Protect(value,_rpg,_renPy);
-            if (!before.Tokens.Values.SequenceEqual(after.Tokens.Values) ||
+            // Long angle dialogue can legitimately become a short sentence
+            // whose translated body no longer matches the English input rule.
+            bool controlsMatch = before.RpgNarration && text.StartsWith('<')
+                ? RpgMakerTextSyntax.MatchesAngle(text, value)
+                : before.RpgNarration && RpgMakerTextSyntax.TryPausedAside(text, out var start, out var end)
+                    ? RpgMakerTextSyntax.MatchesPausedAside(text, value, start, end)
+                    : before.Tokens.Values.SequenceEqual(after.Tokens.Values);
+            if (!controlsMatch ||
                 _renPy && (!RenPyTextProtector.HasSameRenPyControls(text,value) ||
                     after.Text.AsSpan().IndexOfAny('[','{')>=0) ||
                 value.Contains(before.PlaceholderPrefix,StringComparison.Ordinal) &&

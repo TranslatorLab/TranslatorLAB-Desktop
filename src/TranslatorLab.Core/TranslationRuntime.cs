@@ -201,6 +201,7 @@ internal sealed partial class TranslationRuntime : IAsyncDisposable
                 HasError = finished && activity.HasError,
                 FailedLines = activity.Failed,
                 Failure = finished ? activity.Failure : null,
+                FaultStage = finished ? activity.FaultStage : null,
                 // A preceding run may still be retiring after an immediate
                 // resume. Its cancellation does not pause the new owner.
                 WasCancelled = activity.WasCancelled && (!enabled || Volatile.Read(ref _catalogRunCancellation) is null),
@@ -213,9 +214,10 @@ internal sealed partial class TranslationRuntime : IAsyncDisposable
     // Both the catalog producer and coordinator read the same session settings
     // at safe admission boundaries. Never withdraw an in-flight chapter here.
     internal void SetSequentialTranslation(bool enabled) => _settings.SequentialTranslation = enabled;
-    internal void SetQueuedTranslationEnabled(bool enabled) => SetProjectTranslation(enabled, queued:true);
+    internal void SetQueuedTranslationEnabled(bool enabled, bool sharedRetry = false) =>
+        SetProjectTranslation(enabled, queued:true, sharedRetry:sharedRetry);
 
-    private void SetProjectTranslation(bool enabled, bool queued)
+    private void SetProjectTranslation(bool enabled, bool queued, bool sharedRetry = false)
     {
         lock (_gameProcessGate)
         {
@@ -238,12 +240,13 @@ internal sealed partial class TranslationRuntime : IAsyncDisposable
             if (_backgroundWorkStarted != 0)
             {
                 if (enabled) _coordinator.ResetProjectBackground();
-                ScheduleCatalogPretranslation();
+                ScheduleCatalogPretranslation(sharedRetry && _wholeProjectQueued
+                    ? _coordinator.NativeIdentityContext("dialogue") : null);
             }
         }
     }
 
-    private void ScheduleCatalogPretranslation()
+    private void ScheduleCatalogPretranslation(string? sharedRetryLayer = null)
     {
         var previous = _catalogPretranslationTask ?? Task.CompletedTask;
         var runCancellation = CancellationTokenSource.CreateLinkedTokenSource(_catalogPretranslationCancellation.Token);
@@ -262,7 +265,7 @@ internal sealed partial class TranslationRuntime : IAsyncDisposable
                 await previous.ConfigureAwait(false);
                 if (runCancellation.IsCancellationRequested) return;
                 if (offline) await RunProjectPretranslationAsync(_catalogEntries!, preferredAnchor,
-                    restrictToSuffix, runCancellation.Token).ConfigureAwait(false);
+                    restrictToSuffix, runCancellation.Token, sharedRetryLayer).ConfigureAwait(false);
                 else if (_coordinator.AdapterCatalog is null && (!previous.IsCompletedSuccessfully || previous == Task.CompletedTask))
                     await RunCatalogPretranslationAsync(_catalogEntries!, runCancellation.Token).ConfigureAwait(false);
             }
@@ -444,7 +447,7 @@ internal sealed partial class TranslationRuntime : IAsyncDisposable
         var dataDirectory = library.Data;
         var adapter = bridgeOnlyEngine ? StaticAdapterCatalog.For(game, settings, dataDirectory) : null;
         if (offline && bridgeOnlyEngine && adapter == null)
-            throw new InvalidOperationException("当前游戏版本或源语言仅支持运行时读取文字，请使用开始游戏翻译。");
+            throw new OfflineLiveOnlyException("当前游戏版本或源语言仅支持运行时读取文字，请使用开始游戏翻译。");
         FileStream? startupWriterLease = null;
         Process? existingGameProcess = null;
         try
@@ -454,7 +457,7 @@ internal sealed partial class TranslationRuntime : IAsyncDisposable
                 settings.SourceLanguage, cancellationToken,settings.TargetLanguage), cancellationToken).ConfigureAwait(false)
             : null;
         if (offline && languagePlan?.RuntimeOnly == true)
-            throw new InvalidOperationException("此项目的所选语言只能在游戏运行时读取，无法安全进行离线脚本预翻译。请使用开始游戏翻译。");
+            throw new OfflineLiveOnlyException("此项目的所选语言只能在游戏运行时读取，无法安全进行离线脚本预翻译。请使用开始游戏翻译。");
         var sourceLayer = languagePlan?.Layer;
         var bundledTargetHint = languagePlan?.Selection?.TargetName != null;
         if (settings.SourceLanguage=="auto" && languagePlan?.Selection is { Source:"en" or "ja" } selected)
@@ -632,6 +635,12 @@ internal sealed partial class TranslationRuntime : IAsyncDisposable
                 progress?.Report($"检测到自带语言 {nativeTarget}，本次复用 {count} 条，未覆盖的内容继续翻译。");
             }
             var recalled = cache.RecallCatalog(catalogEntries, settings.SourceLanguage, settings.TargetLanguage, cancellationToken);
+            if (game.Engine is GameEngineKind.RenPy or GameEngineKind.RpgMakerMv or GameEngineKind.RpgMakerMz)
+            {
+                var shifted = cache.QuarantineShiftedDialogue(catalogEntries, settings.SourceLanguage,
+                    settings.TargetLanguage, coordinator.NativeIdentityContext("dialogue"), cancellationToken, game.Engine);
+                if (shifted > 0) progress?.Report($"已隔离 {shifted} 条混入行号、重复或错位的机器对白，将按原章节重译。");
+            }
             await cache.SavePendingAsync(cancellationToken).ConfigureAwait(false);
             if (cache.MemoryCount != 0) progress?.Report($"资料库中有 {cache.MemoryCount} 条候选译文，本次按原文和语境恢复 {recalled} 条。");
             BeginStartupStage("catalog_save");
@@ -1013,7 +1022,7 @@ internal sealed partial class TranslationRuntime : IAsyncDisposable
 
     private async Task RunProjectPretranslationAsync(IReadOnlyList<CatalogEntry> entries, CatalogSourceAnchor? preferredAnchor,
         bool restrictToPreferredSourceSuffix,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, string? sharedRetryLayer)
     {
         OfflineFailureSummary? failure = null;
         var progress = new InlineProgress(ForwardStatus, value =>
@@ -1022,7 +1031,7 @@ internal sealed partial class TranslationRuntime : IAsyncDisposable
             Volatile.Write(ref _offlineScanning, 0);
             Interlocked.Increment(ref _offlineScanVersion);
         }, () => Interlocked.Increment(ref _offlineScanVersion));
-        bool Finish(bool faulted)
+        bool Finish(OfflineFaultStage? fault = null)
         {
             lock (_gameProcessGate)
             {
@@ -1031,12 +1040,13 @@ internal sealed partial class TranslationRuntime : IAsyncDisposable
                 if (cancellationToken.IsCancellationRequested) return false;
                 var activity = Volatile.Read(ref _catalogActivity);
                 var missing = Math.Max(0, activity.Total - activity.Translated - activity.Cached);
-                var failed = faulted || activity.Total == 0 || missing != 0
+                var failed = fault.HasValue || activity.Total == 0 || missing != 0
                     || _coordinator.RequiredResultQuality < _coordinator.ConfiguredResultQuality;
                 var terminal = activity with
                 {
                     Processed = true, Failed = missing, HasError = failed,
-                    Failure = missing > 0 && !faulted ? failure : null
+                    FaultStage = fault,
+                    Failure = missing > 0 && !fault.HasValue ? failure : null
                 };
                 terminal = ReconcileChapterRetry(terminal,cancellationToken);
                 Volatile.Write(ref _offlineScanning, 0);
@@ -1050,6 +1060,10 @@ internal sealed partial class TranslationRuntime : IAsyncDisposable
         bool saveStarted = false;
         try
         {
+            // Only the explicit tail retry shares a previous pass's foreground coordinator.
+            // This runs after the old producer drains and before the new pass admits jobs.
+            if (sharedRetryLayer != null)
+                await _coordinator.ResetSharedRetryCooldownsAsync(sharedRetryLayer, cancellationToken).ConfigureAwait(false);
             await PretranslateProjectAsync(entries, _coordinator, _cache, _settings, progress, cancellationToken,
                     preferredAnchor, restrictToPreferredSourceSuffix, SessionMode == TranslationSessionMode.LiveAttached,
                     reportFailure: summary => failure = summary)
@@ -1064,7 +1078,7 @@ internal sealed partial class TranslationRuntime : IAsyncDisposable
                     : "当前位置的后续剧情已翻完，等待下一剧情锚点。");
                 await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken).ConfigureAwait(false);
             }
-            var complete = Finish(false);
+            var complete = Finish();
             cancellationToken.ThrowIfCancellationRequested();
             ForwardStatus(complete ? "项目离线预翻译已完成；已保存译文，可随时开始游戏翻译。"
                 : "离线预翻译已结束，部分脚本不可读或译文未完成；已保存可用译文。");
@@ -1083,7 +1097,8 @@ internal sealed partial class TranslationRuntime : IAsyncDisposable
                 try { await _cache.SavePendingAsync(cancellationToken).ConfigureAwait(false); }
                 catch (Exception saveFailure) { ForwardDebug("离线预翻译保存失败：" + saveFailure.Message); }
             }
-            Finish(true);
+            Finish(saveStarted ? OfflineFaultStage.Save
+                : Volatile.Read(ref _offlineScanning) != 0 ? OfflineFaultStage.Scan : OfflineFaultStage.Translate);
             ForwardDebug("离线预翻译失败：" + exception.Message);
             ForwardStatus("离线预翻译失败；已保存译文保留，可继续游戏翻译。");
         }
@@ -1204,6 +1219,7 @@ internal sealed partial class TranslationRuntime : IAsyncDisposable
             // Conversely, receiving a result does not guarantee publication.
             int satisfied = 0;
             var unresolved = new SortedDictionary<int, OfflineChapterFailure>();
+            var remainingByKind = new Dictionary<string, int>(StringComparer.Ordinal);
             foreach (var (entry, _) in ordered)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -1215,6 +1231,8 @@ internal sealed partial class TranslationRuntime : IAsyncDisposable
                     satisfied++;
                 else
                 {
+                    var category = OfflineFailureSummary.Category(entry.Kind);
+                    remainingByKind[category] = remainingByKind.GetValueOrDefault(category) + 1;
                     coordinator.MarkUnresolvedGroupRow(entry, coordinator.NativeIdentityContext(entry.Kind));
                     if (failures.Count > 0 && failures.TryGetValue(coordinator.ChapterNumber(entry), out var issue))
                         unresolved[issue.Chapter] = issue;
@@ -1223,7 +1241,10 @@ internal sealed partial class TranslationRuntime : IAsyncDisposable
             // Bound the queue report even if many chapters fail. Never blame
             // a chapter whose remaining keys were supplied by a later sibling.
             if (satisfied < ordered.Count)
-                reportFailure?.Invoke(new(ordered.Count - satisfied, unresolved.Count, unresolved.Values.Take(3).ToArray()));
+                reportFailure?.Invoke(new(ordered.Count - satisfied, unresolved.Count, unresolved.Values.Take(3).ToArray())
+                {
+                    RemainingByKind = remainingByKind
+                });
             if (satisfied == cached + translated && failed == ordered.Count - satisfied) return;
             int previous = Math.Min(cached, satisfied);
             ReportCatalogProgress(progress, ordered.Count, satisfied - previous, previous, ordered.Count - satisfied);

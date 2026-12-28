@@ -319,8 +319,9 @@ public sealed class ParallelChapterTests : IAsyncDisposable
                 Assert.Equal(50, Percent);
                 var visible = Visible(rows[64]);
                 completed(2, Result(32), null);
-                Assert.Equal(Translation(64), await visible.WaitAsync(until.Token));
+                // The HUD starts fading on commit. Check it before yielding to the visible waiter.
                 Assert.Equal(100, Percent);
+                Assert.Equal(Translation(64), await visible.WaitAsync(until.Token));
                 Assert.False(token.IsCancellationRequested);
                 Assert.Null(refill(2));
                 for (int i = 0; i < 32; i++)

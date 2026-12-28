@@ -11,6 +11,12 @@ internal sealed class StoryChapterIndex
         @"^(?<scope>\$(?:\.events\[[0-9]+\]\.pages\[[0-9]+\]|\[[0-9]+\](?:\.pages\[[0-9]+\])?))" +
         @"\.list\[[0-9]+\](?:\.parameters\[[0-9]+\](?:\[[0-9]+\])?)?\z",
         RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
+    // Ren'Py generates translation IDs from the enclosing label, an
+    // eight-digit hex suffix, and an optional serial for repeated dialogue.
+    // Do not change the ID itself: live matching relies on the full context.
+    private static readonly Regex TranslationLabel = new(
+        @"\Atranslate:(?<label>[\p{L}_][\w.]*)_[0-9a-f]{8}(?:_[1-9][0-9]*)?\z",
+        RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
     private static readonly IComparer<string> Natural = Comparer<string>.Create(CompareNatural);
 
     internal IReadOnlyList<IReadOnlyList<CatalogEntry>> Chapters { get; }
@@ -58,8 +64,22 @@ internal sealed class StoryChapterIndex
     {
         bool compiled = file.Key.EndsWith(".rpyc", StringComparison.OrdinalIgnoreCase);
         if (!compiled && !file.Key.EndsWith(".rpy", StringComparison.OrdinalIgnoreCase)) return;
+        var path = LogicalPath(file.Key);
+        bool localized = path.StartsWith("tl/", StringComparison.OrdinalIgnoreCase)
+            && path.IndexOf('/', 3) > 3;
+        string Fallback(CatalogEntry e)
+        {
+            if (e.StoryChapter != 0) return "";
+            if (e.Context.StartsWith("label:", StringComparison.Ordinal)) return e.Context;
+            if (!localized || e.Kind != "dialogue") return "";
+            var id = TranslationLabel.Match(e.Context);
+            return id.Success ? "translate:" + id.Groups["label"].Value : "";
+        }
+
         var rows = file.Where(e => e.StoryChapter >= 0 &&
-            (compiled ? e.Context is "compiled-ast" or "compiled-chat" : !e.Context.StartsWith("screen:", StringComparison.Ordinal)))
+            (compiled ? e.Context is "compiled-ast" or "compiled-chat" ||
+                localized && e.Kind == "dialogue" && TranslationLabel.IsMatch(e.Context)
+                : !e.Context.StartsWith("screen:", StringComparison.Ordinal)))
             .Select(e => (Entry: e, Position: ScriptPosition(e.Node, compiled)))
             .Where(x => x.Position >= 0)
             .OrderBy(x => x.Position).ThenBy(x => x.Entry.StorySequence);
@@ -71,8 +91,7 @@ internal sealed class StoryChapterIndex
         (int Boundary, string Context) previous = default;
         foreach (var (entry, _) in rows)
         {
-            var key = (entry.StoryChapter, entry.StoryChapter == 0 &&
-                entry.Context.StartsWith("label:", StringComparison.Ordinal) ? entry.Context : "");
+            var key = (entry.StoryChapter, Fallback(entry));
             if (chapter == null || key != previous)
             {
                 chapters.Add(chapter = []);

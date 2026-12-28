@@ -12,6 +12,20 @@ internal sealed partial class TranslationCoordinator
     private readonly Dictionary<(string Kind, string Text), List<int>> _byStoryText = new();
     private readonly Dictionary<(string File, string Node, string Kind, string Text), int> _byStoryLocation = new();
     private readonly Dictionary<(int Number, string Layer), long> _failedChapters = new();
+
+    internal async Task ResetSharedRetryCooldownsAsync(string layer, CancellationToken token)
+    {
+        await _chapterGate.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            token.ThrowIfCancellationRequested();
+            if (layer != NativeIdentityContext("dialogue")) return;
+            foreach (var key in _failedChapters.Keys.Where(k => k.Layer == layer).ToArray())
+                _failedChapters.Remove(key);
+        }
+        finally { _chapterGate.Release(); }
+    }
+
     private sealed record BackgroundChapter(int Number, CancellationTokenSource Cancellation);
     private BackgroundChapter? _runningChapter;
     private long _lastChapterFinished;
@@ -151,13 +165,72 @@ internal sealed partial class TranslationCoordinator
     }
 
     private sealed record ChapterLine(CatalogEntry Entry, string Source, ProtectedText Protected,
-        string Masked, List<(string Id, string Token)> Markers, List<GameNameTerm>? Names);
+        string Masked, List<(string Id, string Token)> Markers, List<GameNameTerm>? Names,
+        (string Open, string Close)? WholeStyle);
 
     private static readonly Regex ChapterTag = new(@"\[V[0-9]{3,7}\]", RegexOptions.CultureInvariant);
+
+    // HY can read the two markers around a whole sentence as two speakers.
+    // Keep the original protected slots locally. The source, cache identity
+    // and chapter template still include the exact original markup.
+    private static (string Open, string Close)? WholeDialogueStyle(ProtectedText p, string source)
+    {
+        if (p.RpgMakerSyntax && !p.RpgNarration && RpgMakerTextSyntax.TryAsideFragment(source, out var opening))
+        {
+            if (!opening && p.Tokens.Count == 0 && p.Text.EndsWith(']'))
+                return ("", RpgMakerTextSyntax.ShortAsideTail(source) ? "...]" : "]");
+            if (opening && p.Tokens.Count == 1 && p.Tokens.First().Value == @"\.")
+            {
+                string left = p.Tokens.First().Key + "[";
+                if (p.Text.StartsWith(left, StringComparison.Ordinal)) return (left, "");
+            }
+        }
+        if (p.Tokens.Count != 2) return null;
+        var open = p.Tokens.First();
+        var close = p.Tokens.Last();
+        if (!p.Text.StartsWith(open.Key, StringComparison.Ordinal)
+            || !p.Text.EndsWith(close.Key, StringComparison.Ordinal)) return null;
+        // Literal dialogue frames are not two extra speakers. The RPG
+        // protector revalidates the complete body after restoring the frame.
+        if (p.RpgMakerSyntax && p.RpgNarration && (open.Value == "<" && close.Value.StartsWith('>')
+            || open.Value is @"\.[" or @"\[" && (p.Text.AsSpan(open.Key.Length).StartsWith("..", StringComparison.Ordinal)
+                || RpgMakerTextSyntax.TryPausedAside(source, out _, out _))))
+            return (open.Key, close.Key);
+        // Some scripts spell the closing letter in uppercase. Keep both
+        // original tokens, including their case, outside the model request.
+        if (!p.RenPySyntax || p.RpgMakerSyntax
+            || (open.Value, close.Value) is not (("{i}", "{/i}" or "{/I}")
+                or ("{b}", "{/b}" or "{/B}") or ("{u}", "{/u}" or "{/U}"))) return null;
+        var body = p.Text.AsSpan(open.Key.Length, p.Text.Length - open.Key.Length - close.Key.Length);
+        if (body.IndexOfAny("[]{}<>\\%\u2028\u2029") >= 0 || body.Contains("__RPT_", StringComparison.Ordinal))
+            return null;
+        bool english = false;
+        foreach (char c in body)
+        {
+            if (char.IsAsciiLetter(c)) english = true;
+            else if (char.IsLetter(c) || char.IsControl(c)) return null;
+        }
+        return english ? (open.Key, close.Key) : null;
+    }
+
+    private const string RpgPauseMark = @"(?:[♡♥❤][\uFE0E\uFE0F]?)+";
+    private static readonly Regex RpgPauseRun = new(RpgPauseMark,RegexOptions.CultureInvariant);
+
+    // Short voices with many uncoloured pauses can swallow adjacent prose.
+    // Use the local chapter's ordered slots, never change an older cache key
+    // or treat a single heart in a message as a mandatory control code.
+    internal static bool HasRpgPauseMarks(ProtectedText p) =>
+        p.RpgMakerSyntax && p.Tokens.Count==0 && p.Text.Length is >=8 and <=240
+        && (p.Text.Contains("...",StringComparison.Ordinal) || p.Text.Contains('…'))
+        && p.Text.AsSpan().IndexOfAny('♡','♥','❤')>=0 && p.Text.Any(char.IsAsciiLetter)
+        && p.Text.All(c=>char.IsAsciiLetter(c) || " .,!?'’~…-♡♥❤\uFE0E\uFE0F".Contains(c))
+        && RpgPauseRun.Matches(p.Text) is { Count: >= 2 and <= 12 } marks
+        && marks.All(m=>m.Index>0 && ".!?…~".Contains(p.Text[m.Index-1]));
 
     private ChapterLine[] MaskChapter(IReadOnlyList<CatalogEntry> chapter, bool story = true)
     {
         int serial = 0;
+        bool localStory = story && CanReuseLocalRows && NativeSourceLanguageHint is "" or "en";
         var terms = story ? ResolveChapterSpeakers(chapter) : ChoiceNameTerms(chapter);
         var namePattern = terms == null ? null : string.Join("|",terms.Keys.OrderByDescending(x=>x.Length).Select(Regex.Escape));
         return chapter.Select(e =>
@@ -169,6 +242,8 @@ internal sealed partial class TranslationCoordinator
             // Escape only the literal delimiters left by the syntax protector.
             var pattern = Regex.Escape(p.PlaceholderPrefix) + @"[0-9]+__|\r\n?|\n";
             if (p.RpgMakerSyntax) pattern += @"|[\[\]{}]";
+            if (localStory && e.Kind=="dialogue" && HasRpgPauseMarks(p))
+                pattern += "|"+RpgPauseMark;
             List<GameNameTerm>? names = null;
             // Some authored screens close an existing style with /color}
             // instead of {/color}. Preserve that literal suffix byte-for-byte.
@@ -184,7 +259,9 @@ internal sealed partial class TranslationCoordinator
                 pattern += @"|(?:(?<![\w'’-])|(?<=" + control + "))(?:" + namePattern +
                     @")(?:(?![\w'’-])|(?=" + control + ")" + possessive + ")";
             }
-            var masked = Regex.Replace(p.Text, pattern, m =>
+            var style = localStory && e.Kind == "dialogue" ? WholeDialogueStyle(p, source) : null;
+            var body = style is { } pair ? p.Text[pair.Open.Length..^pair.Close.Length] : p.Text;
+            var masked = Regex.Replace(body, pattern, m =>
             {
                 var id = FormattableString.Invariant($"[V{++serial:D3}]");
                 if (terms != null && terms.TryGetValue(m.Value,out var display))
@@ -195,7 +272,7 @@ internal sealed partial class TranslationCoordinator
                 else tags.Add((id, m.Value));
                 return id;
             });
-            return new ChapterLine(e, source, p, masked, tags, names);
+            return new ChapterLine(e, source, p, masked, tags, names, style);
         }).ToArray();
     }
 
@@ -230,18 +307,37 @@ internal sealed partial class TranslationCoordinator
         {
             value = SimplifyDraft(value);
         }
+        if (row.Protected.RpgMakerSyntax && value.AsSpan().IndexOfAny('♡','♥','❤') >= 0
+            && HasRpgPauseMarks(row.Protected) && row.Markers.Any(m => RpgPauseRun.IsMatch(m.Token)))
+            throw BadLine();
         var unmasked = ChapterTag.Replace(value, match =>
         {
             if (pos >= row.Markers.Count || row.Markers[pos].Id != match.Value) throw BadLine();
             return row.Markers[pos++].Token;
         });
         if (pos != row.Markers.Count) throw BadLine();
+        if (row.WholeStyle is { } pair)
+        {
+            // Only the prevalidated name substitutions belong inside this pair.
+            if (unmasked.AsSpan().IndexOfAny("[]{}<>\\\u2028\u2029") >= 0 || unmasked.Any(char.IsControl)
+                || RenPyTextProtector.Protect(unmasked, renPySyntax:true).Tokens.Count != 0) throw BadLine();
+            unmasked = pair.Open + unmasked + pair.Close;
+        }
         var text = RenPyTextProtector.Restore(unmasked, row.Protected) ?? throw BadLine();
         if (_settings.SourceLanguage is "en" or "auto")
+        {
+            if (row.Protected.RenPySyntax && row.Entry.Kind=="dialogue" && CanReuseLocalRows)
+            {
+                text = ChapterQuality.ReviewSpeaker(row.Source, text, _settings.TargetLanguage);
+                if (!row.Protected.RpgMakerSyntax && row.Protected.Tokens.Count == 0
+                    && row.Markers.Count == 0 && NativeSourceLanguageHint is "" or "en")
+                    text = RenPyChapterParentheses.Review(row.Source, text);
+            }
             text = ChapterQuality.Review(row.Source, text, _settings.TargetLanguage);
+        }
         if (string.IsNullOrWhiteSpace(text)
             || TargetLanguageValidation.HasUnexpectedKoreanText(row.Source, text, _settings.TargetLanguage, row.Entry.Kind)
-            || _cache.UsesRpgMakerTextSyntax && RpgMakerTextSyntax.HasUntranslatedVisibleText(row.Source, text, _settings.TargetLanguage)
+            || _cache.UsesRpgMakerTextSyntax && RpgMakerTextSyntax.HasUntranslatedVisibleText(row.Source, text, _settings.TargetLanguage, row.Entry.Kind, _settings.SourceLanguage)
             || TranslationCache.HasDefiniteDraftError(_settings.SourceLanguage, _settings.TargetLanguage, row.Entry.Kind, row.Source, text))
             throw BadLine();
         return text;
@@ -447,6 +543,23 @@ internal sealed partial class TranslationCoordinator
                 throw new InvalidDataException($"第 {i + 1} 行包含无效译文，整章未写入。");
             restored[i] = text;
         }
+        if (_cache.UsesRenPySyntax && total >= 8 && ConfiguredResultQuality == TranslationResultQuality.MachineDraft
+            && _settings.SourceLanguage is "auto" or "en" && _settings.TargetLanguage is "zh-CN" or "zh-TW"
+            && NativeSourceLanguageHint is "" or "en"
+            && TranslationCache.DashDialogueCluster(lines.Select((row,i)=>(row,i))
+                .Where(x=>x.row.Entry.Kind=="dialogue" && x.row.Markers.Count==0
+                    && x.row.WholeStyle==null && restored[x.i]!=null && reuse?.Links.ContainsKey(x.i)!=true)
+                .Select(x=>(x.row.Source,restored[x.i]!))).Count>0)
+            throw new InvalidDataException("同一章内多条不同的英文对白仅译成横线，整章未写入。");
+        // Only newly restored event dialogue can vote. Existing rows may
+        // supply original character spellings, never their cached translations.
+        if (_cache.UsesRpgMakerTextSyntax && layer.Length == 0 && total >= 12
+            && _settings.SourceLanguage is "en" or "auto" && _settings.TargetLanguage is "zh-CN" or "zh-TW"
+            && NativeSourceLanguageHint is "" or "en"
+            && RpgMakerAsideEcho.Detect(lines.Select((row,i)=>(row,i))
+                .Where(x=>x.row.Entry.Kind=="dialogue" && x.row.Entry.Node.StartsWith('$'))
+                .Select(x=>(x.row.Source,restored[x.i] ?? ""))).Count>0)
+            throw new InvalidDataException("多条第三人称旁白出现相同的第一人称译文，整章未写入。");
         lock (_focusScheduleGate)
         lock (_cache.NameCommitGate)
         {

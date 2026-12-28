@@ -35,8 +35,9 @@ internal sealed class RuntimeDiagnosticLog : TextWriter
         _cleanupInterval = cleanupInterval ?? TranslationTimeline.DefaultCleanupInterval;
         _maximumEntries = Math.Max(1, maximumEntries);
         if (_cleanupInterval <= TimeSpan.Zero && _cleanupInterval != Timeout.InfiniteTimeSpan) throw new ArgumentOutOfRangeException(nameof(cleanupInterval));
-        _entries.Writer.TryWrite(new(null, Stopwatch.GetTimestamp()));
-        _writer = Task.Run(WriteLoopAsync);
+        var started = Stopwatch.GetTimestamp();
+        _entries.Writer.TryWrite(new(null, started));
+        _writer = Task.Run(() => WriteLoopAsync(started));
         _timer = new Timer(_ => _entries.Writer.TryWrite(new(null, Stopwatch.GetTimestamp())), null,
             TimeSpan.FromMilliseconds(250), TimeSpan.FromMilliseconds(250));
     }
@@ -76,11 +77,10 @@ internal sealed class RuntimeDiagnosticLog : TextWriter
         _entries.Writer.TryComplete();
     }
 
-    private async Task WriteLoopAsync()
+    private async Task WriteLoopAsync(long lastCleanup)
     {
         FileStream? stream = null;
         var seen = new HashSet<string>(StringComparer.Ordinal);
-        var lastCleanup = Stopwatch.GetTimestamp();
         long expiredBefore = 0;
         long retryAfter = 0;
         var needsClear = true;
@@ -90,10 +90,13 @@ internal sealed class RuntimeDiagnosticLog : TextWriter
             await foreach (var entry in _entries.Reader.ReadAllAsync().ConfigureAwait(false))
             {
                 var now = Stopwatch.GetTimestamp();
-                if (_cleanupInterval != Timeout.InfiniteTimeSpan && Stopwatch.GetElapsedTime(lastCleanup, now) >= _cleanupInterval)
+                // The first entry of a new interval belongs in the new log.
+                // Measuring at dequeue time would expire that very entry if
+                // the writer was scheduled late. Use the current clock only for I/O retries.
+                if (_cleanupInterval != Timeout.InfiniteTimeSpan
+                    && Stopwatch.GetElapsedTime(lastCleanup, entry.Timestamp) >= _cleanupInterval)
                 {
-                    lastCleanup = now;
-                    expiredBefore = now;
+                    lastCleanup = expiredBefore = entry.Timestamp;
                     seen.Clear();
                     needsClear = true;
                 }

@@ -9,7 +9,7 @@ public partial class MainWindow
     private CancellationTokenSource? _allOfflineCancellation;
     private Task? _allOfflineTask;
     private bool AllOfflineActive => _allOfflineCancellation != null;
-    private readonly List<OfflineProjectResult> _allOfflineResults = [];
+    private readonly OfflineQueueSummary<OfflineProjectResult> _queueSummary = new();
     private readonly HashSet<string> _queueIds = new(StringComparer.OrdinalIgnoreCase);
     private OfflineProjectQueue? _offlineQueue;
     private GameProject? _queuedProject;
@@ -22,6 +22,8 @@ public partial class MainWindow
     // the timeout path where the queue has already advanced to the next game.
     private int _queueAcceleratorOwners;
     private string _allOfflineLabel = "";
+    private string QueueStatus => _manuallyPaused && _allOfflineCancellation?.IsCancellationRequested == false
+        ? UiText("离线已暂停") + " · " + _allOfflineLabel : _allOfflineLabel;
 
     private void SyncAllOfflineButton()
     {
@@ -66,7 +68,7 @@ public partial class MainWindow
         if (AllOfflineActive || _closingRequested || _windowClosed) return;
         _manualQueue = manual;
         _manuallyPaused = false;
-        _allOfflineResults.Clear();
+        _queueSummary.Reset(projects);
         _queueIds.Clear();
         foreach (var p in projects) _queueIds.Add(p.Id);
         _allOfflineCancellation = new();
@@ -105,9 +107,12 @@ public partial class MainWindow
             _offlineQueue = new OfflineProjectQueue
             {
                 PausedByUser = () => _manuallyPaused,
+                ActiveChapterRetry = project => string.Equals(_retryProjectId, project.Id,
+                    StringComparison.OrdinalIgnoreCase) ? _chapterRetryTask : null,
                 OnProgress = progress =>
                 {
-                    report.Progress(progress);
+                    _queueSummary.Progress(progress);
+                    report.Progress(progress, _manuallyPaused);
                     if (_runtime == null) UpdateTranslationProgress(null);
                 }
             };
@@ -135,14 +140,18 @@ public partial class MainWindow
             RefreshRemovalButtons();
             if (!_closingRequested)
             {
-                var final = _allOfflineResults.GroupBy(r => r.Project.Id).Select(g => g.Last()).ToArray();
+                var final = _queueSummary.Results;
                 var done = final.Count(r => r.Outcome == OfflineProjectOutcome.Completed);
                 var cached = final.Count(r => r.Outcome == OfflineProjectOutcome.Cached);
                 var unresolved = final.Count(r => r.NeedsRetry);
                 _allOfflineLabel = UiText(stopped || failure != null ? "已停止" : "队列已结束") + " · "
                     + UiText("完成 {0}，已译跳过 {1}，未完成 {2}，未处理 {3}", done, cached, unresolved,
                         _queueIds.Count - done - cached - unresolved);
-                if (final.Any(r => r.Retry && r.Failure != null))
+                var missing = final.Count(r => r.FaultStage == OfflineFaultStage.MissingGame);
+                if (missing > 0) _allOfflineLabel += " · " + UiText("其中 {0} 个项目找不到游戏文件", missing);
+                var live = final.Count(r => r.FaultStage == OfflineFaultStage.LiveOnly);
+                if (live > 0) _allOfflineLabel += " · " + UiText("仅游戏内翻译 {0}", live);
+                if (final.Any(r => r.Retry))
                     _allOfflineLabel += " · " + UiText("队列已重试一次");
                 if (failure != null) _allOfflineLabel += " · " + failure;
                 AllOfflineSummary.Text = _allOfflineLabel;
@@ -159,6 +168,7 @@ public partial class MainWindow
 
     private void BeginQueuedProject(GameProject project, bool retry, int number, int total)
     {
+        _queueSummary.Begin(project);
         _queuedProject = project;
         _queuedRetry = retry;
         _manuallyPaused = false;
@@ -171,8 +181,11 @@ public partial class MainWindow
 
     private async Task<IOfflineProjectSession> OpenQueuedProjectAsync(GameProject project, CancellationToken token)
     {
-        if (_retryProjectId == project.Id && _chapterRetryTask is { } retryTask)
-            await retryTask.WaitAsync(token);
+        // Probe only the registered path before opening a library or a model.
+        // A restored volume or directory can still succeed on the normal retry.
+        if (_runningProjectId != project.Id || _runtime is null)
+            await Task.Run(() => MissingOfflineGameException.Check(project.ExecutablePath), token);
+        token.ThrowIfCancellationRequested();
         // Detect foreground startup BEFORE acquiring the library writer lease.
         while (_preparingHy || _runningProjectId == project.Id && _uiState is RuntimeUiState.Starting or RuntimeUiState.Stopping)
             await Task.Delay(100,token);
@@ -231,7 +244,7 @@ public partial class MainWindow
         public void Attach()
         {
             runtime.SetSequentialTranslation(owner.SequentialTranslationCheckBox.IsChecked == true);
-            runtime.SetQueuedTranslationEnabled(true);
+            runtime.SetQueuedTranslationEnabled(true, sharedRetry: Foreground && owner._queuedRetry);
             if (!Foreground && !runtime.TryStartBackgroundWork()) throw new InvalidOperationException(owner.UiText("需要处理"));
             owner._queuedSession = this;
             _attached = true;
@@ -246,11 +259,10 @@ public partial class MainWindow
             owner._manuallyPaused = false;
             if (OwnerStopping) return;
             var key = project.Id+"|"+project.SourceLanguage+"|"+project.TargetLanguage;
-            owner._progressHistory[key] = new(runtime.ProgressSnapshot, Progress.Failure, owner._queuedRetry,
-                runtime.TranslationGroups, runtime.TranslationDetails);
-            owner.TrimDetailHistory(key);
-            while (owner._progressHistory.Count > 16)
-                owner._progressHistory.Remove(owner._progressHistory.Keys.First(k=>k!=key && k!=owner._progressOwnerKey));
+            var progress = Progress;
+            owner._progressHistory.Remember(key, new(runtime.ProgressSnapshot, progress.Failure, owner._queuedRetry,
+                runtime.TranslationGroups, runtime.TranslationDetails, progress.FaultStage),
+                owner._runtime == null ? null : owner._progressOwnerKey);
         }
         public async ValueTask DisposeAsync()
         {
@@ -276,7 +288,7 @@ public partial class MainWindow
     private void EndQueuedProject(OfflineProjectResult result)
     {
         _queuedProject = null;
-        _allOfflineResults.Add(result);
+        _queueSummary.End(result.Project.Id, result);
         if (_runningProjectId != result.Project.Id)
             SetProjectIndicator(result.Project.Id, result.NeedsRetry ? ProjectIndicatorState.Failed
                 : result.Outcome == OfflineProjectOutcome.Stopped ? ProjectIndicatorState.Stopped
@@ -295,17 +307,31 @@ public partial class MainWindow
             OfflineProjectOutcome.Empty => "未找到可离线翻译的文本",
             OfflineProjectOutcome.Stopped => "已停止",
             OfflineProjectOutcome.Incomplete => "仍有未译文本",
+            OfflineProjectOutcome.Failed => OfflineProgressPresentation.FaultLabel(result.FaultStage),
             _ => "需要处理"
         });
-        return (result.Retry ? UiText("队列已重试一次") + " · " : "") + result.Project.DisplayName + " · " + reason
+        return reason
             + (result.Failure is { } failure ? " · " + DescribeOfflineFailure(failure) : "")
             + (string.IsNullOrWhiteSpace(result.Detail) ? "" : " · " + ActivityRow.Clip(result.Detail, 250));
     }
 
     private async void AllOfflineDetailsClicked(object sender, RoutedEventArgs args)
     {
+        var rows = _queueSummary.Snapshot(_projects.Where(project => _queueIds.Contains(project.Id)));
+        var running = _allOfflineCancellation?.IsCancellationRequested == false;
+        string Describe(OfflineQueueSummary<OfflineProjectResult>.Row row)
+        {
+            var state = row.Result is { } result
+                ? DescribeOfflineResult(result) + (running && !result.Retry && result.NeedsRetry
+                    ? " · " + UiText("等待队列重试") : "")
+                : row.Attempts == 0 ? UiText(running ? "待处理" : "未处理")
+                : UiText(!AllOfflineActive ? "已停止" : !running ? "正在停止…"
+                    : _manuallyPaused ? "离线已暂停" : "进行中");
+            return row.DisplayName + " · " + state + " · " + UiText("尝试 {0} 次", row.Attempts)
+                + (row.Total > 0 ? " · " + UiText("已翻译 {0:N0}/{1:N0} 行", row.Completed, row.Total) : "");
+        }
         var details = new TextBlock { TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true,
-            Text = _allOfflineLabel + "\n\n" + string.Join("\n", _allOfflineResults.Select(DescribeOfflineResult)) };
+            Text = QueueStatus + "\n\n" + string.Join("\n", rows.Select(Describe)) };
         var dialog = new ContentDialog
         {
             XamlRoot = RootGrid.XamlRoot, Title = UiText("全部离线翻译"),

@@ -2246,7 +2246,7 @@ internal sealed partial class TranslationCoordinator : IAsyncDisposable
 
             if (_cache.UsesRpgMakerTextSyntax
                 && RpgMakerTextSyntax.HasUntranslatedVisibleText(
-                    protectedItem.Item.SourceText, restored, _settings.TargetLanguage))
+                    protectedItem.Item.SourceText, restored, _settings.TargetLanguage, protectedItem.Item.Kind, _settings.SourceLanguage))
             {
                 Interlocked.Increment(ref rejectedForRpgMakerText);
                 _timeline?.Record("provider_item_result", TimelineFields(protectedItem.Item,
