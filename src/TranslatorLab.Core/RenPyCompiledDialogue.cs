@@ -15,6 +15,8 @@ internal static class RenPyCompiledDialogue
     private sealed class Node(Symbol? type,int offset)
     {
         public string? Expression;
+        public string? FirstArgument;
+        public bool LanguageChoice;
         public string? Dialogue;
         public int DialogueLine;
         public int DialogueIndex = -1;
@@ -25,6 +27,9 @@ internal static class RenPyCompiledDialogue
     private sealed class Fields
     {
         public string? Variable;
+        public string? Target;
+        public Node? Args;
+        public List<object?>? Arguments;
         public Node? Code;
         public bool NonPlainDefinition;
         public bool CharacterStore;
@@ -72,7 +77,7 @@ internal static class RenPyCompiledDialogue
     internal static IReadOnlyList<Visible> ReadVisible(byte[] data,CancellationToken token,bool includeMarkers=false,
         List<(string Name,string Body,int Line)>? chatDefinitions=null,bool includeCharacters=false,
         RenPySourceReader.CharacterDefinitions? characterScope=null,string characterSource="",string? translationLanguage=null,
-        bool catalogLanguages=false)
+        bool catalogLanguages=false, GameTextCatalogScanner.ScreenExpressions? screenExpressions=null)
     {
         var stack=new List<object?>();
         var marks=new Stack<int>();
@@ -143,6 +148,12 @@ internal static class RenPyCompiledDialogue
                 for(int j=i;j<stack.Count;j+=2)
                 {
                     if(stack[j] is not string key)continue;
+                    if (screenExpressions != null)
+                    {
+                        if (key=="arguments") fields.Arguments=stack[j+1] as List<object?>;
+                        if (key=="target") fields.Target=stack[j+1] as string;
+                        if (key=="args") fields.Args=stack[j+1] as Node;
+                    }
                     if(key=="displayable")fields.Display=stack[j+1] as Symbol;
                     if(key=="keyword")fields.Keywords=stack[j+1] as List<object?>;
                     if(key=="positional")fields.Positional=stack[j+1] as List<object?>;
@@ -255,14 +266,20 @@ internal static class RenPyCompiledDialogue
                     // on the node only, never treat an arbitrary object as a string.
                     if (instance.Type is
                         {Module:"renpy.ast" or "renpy.python" or "renpy.astsupport",Name:"PyExpr"})
+                    {
                         instance.Expression = args?.First as string;
+                        screenExpressions?.Observe(instance.Expression,instance.Offset);
+                    }
                     stack.Add(instance);
                     break;
                 case (byte)'R':
                     var tuple=Pop() as TupleValue;
                     var constructor=Pop() as Symbol;
                     // PyExpr serializes source as its first argument. Keep text only.
-                    stack.Add(constructor is {Module:"renpy.ast" or "renpy.python" or "renpy.astsupport",Name:"PyExpr"} ? tuple?.First as string : null);
+                    var expressionText = constructor is {Module:"renpy.ast" or "renpy.python" or "renpy.astsupport",Name:"PyExpr"}
+                        ? tuple?.First as string : null;
+                    screenExpressions?.Observe(expressionText,(int)stream.Position-1);
+                    stack.Add(expressionText);
                     break;
                 case (byte)'0':Pop();break;
                 case (byte)']':case 0x8f:stack.Add(new Statements());break;
@@ -280,13 +297,39 @@ internal static class RenPyCompiledDialogue
                     if(stack.Count==0)throw Bad();
                     if(readDefinitions && stack[^1] is Node { Type: { Module:"renpy.ast", Name:"PyCode" } } code &&
                         state is TupleValue { First:1 } codeState)
+                    {
                         code.Expression = codeState.Second switch
                         {
                             string body => body,
                             Node {Type.Name:"PyExpr",Expression:string nested} when includeCharacters => nested,
                             _ => null
                         };
+                        if (codeState.Second is string) screenExpressions?.Observe(code.Expression,code.Offset,block:true);
+                    }
                     var fields=state as Fields ?? (state as TupleValue)?.Second as Fields;
+                    if (screenExpressions!=null && stack[^1] is Node current)
+                    {
+                        if (current.Type is {Module:"renpy.parameter",Name:"ArgumentInfo"}
+                            && fields?.Arguments is [TupleValue first,..] && ReferenceEquals(first.First,PythonNone))
+                        {
+                            current.FirstArgument=ScreenExpression(first.Second);
+                            if (fields.Arguments is [_, TupleValue second, ..] && ReferenceEquals(second.First,PythonNone)
+                                && ScreenExpression(second.Second) is {Length:<=256} command)
+                                current.LanguageChoice=command.StartsWith("Language(",StringComparison.Ordinal) && command.EndsWith(')');
+                        }
+                        if (current.Type is {Module:"renpy.sl2.slast",Name:"SLDisplayable" or "SLScreen"}
+                            && fields?.Keywords is { } properties)
+                        {
+                            if ((operations+=properties.Count)>4000000) throw Bad();
+                            foreach (var item in properties)
+                                if (item is TupleValue {First:"id" or "style" or "style_prefix" or "layout" or "layer" or "language"} prop
+                                    && ScreenExpression(prop.Second) is {Length:<=256} metadata)
+                                    screenExpressions.Hide(metadata);
+                        }
+                        if (current.Type is {Module:"renpy.sl2.slast",Name:"SLUse"}
+                            && fields?.Args is {Type:{Module:"renpy.parameter",Name:"ArgumentInfo"},FirstArgument:string argument})
+                            screenExpressions.Use(fields.Target,argument,fields.Args.LanguageChoice);
+                    }
                     if(stack[^1] is not Node { Type:{} type } || fields==null)break;
                     if(type is {Module:"renpy.sl2.slast",Name:"SLDisplayable"} &&
                         fields.Display is ({Module:"renpy.ui",Name:"_textbutton" or "_text" or "_label"} or
@@ -311,7 +354,11 @@ internal static class RenPyCompiledDialogue
                                 using var reader=new StringReader("action "+action);
                                 if(RenPySourceReader.HasLanguageAction(reader.ReadLine,token)){language=true;break;}
                             }
-                            if(language)continue;
+                            if(language)
+                            {
+                                screenExpressions?.Hide(expression);
+                                continue;
+                            }
                         }
                         var literal=expression.Trim();
                         if(literal.StartsWith("_(",StringComparison.Ordinal) && literal.EndsWith(')'))literal=literal[2..^1];

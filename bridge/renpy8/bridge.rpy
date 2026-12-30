@@ -422,6 +422,33 @@ init 999 python hide:
                 template_sources.add(source)
                 templates.append(compiled)
             self.ui_numeric_templates = templates
+            # Percent fields are expanded by the game before Text sees the
+            # label. Only index unanimous UI entries in this language layer.
+            # Disable overflowing buckets instead of accepting a partial match.
+            buckets = {}
+            count = 0
+            for key, value in result.items():
+                if not key.startswith("ui\x1f") or "%" not in key:
+                    continue
+                source = key[3:]
+                if len(source) > 384:
+                    continue
+                prefix = re.match(r"[^%0-9]*", source).group(0)
+                if prefix in buckets and buckets[prefix] is None:
+                    continue
+                compiled = self._compile_percent_ui(source, value)
+                if compiled is None:
+                    continue
+                bucket = buckets.setdefault(prefix, [])
+                if len(bucket) >= 64:
+                    buckets[prefix] = None
+                    continue
+                count += 1
+                if count > 1024:
+                    buckets = {}
+                    break
+                bucket.append(compiled)
+            self.ui_percent_templates = buckets
             return result
 
         @staticmethod
@@ -623,7 +650,8 @@ init 999 python hide:
             return value if self._cache_interpolation_compatible(text, value) else None
 
         def _cache_interpolation_compatible(self, source, translation):
-            if not isinstance(translation, _lt_text_types) or not translation:
+            if (not isinstance(translation, _lt_text_types) or not translation
+                    or self._ui_time_format(source)):
                 return False
             source_signature = self._native_interpolation_signature(source)
             if source_signature is None or source_signature != self._native_interpolation_signature(translation):
@@ -794,8 +822,81 @@ init 999 python hide:
             except Exception:
                 return None
 
+        @staticmethod
+        def _ui_time_format(text):
+            # FileTime takes strftime, not printf. Older caches can contain
+            # damaged directives. Keep complete format strings engine-owned.
+            if not isinstance(text, _lt_text_types) or "%" not in text or len(text) > 384:
+                return False
+            text = re.sub(r"\{#file_time\}", "", text)
+            return (re.search(r"%[-_0#]?[aAbBHIjmMpSUwWxXyYzZ]", text) is not None
+                    and not re.sub(r"%[-_0#]?[aAbBcdHIjmMpSUwWxXyYzZ%]|[^\w%]", "", text))
+
+        @classmethod
+        def _compile_percent_ui(cls, source, translation):
+            # Never invoke interpolation, format strings or expressions.
+            # Literal runs must retain the same tags and fixed numbers on
+            # each side of every field. No captures inside markup.
+            if (not isinstance(source, _lt_text_types) or not isinstance(translation, _lt_text_types)
+                    or source == translation or len(source) > 384 or len(translation) > 512
+                    or source.count("%") > 4 or cls._ui_time_format(source)
+                    or not any(c.isalpha() for c in re.sub(r"\{[^{}]*\}|%[ds]", "", source))):
+                return None
+            parts = []
+            for value in (source, translation):
+                if re.search(r"[\[\]\x00\r\n]|%(?![ds])|%[ds][0-9]*%[ds]", value):
+                    return None
+                tokens = re.split(r"(%[ds])", value)
+                static = tokens[::2]
+                if any(cls._ui_tag_signature(piece) is None
+                       or re.search(r"\{(?!/?(?:size|color|b|i|u)(?:=[^{}%]+)?\})", piece)
+                       for piece in static):
+                    return None
+                parts.append(tokens)
+            src, dst = parts
+            if len(src) < 3 or src[1::2] != dst[1::2]:
+                return None
+            for a, b in zip(src[::2], dst[::2]):
+                if re.findall(r"\{[^{}]*\}|[0-9]+", a) != re.findall(r"\{[^{}]*\}|[0-9]+", b):
+                    return None
+            # Restrict text slots to HH:MM, or a final billing label within
+            # a styled pair of amounts. Do not infer an arbitrary message.
+            billing = (src[1::2] == ["%d", "%d", "%s"]
+                       and re.match(r"^ ([A-Z]{2,3}) \{", src[2]) is not None
+                       and src[4] == " " + src[2].split(" ")[1] + " "
+                       and src[6].startswith("{/"))
+            if billing:
+                unit = src[2].split(" ")[1]
+                if any(a.count(unit) != b.count(unit) for a, b in zip(src[::2], dst[::2])):
+                    return None
+            pattern = [r"\A"]
+            for i, token in enumerate(src):
+                if i % 2 == 0:
+                    pattern.append(re.escape(token))
+                elif token == "%d":
+                    pattern.append(r"([0-9]{1,12})")
+                elif billing:
+                    pattern.append(r"(rent|due)")
+                else:
+                    pattern.append(r"((?:[01][0-9]|2[0-3]):[0-5][0-9])")
+            pattern.append(r"\Z")
+            return re.compile("".join(pattern)), dst
+
         def _cached_ui_numeric(self, text):
             try:
+                candidate = None
+                if len(text) <= 512:
+                    prefix = re.match(r"[^0-9]*", text).group(0)
+                    for pattern, parts in (getattr(self, "ui_percent_templates", {}).get(prefix) or ()):
+                        match = pattern.match(text)
+                        if match is None:
+                            continue
+                        result = parts[:]
+                        result[1::2] = match.groups()
+                        value = "".join(result)
+                        if candidate is not None and candidate != value:
+                            return None
+                        candidate = value
                 for pattern, translation_parts, capture_count in getattr(
                         self, "ui_numeric_templates", ()):
                     match = pattern.match(text)
@@ -810,8 +911,10 @@ init 999 python hide:
                         output.append(captures[value] if is_placeholder else value)
                     result = "".join(output)
                     if self._canonical_key_text(result) != text:
+                        if candidate is not None and candidate != result:
+                            return None
                         return result
-                return None
+                return candidate if candidate != text else None
             except Exception:
                 return None
 
@@ -3638,7 +3741,7 @@ init 999 python hide:
         def _eligible_ui_text(self, text):
             if (not isinstance(text, _lt_text_types) or not text
                     or len(text) > 50000 or "\x00" in text
-                    or self._is_diagnostic_text(text)):
+                    or self._is_diagnostic_text(text) or self._ui_time_format(text)):
                 return False
             plain = re.sub(r"\{[^{}\r\n]*\}", "", text).strip()
             # Interpolation/control markers are not language evidence. Keep

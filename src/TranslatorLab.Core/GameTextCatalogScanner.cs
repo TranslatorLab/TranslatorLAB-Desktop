@@ -2472,6 +2472,7 @@ internal sealed partial class GameTextCatalogScanner
             stream.Position = indexOffset;
             var indexBytes = ReadZlib(stream, MaximumTextFileBytes);
             var index = new SafePickleIndexReader(indexBytes).ReadIndex();
+            var archiveUi = overlay.HasLayer ? null : ReadArchiveUi(stream,index,key,archiveSource,cancellationToken);
             foreach (var pair in index.OrderBy(pair => pair.Key, StringComparer.Ordinal))
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -2513,7 +2514,7 @@ internal sealed partial class GameTextCatalogScanner
                     else
                     {
                         ScanRenPyCompiledBytes(content, source, entries, cancellationToken,
-                            !index.ContainsKey(pair.Key[..^1]), characterScope, overlay, playback);
+                            !index.ContainsKey(pair.Key[..^1]), characterScope, overlay, playback, archiveUi);
                     }
                 }
                 catch (Exception exception) when (IsRecoverableCatalogException(exception))
@@ -2524,6 +2525,7 @@ internal sealed partial class GameTextCatalogScanner
                         ClassifyCatalogFailure(exception));
                 }
             }
+            archiveUi?.Finish(entries,cancellationToken);
         }
         catch (Exception exception) when (IsRecoverableCatalogException(exception))
         {
@@ -2601,9 +2603,10 @@ internal sealed partial class GameTextCatalogScanner
         bool includeStructure,
         RenPySourceReader.CharacterDefinitions characterScope,
         RenPyCatalogOverlay overlay,
-        RenPyCompiledMetadata.PlaybackBindings playback)
+        RenPyCompiledMetadata.PlaybackBindings playback, ArchiveUi? archiveUi = null)
     {
         HashSet<string>? structured = null;
+        ScreenExpressions? bindings = null;
         foreach (var (slot, payload) in ReadRpc2Payloads(bytes, source))
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -2640,9 +2643,16 @@ internal sealed partial class GameTextCatalogScanner
                     {
                         List<(string Name,string Body,int Line)>? chats = slot == 1 && pickle.Length <= 512 * 1024
                             && RenPyCompiledChat.IsCandidate(source) ? [] : null;
+                        var pending = archiveUi == null ? null : new ScreenExpressions();
                         var visible = RenPyCompiledDialogue.ReadVisible(pickle, cancellationToken, chatDefinitions:chats,
                             includeCharacters: !IsRenPyTranslationOutput(source[(source.LastIndexOf('!') + 1)..]),
-                            characterScope:characterScope,characterSource:source,catalogLanguages:true);
+                            characterScope:characterScope,characterSource:source,catalogLanguages:true,
+                            screenExpressions:pending);
+                        if (pending!=null && !visible.Any(v=>v.Language!=null))
+                        {
+                            bindings=pending;
+                            archiveUi!.Collect(source,bindings,cancellationToken);
+                        }
                         if (overlay.HasLayer) overlay.IndexIds(source,visible);
                         if (visible.Any(v=>v.Language!=null))
                         {
@@ -2700,7 +2710,7 @@ internal sealed partial class GameTextCatalogScanner
                 foreach (var (offset, text, marked, spoken) in ExtractSafePickleStrings(
                              pickle, source, payloadNode, cancellationToken))
                 {
-                    if (structured?.Contains(text)==true) continue;
+                    if (structured?.Contains(text)==true || bindings?.Hidden.Contains(text)==true) continue;
                     // Deferred parse errors can themselves quote a text call.
                     // Isolate the whole report before looking for nested literals.
                     if (DiagnosticTextPolicy.IsRenPyParseReport(text))
@@ -2761,7 +2771,7 @@ internal sealed partial class GameTextCatalogScanner
                     // and so on). A quoted SL2 expression is handled above;
                     // unresolved one-word content is learned from the visible
                     // Text runtime instead of spending catalog work on metadata.
-                    if (structured?.Contains(text) == true || BareIdentifierRegex.IsMatch(text)
+                    if (bindings?.Raw.Contains(text)==true || structured?.Contains(text) == true || BareIdentifierRegex.IsMatch(text)
                         || RenPyTimedCommand.IsMatch(text))
                     {
                         continue;
@@ -2858,6 +2868,9 @@ internal sealed partial class GameTextCatalogScanner
                 continue;
             }
 
+            if (IsFileTimeArgument(text,value)
+                || text.AsSpan(0,value.Start).TrimEnd().EndsWith(".startswith(")
+                || text.AsSpan(0,value.Start).TrimEnd().EndsWith("kit_icon(")) continue;
             var field = ReadRenPyLiteralField(text, value.Start);
             bool localized=paired!=null && paired.Contains(field);
             if (localized && !field.EndsWith("_"+language,StringComparison.OrdinalIgnoreCase)) continue;
