@@ -64,11 +64,7 @@ internal sealed record ModelCatalog(int Version,long Serial,CatalogModel[] Model
         if(bytes.Length>Limit)throw new InvalidDataException();
         var envelope=JsonSerializer.Deserialize<UpdateEnvelope>(bytes)!;
         var raw=Convert.FromBase64String(envelope.Payload);
-        using var key=ECDsa.Create();
-        key.ImportSubjectPublicKeyInfo(Convert.FromBase64String(UpdateProtocol.Key),out _);
-        if(!key.VerifyData(Encoding.ASCII.GetBytes("TranslatorLAB models v1\n").Concat(raw).ToArray(),
-            Convert.FromBase64String(envelope.Signature),HashAlgorithmName.SHA256,DSASignatureFormat.Rfc3279DerSequence))
-            throw new CryptographicException();
+        ResourceSignatures.Verify("models", raw, envelope.Signature);
         var result=JsonSerializer.Deserialize<ModelCatalog>(raw,new JsonSerializerOptions{
             UnmappedMemberHandling=System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow})!;
         if(result.Version!=1 || result.Serial<=0 || result.Serial<floor || result.Serial>DateTimeOffset.UtcNow.ToUnixTimeSeconds()+600 ||

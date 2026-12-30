@@ -4,7 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 
 # Obtain this tool and its pinned SPKI independently before trusting any package.
-KEY = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAETswn5Z9dA8cREAP5IDk2vRDqU0FMHU3Se7I5PuVInZ7cbTuUIBi/FY2N94210wCVv0k5bMlpLOH+xEPYsqNRAA=="
+KEY = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEOzqfmhKTYCWTwoeyaV2cfN2casDzVobzEVzDzqRAQYVyGuQNMnEcFC1e5fCufwYdEH2Tug2Wv4nmnnDljWLTpg=="
 INDEX = "diagnostics/SHA256SUMS.txt"
 SIG = "diagnostics/release.sig"
 DOMAIN = b"TranslatorLAB release v1\n"

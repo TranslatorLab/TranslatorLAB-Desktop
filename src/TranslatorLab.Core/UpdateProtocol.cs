@@ -10,7 +10,7 @@ internal sealed record DeltaFile(string Path, string? Old, string? New, long Len
 
 internal static class UpdateProtocol
 {
-    internal const string Key = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAETswn5Z9dA8cREAP5IDk2vRDqU0FMHU3Se7I5PuVInZ7cbTuUIBi/FY2N94210wCVv0k5bMlpLOH+xEPYsqNRAA==";
+    internal const string Key = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEOzqfmhKTYCWTwoeyaV2cfN2casDzVobzEVzDzqRAQYVyGuQNMnEcFC1e5fCufwYdEH2Tug2Wv4nmnnDljWLTpg==";
     internal const string Checksums = "diagnostics/SHA256SUMS.txt";
     internal const string Ownership = "diagnostics/current-owned-files.json";
     internal static string Hash(string path)

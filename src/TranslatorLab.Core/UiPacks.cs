@@ -39,11 +39,7 @@ internal static class UiPacks
         if((!Remote(tag) && tag!="menus") || bytes.Length>32768)throw new InvalidDataException();
         var envelope=JsonSerializer.Deserialize<UpdateEnvelope>(bytes)!;
         var data=Convert.FromBase64String(envelope.Payload);
-        using var key=ECDsa.Create();
-        key.ImportSubjectPublicKeyInfo(Convert.FromBase64String(UpdateProtocol.Key),out _);
-        if(!key.VerifyData(Encoding.ASCII.GetBytes("TranslatorLAB languages v1\n").Concat(data).ToArray(),
-            Convert.FromBase64String(envelope.Signature),HashAlgorithmName.SHA256,DSASignatureFormat.Rfc3279DerSequence))
-            throw new CryptographicException();
+        ResourceSignatures.Verify("languages", data, envelope.Signature);
         var index=JsonSerializer.Deserialize<Index>(data)!;
         if(!Regex.IsMatch(index.Version,@"\A1\.\d{1,5}\.\d{1,5}\z") ||
            !Regex.IsMatch(index.Files[tag],@"\A[a-f0-9]{64}\z"))throw new InvalidDataException();

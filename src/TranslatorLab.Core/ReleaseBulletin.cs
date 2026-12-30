@@ -34,7 +34,11 @@ internal sealed record ReleaseBulletin(string Channel,long Serial,long Expires,s
         if(!key.VerifyData(domain.Concat(data).ToArray(),Convert.FromBase64String(wrapper.Signature),
             HashAlgorithmName.SHA256,DSASignatureFormat.Rfc3279DerSequence))
             throw new CryptographicException("Invalid bulletin signature.");
-        var b=JsonSerializer.Deserialize<ReleaseBulletin>(data)!;
+        return Validate(JsonSerializer.Deserialize<ReleaseBulletin>(data)!,now,floor);
+    }
+
+    internal static ReleaseBulletin Validate(ReleaseBulletin b,long now,long floor)
+    {
         if(b.Channel!="TranslatorLAB/stable/v1" || b.Serial<floor || b.Serial>now+600 ||
             b.Serial<now-90L*86400 || b.Expires<=now || b.Expires<=b.Serial || b.Expires>b.Serial+90L*86400 ||
             !Regex.IsMatch(b.Latest,@"\A\d{1,5}\.\d{1,5}\.\d{1,5}\z") || b.Offers==null ||
@@ -51,7 +55,7 @@ internal sealed record ReleaseBulletin(string Channel,long Serial,long Expires,s
     }
 
     private static readonly object Gate=new();
-    private static string PathFor(string name)=>Path.Combine(TestUserDataProfile.LocalRoot,"updates","stable-"+name+".txt");
+    private static string PathFor(string name)=>Path.Combine(TestUserDataProfile.LocalRoot,"updates","stable-170-"+name+".txt");
     private static long Read(string name)
     {
         var p=PathFor(name);
