@@ -125,9 +125,9 @@ When translation is stopped, open **Edit → DLSS5 visual enhancement → Instal
 
 这是社区实验性功能，画面效果随场景变化。第三方运行库独立下载，含未签名组件。This experimental community integration uses a separate third-party download that includes an unsigned component. Results vary by scene. [组件来源与限制 · Components and limitations](tools/dlss5/THIRD_PARTY.md)
 
-**旧版用户**　1.4.170 启用新的发行签名。从 1.4.169 或更早版本升级，请先退出旧版，将完整 ZIP 解压到新目录，保留旧目录，并复制 Library 和已下载的模型。之后可继续在软件内更新。
+**旧版用户**　[一键升级到 1.4.170](https://github.com/TranslatorLab/TranslatorLAB-Desktop/releases/download/v1.4.170/TranslatorLAB-Upgrade-1.4.170.exe)。请退出翻译器和相关游戏，运行工具并确认原安装目录。资料库、翻译记录、模型和设置会保留。1.4.170 更换了更新签名密钥，完成这次升级后即可在「帮助」中检查更新。[支持版本、恢复与校验](tools/Upgrade170/README.md)
 
-**Upgrading from 1.4.169 or earlier?** Close the app and extract the full ZIP into a new folder. Keep the old folder and copy your Library and downloaded models. This one-time manual installation enables in-app updates with the new signing key.
+**Upgrading from 1.4.169 or earlier?** [Download the one-time upgrader](https://github.com/TranslatorLab/TranslatorLAB-Desktop/releases/download/v1.4.170/TranslatorLAB-Upgrade-1.4.170.exe). Close TranslatorLAB and related games, then confirm your existing installation folder. Your library, translation history, models and settings stay in place. This step switches to the new signing key for future in-app updates. [Supported versions and verification](tools/Upgrade170/README.md)
 
 **检查后续更新** 打开「帮助 → 检查更新」。Getting an update? Open **Help → Check for updates**. [更新内容 · What's new](RELEASE_NOTES_v1.4.170.md)
 

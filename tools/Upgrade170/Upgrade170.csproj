@@ -1,0 +1,43 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <SelfContained>true</SelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+    <DebugType>none</DebugType>
+    <DebugSymbols>false</DebugSymbols>
+    <Deterministic>true</Deterministic>
+    <AssemblyName>TranslatorLAB-Upgrade-1.4.170</AssemblyName>
+    <Product>TranslatorLAB</Product>
+    <Description>TranslatorLAB offline upgrade to 1.4.170</Description>
+    <Company>TranslatorLab</Company>
+    <Version>1.4.170</Version>
+    <ApplicationIcon>../../src/TranslatorLab.Launcher/Logo.ico</ApplicationIcon>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <FeedDirectory Condition="'$(FeedDirectory)'==''">$(MSBuildThisFileDirectory)assets</FeedDirectory>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Exercise)'=='true'">
+    <OutputType>Exe</OutputType>
+    <StartupObject>TranslatorLab.App.Exercise</StartupObject>
+    <AssemblyName>Upgrade170.Tests</AssemblyName>
+    <PublishSingleFile>false</PublishSingleFile>
+    <SelfContained>false</SelfContained>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="*.cs" />
+    <Compile Include="tests/Exercise.cs" Condition="'$(Exercise)'=='true'"/>
+    <Compile Include="../../src/TranslatorLab.Core/UpdateProtocol.cs" Link="UpdateProtocol.cs" />
+    <Compile Include="../../src/TranslatorLab.Core/RecoveryMap.cs" Link="RecoveryMap.cs" />
+    <Compile Include="../../src/TranslatorLab.Updater/RecoveryInstall.cs" Link="RecoveryInstall.cs" />
+    <EmbeddedResource Include="$(FeedDirectory)/repair.json" LogicalName="repair.json"/>
+    <EmbeddedResource Include="$(FeedDirectory)/repair.bin" LogicalName="repair.bin"/>
+  </ItemGroup>
+</Project>

@@ -6,7 +6,7 @@ using static TranslatorLab.App.UpdateProtocol;
 
 namespace TranslatorLab.App;
 
-internal static class RecoveryInstall
+internal static partial class RecoveryInstall
 {
     internal sealed record ActionRow(string Name,string? Before,string? After,string Stage);
 
