@@ -1,7 +1,8 @@
 TranslatorLAB
 Copyright (C) 2026 TranslatorLAB contributors.
 
-The generated language selection and font support scripts are licensed under
+The Windows installer (source in Installer-source), generated language
+selection and font support scripts are licensed under
 GNU GPL version 3 only (SPDX: GPL-3.0-only).
 See LANGUAGE-PACK-LICENSE.txt for the complete terms. There is no warranty.
 

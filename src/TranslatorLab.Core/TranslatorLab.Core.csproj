@@ -4,10 +4,10 @@
     <TargetFramework>net8.0-windows</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <Version>1.4.173</Version>
-    <AssemblyVersion>1.4.173.0</AssemblyVersion>
-    <FileVersion>1.4.173.0</FileVersion>
-    <InformationalVersion>1.4.173-winui3</InformationalVersion>
+    <Version>1.4.174</Version>
+    <AssemblyVersion>1.4.174.0</AssemblyVersion>
+    <FileVersion>1.4.174.0</FileVersion>
+    <InformationalVersion>1.4.174-winui3</InformationalVersion>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
   </PropertyGroup>
 
@@ -32,4 +32,24 @@
     <!-- Retired services remain in source history; none ships in the HY-only assembly. -->
     <Compile Remove="Azure*.cs;Codex*.cs;MicrosoftAccountQuotaMonitor.cs;MicrosoftTranslator*.cs;MicrosoftDynamicDictionary.cs;MicrosoftNameTerminology.cs;BaiduTranslationProvider.cs;GoogleCloudTranslationProvider.cs;GeminiTranslationProvider.cs;ConcurrentDraftRefinementProvider.cs;NetworkRouting.cs;OnlineProviderCredentialStore.cs" />
   </ItemGroup>
+  <!-- The portable WinForms helper uses the Windows .NET Framework. Embed the
+       reviewed build and its source so exported packs need no desktop runtime. -->
+  <PropertyGroup>
+    <SetupRoot>$(MSBuildProjectDirectory)\..\..\tools\LanguagePackSetup</SetupRoot>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="$(SetupRoot)\SetupText.cs" Link="Setup\SetupText.cs" />
+    <EmbeddedResource Include="$(SetupRoot)\SetupText.cs;$(SetupRoot)\PackInstaller.cs;$(SetupRoot)\Program.cs;$(SetupRoot)\Build.proj;$(SetupRoot)\app.manifest"
+                      WithCulture="false" LogicalName="NativeLanguage.Setup.%(Filename)%(Extension)" />
+  </ItemGroup>
+  <Target Name="BuildLanguagePackSetup" BeforeTargets="PrepareForBuild">
+    <PropertyGroup>
+      <_SetupFile>$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)', 'LanguagePackSetup', 'Install.exe'))</_SetupFile>
+    </PropertyGroup>
+    <MSBuild Projects="$(SetupRoot)\Build.proj" Targets="Build" Properties="SetupOutput=$(_SetupFile)" />
+    <ItemGroup>
+      <EmbeddedResource Include="$(_SetupFile)" WithCulture="false" LogicalName="NativeLanguage.Setup.Install.exe" />
+      <FileWrites Include="$(_SetupFile)" />
+    </ItemGroup>
+  </Target>
 </Project>

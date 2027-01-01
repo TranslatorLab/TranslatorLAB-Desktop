@@ -75,10 +75,11 @@ public partial class MainWindow
             var result = await _languagePackExportTask;
             if (_windowClosed || _closingRequested) return;
             UpdateStatus(UiText("语言包已导出：{0}", result.Path));
-            var summary = UiText("已导出 {0:N0} 条译文。将 ZIP 解压到同版本游戏的根目录，让 game 文件夹合并；重新打开游戏后，在语言菜单中选择目标语言。无需安装翻译器或配置 API。", result.TranslatedStrings);
-            if (result.ConflictingSources > 0)
-                summary += "\n\n" + UiText("另有 {0:N0} 条同源文本存在上下文译文冲突，独立包保留原文；全部候选仍保存在工作语言包中。", result.ConflictingSources);
-            await ShowLanguagePackageMessageAsync(UiText("语言包已导出"), summary + "\n\n" + result.Path);
+            var key = project.Id + "|" + sourceLanguage + "|" + targetLanguage;
+            var progress = _runningProjectId == project.Id && _progressOwnerKey == key ? _runtime?.ProgressSnapshot
+                : _progressHistory.TryGetValue(key, out var previous) ? previous.Progress : null;
+            await ShowRenPyDeliveryAsync(result.Path, result.TranslatedStrings, result.ConflictingSources,
+                result.SkippedEntries, progress);
         }
         catch (OperationCanceledException) when (_closingRequested || _languagePackExportCancellation?.IsCancellationRequested == true)
         {
@@ -101,6 +102,58 @@ public partial class MainWindow
             _languagePackExportCancellation = null;
             if (!_windowClosed) ExportLanguagePackMenuItem.IsEnabled = true;
         }
+    }
+
+    private ContentDialog RenPyDeliveryDialog(string path, int count, int conflicts, int skipped,
+        TranslationProgressSnapshot? progress)
+    {
+        var panel = new StackPanel { Spacing = 12, MaxWidth = 440 };
+        void Add(string text, bool strong = false) => panel.Children.Add(new TextBlock {
+            Text = text, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true,
+            FontSize = strong ? 16 : 14, Opacity = strong ? 1 : 0.88
+        });
+        Add(UiText("已打包 {0:N0} 条译文", count), true);
+        if (progress is { IsCatalogInitialized:true, TotalKnownLines: >0 } &&
+            progress.TotalKnownLines > progress.TranslatedLines)
+            Add(UiText("上次扫描仍有 {0:N0} 行未译。导出按原文去重，数量可能与进度不同。",
+                progress.TotalKnownLines - progress.TranslatedLines));
+        if (conflicts > 0 || skipped > 0)
+            Add(UiText("有 {0:N0} 个原文存在多个译法，另有 {1:N0} 条记录未导出。", conflicts, skipped));
+        if (count > 0)
+        {
+            Add(UiText("把整个 ZIP 发给对方。缺少译文的部分会保留原文。"));
+            Add(UiText("Windows 安装方法"), true);
+            Add(UiText("1. 关闭游戏，右键 ZIP 选择「全部解压」。") + "\n" +
+                UiText("2. 双击 Install.exe，选择同版本游戏的启动程序，确认安装。") + "\n" +
+                UiText("3. 打开游戏，在主菜单按 Ctrl + Shift + L。再次按可切换或还原。"));
+            Add(UiText("收件人无需安装翻译器。手动安装和开发者说明见 README.txt。"));
+        }
+        else Add(UiText("没有可安装的译文。请检查项目、语言和翻译进度，暂时不要分发此文件。"));
+        Add(path);
+        var dialog = UpdateDialog(UiText("语言包已导出"), new ScrollViewer {
+            Content = panel, MaxHeight = Math.Clamp(RootGrid.ActualHeight-245,160,510),
+            HorizontalScrollMode = ScrollMode.Disabled
+        }, "在文件夹中显示");
+        dialog.CloseButtonText = UiText("关闭");
+        return dialog;
+    }
+
+    private async Task ShowRenPyDeliveryAsync(string path, int count, int conflicts = 0, int skipped = 0,
+        TranslationProgressSnapshot? progress = null)
+    {
+        if (_previewMode || _closingRequested || _windowClosed) return;
+        var answer = await RenPyDeliveryDialog(path, count, conflicts, skipped, progress).ShowAsync();
+        if (answer != ContentDialogResult.Primary || _windowClosed || _closingRequested) return;
+        try
+        {
+            var zip = await Windows.Storage.StorageFile.GetFileFromPathAsync(path);
+            var folder = await zip.GetParentAsync();
+            var options = new Windows.System.FolderLauncherOptions();
+            options.ItemsToSelect.Add(zip);
+            if (folder != null && await Windows.System.Launcher.LaunchFolderAsync(folder, options)) return;
+        }
+        catch (Exception) { /* Preserve the successful export and its path. */ }
+        if (!_windowClosed && !_closingRequested) UpdateStatus(UiText("语言包已导出：{0}", path));
     }
 
     private bool IsLanguageExportTransitioning(string projectId) => _runningProjectId == projectId

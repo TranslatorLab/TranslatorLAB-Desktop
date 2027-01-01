@@ -50,7 +50,7 @@ public partial class MainWindow
                     if(dest==null || _closingRequested || _windowClosed)continue;
                     await Task.Run(()=>review.SaveAsync(dest.Path,stop.Token));
                     if(!_windowClosed && !_closingRequested)
-                        await ShowLanguagePackageMessageAsync(UiText("语言包已保存"),dest.Path);
+                        await ShowRenPyDeliveryAsync(dest.Path, review.Rows.Count);
                     return;
                 }
                 catch(Exception e) when(e is not OperationCanceledException)

@@ -2,7 +2,7 @@
 
 ## [⬇ 下载 Windows 版 · Download for Windows](https://github.com/TranslatorLab/TranslatorLAB-Desktop/releases/latest/download/TranslatorLAB-Windows-x64.zip)
 
-**免费 · Windows 10 / 11 x64 · ZIP 811 MB · v1.4.173**　[备用下载页 · Releases](https://github.com/TranslatorLab/TranslatorLAB-Desktop/releases/latest)
+**免费 · Windows 10 / 11 x64 · ZIP 811 MB · v1.4.174**　[备用下载页 · Releases](https://github.com/TranslatorLab/TranslatorLAB-Desktop/releases/latest)
 
 **游戏没有中文？选项看不懂，不知道下一步该选什么？** 用 TranslatorLAB 边玩边翻译剧情对白、分支选项和部分菜单。支持 F95Zone（F95）和 Steam 上常见的 Ren’Py、RPG Maker MV/MZ 等引擎。下载本地模型后即可离线翻译。
 
@@ -59,7 +59,11 @@ Extract the ZIP, open **`TranslatorLAB/TranslatorLAB.exe`** and choose your lang
 
 ## 可选的画面增强 · Optional DLSS5 visual enhancement
 
-**[1.4.173 更新说明 · Release notes](RELEASE_NOTES_v1.4.173.md)**
+**[1.4.174 更新说明 · Release notes](RELEASE_NOTES_v1.4.174.md)**
+
+**安装独立 Ren’Py 语言包。** 向导和快速说明默认采用目标语言，向导也可从 38 种语言中切换。只使用可信来源的语言包。退出游戏，右键 ZIP 选择「全部解压」。打开 Install.exe，选择同版本游戏的启动程序并确认。正常启动游戏，在主菜单按 **Ctrl + Shift + L** 切换语言。已安装的不同内容不会被覆盖。没有安装器的旧包可将解压后的 game 目录内容合并到同版本游戏的 game 目录，遇到同名文件先停止。未译部分可能仍显示原文。
+
+**Install a standalone Ren’Py language pack.** Setup and quick instructions use the target language. The wizard supports 38 languages. Use trusted packs only. Close the game, right-click the ZIP and choose **Extract All**. Run Install.exe and select the matching game executable. Confirm, launch the game and press **Ctrl + Shift + L** at the main menu. For older packs without the installer, merge the contents of the extracted game folder into the original game folder. Stop if files conflict. Missing translations may remain in the original language.
 
 **选择翻译服务。** 选中游戏，打开底部模型菜单。默认使用本地 HY。也可以用本机 Codex CLI 登录，或填写 DeepSeek、豆包、Claude、Gemini、OpenAI 等服务的 API 密钥。选择「用于当前项目」后，在线预翻、启动游戏或重译会发送文本，可能产生费用。停止后可切换服务。「全部离线翻译」始终使用 HY。
 

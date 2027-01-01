@@ -1,0 +1,18 @@
+<!-- SPDX-License-Identifier: GPL-3.0-only. Rebuild on Windows with dotnet msbuild Build.proj -->
+<Project DefaultTargets="Build">
+  <UsingTask TaskName="Microsoft.CodeAnalysis.BuildTasks.Csc" AssemblyFile="$(MSBuildToolsPath)\Roslyn\Microsoft.Build.Tasks.CodeAnalysis.dll" />
+  <PropertyGroup>
+    <FrameworkRoot Condition="'$(FrameworkRoot)'==''">$(SystemRoot)\Microsoft.NET\Framework\v4.0.30319</FrameworkRoot>
+    <SetupOutput Condition="'$(SetupOutput)'==''">$(MSBuildProjectDirectory)\bin\Install.exe</SetupOutput>
+  </PropertyGroup>
+  <ItemGroup>
+    <SetupSource Include="PackInstaller.cs;Program.cs;SetupText.cs" />
+    <FrameworkRef Include="$(FrameworkRoot)\mscorlib.dll;$(FrameworkRoot)\System.dll;$(FrameworkRoot)\System.Core.dll;$(FrameworkRoot)\System.Drawing.dll;$(FrameworkRoot)\System.Windows.Forms.dll" />
+  </ItemGroup>
+  <Target Name="Build" Inputs="$(MSBuildProjectFullPath);@(SetupSource);app.manifest;@(FrameworkRef)" Outputs="$(SetupOutput)">
+    <MakeDir Directories="$([System.IO.Path]::GetDirectoryName('$(SetupOutput)'))" />
+    <Csc Sources="@(SetupSource)" References="@(FrameworkRef)" TargetType="winexe" OutputAssembly="$(SetupOutput)"
+         Win32Manifest="app.manifest" Deterministic="true" Platform="anycpu" NoConfig="true" NoStandardLib="true"
+         CodePage="65001" LangVersion="12.0" Optimize="true" UseSharedCompilation="false" />
+  </Target>
+</Project>

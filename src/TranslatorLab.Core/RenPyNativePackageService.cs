@@ -8,7 +8,10 @@ using System.Text.RegularExpressions;
 namespace TranslatorLab.App;
 
 internal sealed record RenPyNativePackageExportResult(
-    string Path, int TranslatedStrings, int ConflictingSources, int FileCount);
+    string Path, int TranslatedStrings, int ConflictingSources, int FileCount)
+{
+    public int SkippedEntries { get; init; }
+}
 
 /// <summary>Installs generated support files and exports a standalone, strict-allowlist language ZIP.</summary>
 internal sealed class RenPyNativePackageService
@@ -98,22 +101,23 @@ internal sealed class RenPyNativePackageService
         string destination,
         bool overwrite = false,
         CancellationToken cancellationToken = default,
-        string? creatorReport = null)
+        string? creatorReport = null,
+        string? gameExecutable = null)
     {
         ArgumentNullException.ThrowIfNull(cache);
         ArgumentException.ThrowIfNullOrWhiteSpace(destination);
         cancellationToken.ThrowIfCancellationRequested();
         var configured = cache.NativeStore ?? throw new InvalidOperationException("当前项目没有启用 Ren'Py 原生语言包。");
-        return await ExportCoreAsync(configured,cache,null,targetLanguage,destination,overwrite,cancellationToken,creatorReport).ConfigureAwait(false);
+        return await ExportCoreAsync(configured,cache,null,targetLanguage,destination,overwrite,cancellationToken,creatorReport,gameExecutable).ConfigureAwait(false);
     }
 
     internal Task<RenPyNativePackageExportResult> ExportCreatorAsync(RenPyNativeTranslationStore store,
         IReadOnlyDictionary<string,string> exact,string destination,string report,CancellationToken token) =>
-        ExportCoreAsync(store,null,exact,store.TargetLanguage,destination,false,token,report);
+        ExportCoreAsync(store,null,exact,store.TargetLanguage,destination,false,token,report,null);
 
     private async Task<RenPyNativePackageExportResult> ExportCoreAsync(RenPyNativeTranslationStore configured,
         TranslationCache? cache,IReadOnlyDictionary<string,string>? exact,string targetLanguage,string destination,
-        bool overwrite,CancellationToken cancellationToken,string? creatorReport)
+        bool overwrite,CancellationToken cancellationToken,string? creatorReport,string? gameExecutable)
     {
         cancellationToken.ThrowIfCancellationRequested();
         ValidateTarget(configured, targetLanguage);
@@ -145,7 +149,23 @@ internal sealed class RenPyNativePackageService
         foreach (var pair in support) files.Add(pair.Key, pair.Value);
         foreach (var pair in legalFiles) files.Add(pair.Key, pair.Value);
         var diagnostics = snapshot.Diagnostics;
-        var readme = BuildReadme(store.LanguageName, targetLanguage, diagnostics);
+        // Bind a library export to the original launcher without exporting any
+        // machine path. Source-project and review exports need not have an EXE.
+        string exe = "", digest = "";
+        if (!string.IsNullOrEmpty(gameExecutable) && gameExecutable.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+        {
+            exe = Path.GetFileName(gameExecutable);
+            if (exe.Any(char.IsControl) || exe.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+                throw new InvalidDataException("Invalid game executable name.");
+            digest = await ReadHashAsync(gameExecutable, cancellationToken).ConfigureAwait(false)
+                ?? throw new FileNotFoundException("Game executable missing.");
+        }
+        files.Add("TranslatorLAB-pack.txt", Utf8.GetBytes(FormattableString.Invariant(
+            $"schema=1\nlanguage={store.LanguageName}\ntarget={targetLanguage}\ncount={diagnostics.RenderedStringCount}\nexe={exe}\nexeSha256={digest}\n")));
+        var words = TranslatorLab.LanguagePackSetup.SetupText.For(targetLanguage);
+        var readme = $"{DisplayName(targetLanguage)}   ·   {words[1]}\r\n\r\n" +
+            $"1. {words[7]}\r\n2. {words[8]}\r\n3. {words[9]}\r\n{words[14]}\r\n{words[10]}\r\n\r\n" +
+            BuildReadme(store.LanguageName, targetLanguage, diagnostics, exe);
         if (creatorReport != null)
             files.Add("TranslatorLAB-report.txt",Utf8.GetBytes(creatorReport));
         files.Add("game/zz_translatorlab_switch.rpy",Utf8.GetBytes(StandaloneSwitch));
@@ -180,7 +200,8 @@ internal sealed class RenPyNativePackageService
             File.Move(temporary, outputPath, overwrite: previousHash is not null && overwrite);
         }
         finally { DeleteTemporary(temporary); }
-        return new(outputPath, diagnostics.RenderedStringCount, diagnostics.ConflictingSourceCount, files.Count);
+        return new(outputPath, diagnostics.RenderedStringCount, diagnostics.ConflictingSourceCount, files.Count)
+            { SkippedEntries = diagnostics.SkippedEntryCount };
     }
 
     private async Task<Dictionary<string, byte[]>> GetSupportFilesAsync(
@@ -234,6 +255,12 @@ internal sealed class RenPyNativePackageService
                  {
                      ("NativeLanguage.GPL-3.0.txt", "LANGUAGE-PACK-LICENSE.txt"),
                      ("NativeLanguage.NOTICE.txt", "LANGUAGE-PACK-NOTICE.txt"),
+                     ("NativeLanguage.Setup.Install.exe", "Install.exe"),
+                     ("NativeLanguage.Setup.PackInstaller.cs", "Installer-source/PackInstaller.cs"),
+                     ("NativeLanguage.Setup.Program.cs", "Installer-source/Program.cs"),
+                     ("NativeLanguage.Setup.SetupText.cs", "Installer-source/SetupText.cs"),
+                     ("NativeLanguage.Setup.Build.proj", "Installer-source/Build.proj"),
+                     ("NativeLanguage.Setup.app.manifest", "Installer-source/app.manifest"),
                  })
         {
             await using var stream = typeof(RenPyNativePackageService).Assembly.GetManifestResourceStream(resource)
@@ -458,8 +485,36 @@ internal sealed class RenPyNativePackageService
                 pass
         """;
 
-    private static string BuildReadme(string languageName, string targetLanguage, RenPyNativeSaveDiagnostics diagnostics) => $"""
-        TranslatorLAB — 独立 Ren'Py 语言包 / Standalone Ren'Py language pack
+    private static string BuildReadme(string languageName, string targetLanguage, RenPyNativeSaveDiagnostics diagnostics, string exe) => $"""
+        TranslatorLAB · {DisplayName(targetLanguage)} · {exe}
+        独立 Ren'Py 语言包 / Standalone Ren'Py language pack
+
+        Windows 安装（仅安装可信来源的语言包，无需 TranslatorLAB 或联网）
+        1. 完全退出游戏。右键 ZIP 选「全部解压」。请不要在压缩包内直接运行安装器。
+        2. 在解压后的文件夹里双击 Install.exe。选择平时打开同版本游戏的 EXE。
+        3. 核对游戏目录并点「安装语言包」。若提示文件冲突，请换用干净的游戏副本。
+        4. 正常启动游戏，在主菜单按 Ctrl + Shift + L。看到菜单或对话切换为目标语言即生效。
+        再按可轮换或还原。无响应时请检查游戏设置里的语言列表。若仍无效，请查看下方手动安装路径。
+        未译、冲突或游戏未开放翻译的内容可能保留原文。请把整个 ZIP 发给收件人。
+
+        Windows setup (trusted packs only, no TranslatorLAB or network needed)
+        1. Exit the game. Right-click the ZIP and choose Extract All. Keep the extracted files together.
+        2. Open Install.exe and select the EXE used to launch the same version of the game.
+        3. Confirm the game folder and click Install. If files conflict, use a clean copy of the game.
+        4. Launch the game normally. Press Ctrl + Shift + L at the main menu and check a menu or dialogue line.
+        Press again to cycle back. If the shortcut is unavailable, check the game's language settings.
+        Missing translations may stay in the original language. Share the entire ZIP.
+
+        手动安装 / Manual setup
+        选中解压后的 game 文件夹里的内容，合并到原游戏的 game 目录。正确位置示例
+        Merge the contents of the extracted game folder into the original game's game folder. Example
+          <Game>/game/zz_translatorlab_switch.rpy
+          <Game>/game/tl/{languageName}/live_translator/strings.rpy
+        不应出现 game/game。遇到同名文件请停止，不要替换现有文件。
+        Avoid a nested game/game directory. Stop if asked to replace existing files.
+        游戏作者可合并到同版本工程副本，检查翻译与字体无误后再构建。安装器本身无需放进 game。
+        Developers can merge into a matching project copy, test language switching and fonts, then build.
+        Installer source (GPL-3.0-only) is in Installer-source. Rebuild on Windows with dotnet msbuild Build.proj.
 
         Ctrl + Shift + L  ·  切换语言 / Switch language
         依次切换已安装的 TranslatorLAB 语言包，再返回本次切换前的游戏语言。若先前的语言已不可用，则返回游戏原文。
@@ -471,17 +526,11 @@ internal sealed class RenPyNativePackageService
         同原文冲突未导出 / Conflicting sources left untranslated: {diagnostics.ConflictingSourceCount.ToString(CultureInfo.InvariantCulture)}
         其他不可导出记录 / Other omitted records: {diagnostics.SkippedEntryCount.ToString(CultureInfo.InvariantCulture)}
 
-        完全退出游戏，将 ZIP 解压到另一台电脑上相同版本原版游戏的根目录，让包内 game 文件夹与原游戏 game 文件夹合并。
-        启动游戏后，从游戏自身设置页的语言控件选择以上语言；不再添加主页面悬浮入口。语言包使用 Ren'Py 自身加载和 Language() 切换，不需要运行翻译器、API、CLI 服务器或维护者账号。游戏若没有原生语言控件或使用尚未识别的自定义结构，语言仍由 Ren'Py 注册，但可尝试上方快捷键。游戏拦截按键时，请使用原生语言控件。本包不另设独立菜单。
-        安装前请保留已有同名文件；若有第三方语言包或同名补丁，请勿直接覆盖，先备份并确认兼容性。
         只包含本次已发现且可安全导出的译文，不代表整个游戏已全部翻译。尚未翻译、存在冲突或未被游戏标记为可翻译的文本可能继续显示原文。
         如游戏采用单独的来源语言层，包内包含保留其对白的回退翻译块。未译内容沿用该来源语言。不会打包完整游戏、媒体资源、存档、账号、设置、日志、缓存 JSON 或 rpyc。字体及其 OFL 许可放在 game/fonts/live_translator 下。
         附带的语言支持源码使用 GPL-3.0-only；完整许可与声明见 LANGUAGE-PACK-LICENSE.txt 和 LANGUAGE-PACK-NOTICE.txt。该许可不改变原游戏或字体的许可。
         SHA256SUMS.txt 列出除校验文件自身外每个包内文件的 SHA256。
 
-        Exit the game completely, then extract this ZIP into the root of an original game of the same version on another computer, merging its game directory.
-        Start the game and select the target language in the game's own settings language control. No floating main-menu entry is added. Ren'Py loads the translations and switches with Language(); no translator process, API, CLI server or maintainer account is needed. Games without a native selector or with an unrecognized custom selector can use the shortcut above. If the game intercepts it, use its native language control.
-        Preserve any existing files with the same names before installation. Back up and check compatibility with third-party language packs or other patches before replacing anything.
         This exports only discovered strings with safe, unambiguous translations. It is not a claim of full-game coverage. Missing, conflicting or non-translatable game text can remain in the original language.
         If the game uses a separate source-language layer, the package includes fallback translation blocks retaining its dialogue. Untranslated text uses that source language. No complete game, media assets, saves, accounts, settings, logs, cache JSON or compiled rpyc are included. The bundled font and its OFL license are under game/fonts/live_translator.
         Included language-support source uses GPL-3.0-only; see LANGUAGE-PACK-LICENSE.txt and LANGUAGE-PACK-NOTICE.txt. This does not change the original game's or font's license.

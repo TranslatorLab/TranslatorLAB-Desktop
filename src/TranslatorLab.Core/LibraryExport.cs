@@ -27,7 +27,7 @@ internal static class LibraryExport
                 cache.RecallCatalog(await scanner.ScanAsync(game, token).ConfigureAwait(false), source, target, token);
                 snapshot = cache.ExportSnapshot(folder, source, target, layer);
             }
-            return await new RenPyNativePackageService().ExportAsync(snapshot, target, output, true, token).ConfigureAwait(false);
+            return await new RenPyNativePackageService().ExportAsync(snapshot, target, output, true, token, gameExecutable: game.ExecutablePath).ConfigureAwait(false);
         }
         finally
         {

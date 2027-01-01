@@ -119,6 +119,20 @@ private sealed record PreviewBitmapMetrics(
             await CaptureDialogContentAsync(editor,directory,language+"-review.png");
         }
         finally { editor.Hide(); await editing; }
+        var delivery = RenPyDeliveryDialog("Sample-zh-CN.zip", 997, 1, 2,
+            new TranslationProgressSnapshot(1000,997,IsCatalogInitialized:true));
+        var deliveryOpen = delivery.ShowAsync();
+        try
+        {
+            await SettlePreviewLayoutAsync();
+            var info = ((StackPanel)((ScrollViewer)delivery.Content).Content).Children.OfType<TextBlock>().ToArray();
+            AssertPreview("delivery-steps-"+language, delivery.PrimaryButtonText == UiText("在文件夹中显示")
+                && info.Any(x=>x.Text.Contains("Install.exe") && x.Text.Contains("Ctrl + Shift + L"))
+                && info.Any(x=>x.Text == UiText("上次扫描仍有 {0:N0} 行未译。导出按原文去重，数量可能与进度不同。",3))
+                && info.Last().Text == "Sample-zh-CN.zip", "Instructions, scan gaps and recipient steps are visible.");
+            await CaptureDialogContentAsync(delivery, directory, language+"-delivery.png");
+        }
+        finally { delivery.Hide(); await deliveryOpen; }
         var dialog = CreateAboutDialog();
         var shown = dialog.ShowAsync();
         try

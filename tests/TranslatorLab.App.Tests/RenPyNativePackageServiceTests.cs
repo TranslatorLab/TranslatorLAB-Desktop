@@ -74,7 +74,18 @@ public sealed class RenPyNativePackageServiceTests
             Assert.Equal("Test "+target.Code+" [name]!",Assert.Single(review.Rows).Value);
             using var archive=ZipFile.OpenRead(output);
             var targetName=UiPacks.Choices.Single(pair=>HyLanguageCatalog.Normalize(pair.Tag)==target.Code).Label;
-            Assert.Contains(targetName,Read(archive,"README.txt"));
+            var instructions = Read(archive, "README.txt");
+            Assert.Contains(targetName, instructions);
+            var languageText = TranslatorLab.LanguagePackSetup.SetupText.For(target.Code);
+            Assert.Equal(target.Code, languageText[0]);
+            Assert.Equal(23, languageText.Length);
+            Assert.All(languageText, word => Assert.False(string.IsNullOrWhiteSpace(word)));
+            Assert.Contains("ZIP", languageText[7]);
+            Assert.Contains("Install.exe", languageText[8]);
+            Assert.Contains("Ctrl + Shift + L", languageText[9]);
+            Assert.StartsWith(targetName + "   ·   " + languageText[1], instructions);
+            Assert.Contains(languageText[9], instructions);
+            Assert.NotNull(archive.GetEntry("Installer-source/SetupText.cs"));
             var script=Read(archive,"game/zz_live_translator_language_"+store.LanguageName+".rpy");
             Assert.Contains("managed_languages.add(\""+store.LanguageName+"\")",script);
             Assert.Contains(System.Text.Json.JsonSerializer.Serialize(targetName)[1..^1],script);
@@ -396,12 +407,15 @@ public sealed class RenPyNativePackageServiceTests
 
         Assert.Equal(2, result.TranslatedStrings);
         Assert.Equal(1, result.ConflictingSources);
-        Assert.Equal(11, result.FileCount);
+        Assert.Equal(18, result.FileCount);
         Assert.Equal(Path.GetFullPath(output), result.Path);
         Assert.Equal(legacyBefore, File.ReadAllBytes(fixture.CachePath));
         Assert.True(File.Exists(Path.Combine(fixture.Store.ManagedDirectory, "strings.rpy")));
         using var archive = ZipFile.OpenRead(output);
-        Assert.Equal(11, archive.Entries.Count);
+        Assert.Equal(18, archive.Entries.Count);
+        Assert.NotNull(archive.GetEntry("Install.exe"));
+        Assert.NotNull(archive.GetEntry("Installer-source/Build.proj"));
+        Assert.Contains("Install.exe", Read(archive, "README.txt"));
         Assert.Equal(RenPyNativePackageService.StandaloneSwitch,Read(archive,"game/zz_translatorlab_switch.rpy"));
         Assert.Contains("Ctrl + Shift + L", Read(archive,"README.txt"));
         Assert.False(File.Exists(fixture.GameFile("zz_translatorlab_switch.rpy")));

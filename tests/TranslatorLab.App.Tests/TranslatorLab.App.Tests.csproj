@@ -23,6 +23,7 @@
 
   <ItemGroup>
     <Using Include="Xunit" />
+    <Compile Include="..\..\tools\LanguagePackSetup\PackInstaller.cs" Link="Setup\PackInstaller.cs" />
     <EmbeddedResource Include="Fixtures\RenPyLanguageMenu-v1.4.11.rpy" LogicalName="RenPyLanguageMenu.v1.4.11" />
     <EmbeddedResource Include="Fixtures\RenPyLanguageMenu-v1.4.12.rpy" LogicalName="RenPyLanguageMenu.v1.4.12" />
   </ItemGroup>

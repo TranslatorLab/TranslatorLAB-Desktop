@@ -176,8 +176,10 @@ public partial class MainWindow
                 count=await Task.Run(()=>CreatorExport.RunAsync(kind,input,zip,settings,id,provider,reports,stop.Token,previousPack:previous));
             }
             finally {done=true;progress.Hide();await shown;}
-            if(!_closingRequested && !_windowClosed)
-                await UpdateDialog(title,UiText("导出完成。请检查包内报告和未翻译内容。")+((kind is CreatorFormat.RenPyProject or CreatorFormat.RenPyDialogue or CreatorFormat.Twine)?"\n"+UiText("游戏中按 Ctrl + Shift + L，可在已安装的 TranslatorLAB 语言和原文之间切换。"):"")+"\n"+string.Format(UiText("已处理 {0:N0} 条"),count)+"\n"+zip).ShowAsync();
+            if(!_closingRequested && !_windowClosed && kind is CreatorFormat.RenPyProject or CreatorFormat.RenPyDialogue)
+                await ShowRenPyDeliveryAsync(zip, count);
+            else if(!_closingRequested && !_windowClosed)
+                await UpdateDialog(title,UiText("导出完成。请检查包内报告和未翻译内容。")+((kind == CreatorFormat.Twine)?"\n"+UiText("游戏中按 Ctrl + Shift + L，可在已安装的 TranslatorLAB 语言和原文之间切换。"):"")+"\n"+string.Format(UiText("已处理 {0:N0} 条"),count)+"\n"+zip).ShowAsync();
         }
         catch(OperationCanceledException) when(stop.IsCancellationRequested) {}
         catch(Exception ex)
