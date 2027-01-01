@@ -16,6 +16,31 @@ public sealed record TranslationGroupRow(string Glyph, string Label, string Deta
 
 internal static class TranslationGroupPresentation
 {
+    // These are positions in the currently active chapters. They can include
+    // repeated lines, so never add the preview to the project's unique total.
+    internal static string? GenerationHint(TranslationGroupsSnapshot? snapshot, string language)
+    {
+        if (snapshot is not { IsCatalogInitialized: true, ActiveChapters.Count: > 0 }) return null;
+        int count = 0, number = 0;
+        long verified = 0, pending = 0, processed = 0;
+        foreach (var chapter in snapshot.ActiveChapters)
+        {
+            if (chapter.TotalLines <= chapter.CompletedLines || chapter.CompletedLines < 0) continue;
+            number = chapter.Chapter;
+            count++;
+            verified += chapter.CompletedLines;
+            pending += chapter.TotalLines - chapter.CompletedLines;
+            // The worker also counts prepared rows that reuse another line.
+            processed += Math.Clamp(chapter.GeneratedLines, chapter.CompletedLines, chapter.TotalLines)
+                - chapter.CompletedLines;
+        }
+        if (count == 0) return null;
+        var scope = count == 1 ? Format(language, "第 {0:N0} 章", number)
+            : Format(language, "正在翻译 {0:N0} 章", count);
+        return scope + " · " + Format(language, "处理中 {0:N0} / {1:N0} 行（含复用） · 已有 {2:N0} 行 · 整章校验后保存",
+            processed, pending, verified);
+    }
+
     internal static IReadOnlyList<TranslationGroupRow> Summary(TranslationGroupsSnapshot snapshot, string language)
     {
         var result = new List<TranslationGroupRow>(6);

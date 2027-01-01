@@ -1060,6 +1060,8 @@ public partial class MainWindow : Window
         });
         SessionStateTextBlock.Text = _previewMode
             ? UiText("界面预览 · 示例记录")
+            : _uiState == RuntimeUiState.Idle && _runtime == null && AllOfflineActive && _queuedProject != null
+                ? QueueStatus
             : _runningProjectName is not null
                 ? state + " · " + _runningProjectName
                 : _selectedProject is not null ? state + " · " + _selectedProject.Title : UiText("先添加一个游戏项目");

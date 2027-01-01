@@ -135,6 +135,24 @@ private sealed record PreviewBitmapMetrics(
         finally { delivery.Hide(); await deliveryOpen; }
         await ConnectServiceAsync(_selectedProject!,"grok",CancellationToken.None,directory);
         await PreviewAllowanceAsync(directory,language);
+        var sampleGroups = TranslationGroupsSnapshot.Empty with
+        {
+            IsCatalogInitialized = true,
+            ActiveChapters = [new(346,478,223,298,false)]
+        };
+        var sampleProgress = new TranslationProgressSnapshot(34473,33838,11,92,0.12,true);
+        var offline = new OfflineProgressPresentation(true,false,false,635,true,false);
+        RenderTranslationProgress(sampleProgress,null,RuntimeUiState.Running,offline,groups:sampleGroups);
+        await SettlePreviewLayoutAsync();
+        var generation = TranslationGroupPresentation.GenerationHint(sampleGroups,language);
+        AssertPreview("generation-"+language, SessionHintTextBlock.Text == generation &&
+            SessionHintTextBlock.Text.Contains("75 / 255") && !SessionHintTextBlock.IsTextTrimmed &&
+            PrimaryCompletedValue.Text == UiText("已翻译 {0:N0} 行",33838),
+            "Chapter progress includes reuse while the main count remains verified only.");
+        await SavePreviewBitmapAsync(directory,language+"-generation.png",RootGrid,_=>{});
+        RenderTranslationProgress(sampleProgress,null,RuntimeUiState.Running,offline with { Enabled=false },groups:sampleGroups);
+        AssertPreview("generation-paused-"+language, SessionHintTextBlock.Text != generation &&
+            PrimaryProgressPhase.Text == UiText("离线已暂停"), "Pausing clears the chapter preview.");
         var serviceError=TranslatorLab.Adapters.ServiceFailure.Reply;
         RenderTranslationProgress(new(42,22,IsCatalogInitialized:true),null,RuntimeUiState.Idle,
             failure:new(20,0,[]){ServiceError=serviceError});

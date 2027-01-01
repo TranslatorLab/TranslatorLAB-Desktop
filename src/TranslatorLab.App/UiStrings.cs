@@ -1093,6 +1093,7 @@ internal static class UiStrings
         ["正在生成"] = ("正在產生譯文", "Generating"),
         ["翻译中"] = ("翻譯中", "Translating"),
         ["已校验 {0:N0} 行"] = ("已驗證 {0:N0} 行", "{0:N0} lines verified"),
+        ["处理中 {0:N0} / {1:N0} 行（含复用） · 已有 {2:N0} 行 · 整章校验后保存"] = ("處理中 {0:N0} / {1:N0} 行（含重用） · 已有 {2:N0} 行 · 整章驗證後儲存", "Processing {0:N0} / {1:N0} (incl. reuse) · {2:N0} verified · Saved after chapter checks"),
         ["生成进度含已载入的译文，整章校验通过后才计入分组。"] = ("產生進度含已載入的譯文，整章驗證通過後才計入分組。", "Generation includes loaded translations. Group totals update after validation."),
         ["上次翻译进度"] = ("上次翻譯進度", "Last session"),
         ["开始翻译后，这里会显示各组的完成数量和进度。"] = ("開始翻譯後，這裡會顯示各組的完成數量和進度。", "Start translating to see counts and progress for each group."),

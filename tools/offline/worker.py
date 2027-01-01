@@ -3,6 +3,7 @@
 No model hub, account, or external translation service is contacted at runtime.
 """
 import argparse
+from bisect import bisect_left
 import concurrent.futures
 import ctypes
 import http.client
@@ -876,8 +877,8 @@ class HyMt:
 
 
 
-# A chapter is one ordered model input. No model prompt is ever built from
-# fragments of different routes or from an arbitrary numeric slice of a chapter.
+# A chapter is one ordered job. Offline resumption can decode independent
+# holes bounded by known rows. Never mix routes or cut at arbitrary lengths.
 _CHAPTER_ID = re.compile(r'^([0-9]{3,6})[|\]｜]\s*(.+)$')
 _CHAPTER_TAG = re.compile(r'\[V[0-9]{3,7}\]')
 _CHAPTER_CONTROL = re.compile(r'[\x00-\x1f\x7f-\x9f\u2028\u2029]')
@@ -2739,8 +2740,26 @@ def _recover_dialogue(backend, send, event, target, source_language, texts, valu
     return result
 
 
+def _resume_spans(texts, indices):
+    # A long, partially translated chapter can contain hundreds of cached
+    # anchors. Use only gaps between real anchors, never numeric slices.
+    if (len(texts)<96 or len(indices)<12 or len(indices)*5>len(texts)*4
+            or sum(map(len,texts))<6000):
+        return []
+    spans=[]
+    for i in indices:
+        if not spans or spans[-1][1]!=i:
+            if len(spans)>=160:return []
+            spans.append((i,i+1))
+        else:
+            start,_=spans[-1]
+            if i-start>=64:return []
+            spans[-1]=(start,i+1)
+    return spans if len(spans)>=4 else []
+
+
 def translate_chapter(backend,texts,target,terms,event,report,stream=None,known=None,generated=None,
-                      source_language='auto'):
+                      source_language='auto',resume=None):
     # Two complete passes before bounded recovery of isolated lost clauses.
     if event.is_set():raise TranslationCancelled()
     source=chapter_request(texts,target,terms,known=known)
@@ -2811,9 +2830,11 @@ def translate_chapter(backend,texts,target,terms,event,report,stream=None,known=
     high_water=0
     def progress(done):
         nonlocal high_water
-        if report and high_water<done<len(missing):
-            high_water=done
-            report(done if kept else len(skip)+done)
+        if not report or not 0<done<len(missing):return
+        n=bisect_left(indices,done) if kept else done
+        if high_water<n<len(indices):
+            high_water=n
+            report(len(skip)+n)
     def parse_chapter(encoded):
         values,bad=chapter_rows(encoded,missing,target,source_language)
         if any((i in kept and v!='#') or (i not in kept and v=='#' and '#' not in missing[i])
@@ -2845,6 +2866,18 @@ def translate_chapter(backend,texts,target,terms,event,report,stream=None,known=
                 or source_language in ('auto','en') and repeated_dialogue_block(
                     missing,values,indices if skip and not kept else None)):
             raise ChapterRejection('CHAPTER_REPEAT')
+    if (resume and kept and not terms and not continued and source_language in ('auto','en')
+            and (spans:=_resume_spans(texts,indices))):
+        # Assemble the exact original positions before running the same
+        # whole-chapter checks. A gap is never published on its own.
+        answers=resume(spans, texts, len(skip))
+        if event.is_set():raise TranslationCancelled()
+        encoded='\n'.join('%03d|%s'%(i+1,'#' if i in skip else answers[i]) for i in range(len(texts)))
+        values,bad=parse_chapter(encoded)
+        check_alignment(values,None)
+        if bad or _carried_question(missing,values,range(len(texts))):
+            raise ValueError('CHAPTER_OUTPUT_REJECTED')
+        return [src if i in skip else values[i] for i,src in enumerate(texts)]
     best=None;repair=[]
     serial_limit=None
     prompt=None
@@ -3498,20 +3531,21 @@ class GameGroup:
             raise ValueError('INPUT_LIMIT')
         texts = job['texts']
         priority = self.live and index == 0
-        full = False
         if progress is None:
             progress = [0,0]
         # New clients opt in. Long retries can stream for minutes without
         # advancing the high-water row. Only a real nonempty delta can signal
         # generation, never elapsed time, a wait in the queue or an SSE ping.
         last = time.monotonic()
+        activity_lock = threading.Lock()
         def generated():
             nonlocal last
-            now = time.monotonic()
-            if now - last >= 15:
-                last = now
-                progress[1] += 1
-                self._send('generation', index, seq=progress[1])
+            with activity_lock:
+                now = time.monotonic()
+                if now - last >= 15:
+                    last = now
+                    progress[1] += 1
+                    self._send('generation', index, seq=progress[1])
         activity = {'generated':generated} if self.feed and self.activity and self.generation else {}
 
         def report(done):
@@ -3523,26 +3557,31 @@ class GameGroup:
                 if priority:
                     self.first_progress.set()
 
-        def stream(backend, prompt, count, event, callback):
-            nonlocal full
-            budget, available = self._reserve(prompt, count, full, priority)
-            if index < len(self.heads):
-                self.heads[index].set()
-            try:
-                return chapter_http(backend, prompt, count, event, callback, available,
-                                    self.first_sent.set if priority else None, self.scope,
-                                    1.0 if self.feed or len(self.jobs)>1 else 1.05, **activity)
-            except ValueError as exc:
-                full = (available,getattr(exc,'completed',0)) if str(exc)=='OUTPUT_LIMIT' else False
-                raise
-            finally:
-                with self.capacity:
-                    if priority and full:
-                        self.priority_waiting = True
-                    self.active -= 1
-                    self.reserved -= budget
-                    self.capacity.notify_all()
+        def make_stream():
+            full = False
+            def stream(backend, prompt, count, event, callback):
+                nonlocal full
+                budget, available = self._reserve(prompt, count, full, priority)
+                if index < len(self.heads):
+                    self.heads[index].set()
+                try:
+                    return chapter_http(backend, prompt, count, event, callback, available,
+                                        self.first_sent.set if priority else None, self.scope,
+                                        1.0 if self.feed or len(self.jobs)>1 else 1.05, **activity)
+                except ValueError as exc:
+                    full = (available,getattr(exc,'completed',0)) if str(exc)=='OUTPUT_LIMIT' else False
+                    raise
+                finally:
+                    with self.capacity:
+                        if priority and full:
+                            self.priority_waiting = True
+                        self.active -= 1
+                        self.reserved -= budget
+                        self.capacity.notify_all()
 
+            return stream
+
+        stream=make_stream()
         if job.get('contexts') is not None:
             if job.get('terms','') != '' or job.get('known') is not None:
                 raise ValueError('INPUT_LIMIT')
@@ -3557,8 +3596,45 @@ class GameGroup:
                     for value in values if value is not None or not isolate_ui):
                 raise ValueError('INVALID_OUTPUT')
             return values
+        def resume(spans, originals, done):
+            answers=list(originals)
+            # All decoders share this lane's normal KV, slot, priority and
+            # cancellation limits. A retry has its own output-length budget.
+            watermarks={}
+            def advance(span,n):
+                nonlocal done
+                with activity_lock:
+                    previous=watermarks.get(span,0)
+                    if n<=previous or self.event.is_set():return
+                    watermarks[span]=n
+                    done+=n-previous
+                    report(done)
+            def decode(span):
+                start,stop=span
+                if self.event.is_set():raise TranslationCancelled()
+                return translate_chapter(self.backend,originals[start:stop],self.target,'',
+                    self.event,lambda n:advance(span,n),make_stream(),source_language=self.source)
+            pending={}
+            try:
+                for span in sorted(spans,key=lambda x:x[0]-x[1]):
+                    if self.event.is_set():raise TranslationCancelled()
+                    pending[self.resume_pool.submit(decode,span)]=span
+                for task in concurrent.futures.as_completed(pending):
+                    start,stop=pending[task]
+                    result=task.result()
+                    if len(result)!=stop-start:raise ValueError('CHAPTER_ALIGNMENT')
+                    answers[start:stop]=result
+                    advance((start,stop),len(result))
+            finally:
+                # Do not wait behind unrelated chapters for queued work
+                # that we have already successfully cancelled.
+                running=[task for task in pending if not task.cancel()]
+                if running:concurrent.futures.wait(running)
+            return answers
+        can_resume=not self.live and getattr(self,'resume_pool',None) is not None
         return translate_chapter(self.backend, texts, self.target, job.get('terms', ''),
-                                 self.event, report, stream, job.get('known'),source_language=self.source)
+                                 self.event, report, stream, job.get('known'),source_language=self.source,
+                                 resume=resume if can_resume else None)
 
     def _dispatch(self, index, job):
         if len(self.lanes)==1:
@@ -3664,7 +3740,10 @@ class GameGroup:
             # Some jobs can wait for an exclusive resize while short jobs
             # backfill idle capacity. Each server enforces its own slot cap.
             limit = max(len(self.jobs),self.feed.limit) if self.feed else len(self.jobs)
-            with concurrent.futures.ThreadPoolExecutor(max_workers=min(limit,sum(l.slots for l in self.lanes)*2)) as pool:
+            slots=sum(l.slots for l in self.lanes)
+            with concurrent.futures.ThreadPoolExecutor(max_workers=min(slots,24)) as gaps, \
+                    concurrent.futures.ThreadPoolExecutor(max_workers=min(limit,slots*2)) as pool:
+                for lane in self.lanes:lane.resume_pool=gaps
                 if self.feed:
                     # Executor exit drains accepted jobs before complete. Do
                     # not retain finished futures or historical chapter bodies.

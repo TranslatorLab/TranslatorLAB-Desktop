@@ -49,7 +49,8 @@ public partial class MainWindow
             var state = session.Progress;
             RenderTranslationProgress(session.Runtime.ProgressSnapshot,session.Runtime.ActivitySnapshot,
                 RuntimeUiState.Running,new(state.Enabled,state.IsScanning,state.PrioritizingLiveText,
-                    state.RemainingLines,true,state.IsFinished), state.Failure, _queuedRetry, state.FaultStage);
+                    state.RemainingLines,true,state.IsFinished), state.Failure, _queuedRetry, state.FaultStage,
+                session.Runtime.UsesApi || _manuallyPaused ? null : session.Runtime.TranslationGroups);
             return;
         }
         if (_runtime is { } runtime) RememberTranslationProgress(runtime);
@@ -61,7 +62,8 @@ public partial class MainWindow
             offline is null ? _startingOffline ? new(true, true, false, 0, true) : null
                 : new(offline.Enabled, offline.IsScanning, offline.PrioritizingLiveText,
                     offline.RemainingLines, _runtime!.SessionMode == TranslationSessionMode.OfflineOnly, offline.IsFinished),
-            remembered?.Failure, remembered?.Retried == true, remembered?.FaultStage);
+            remembered?.Failure, remembered?.Retried == true, remembered?.FaultStage,
+            _runtime is { UsesApi:false } && key == _progressOwnerKey ? remembered?.Groups : null);
     }
 
     private string DescribeOfflineFailure(OfflineFailureSummary failure)
@@ -95,7 +97,7 @@ public partial class MainWindow
 
     private void RenderTranslationProgress(TranslationProgressSnapshot? progress, TranslationRuntimeActivitySnapshot? activity,
         RuntimeUiState state, OfflineProgressPresentation? offline = null, OfflineFailureSummary? failure = null,
-        bool retried = false, OfflineFaultStage? faultStage = null)
+        bool retried = false, OfflineFaultStage? faultStage = null, TranslationGroupsSnapshot? groups = null)
     {
         var known = progress?.IsCatalogInitialized == true;
         var total = progress?.TotalKnownLines ?? 0;
@@ -205,6 +207,16 @@ public partial class MainWindow
         var offlineHint = AllOfflineActive && _runtime == null ? QueueStatus
             : offline is not null && (offline.Enabled || offline.OfflineOnly)
             ? UiText(offline.Hint, Math.Max(0, offline.RemainingLines)) : null;
+        // The line count and speed above are verified only. Show generation
+        // separately even when the user has collapsed the chapter directory.
+        if (running && known && !languagePaused && healthSummary.Length == 0 &&
+            offline is { Enabled:true, IsScanning:false, IsFinished:false } &&
+            TranslationGroupPresentation.GenerationHint(groups, _effectiveUiLanguage) is { } preview)
+        {
+            SessionHintTextBlock.Text = preview;
+            ToolTipService.SetToolTip(SessionHintTextBlock, preview + "\n" + offlineHint + "\n" + normalHint);
+            return;
+        }
         SessionHintTextBlock.Text = languagePaused
             ? UiText("游戏文字桥需要更新。请保存进度后正常退出游戏，再开始翻译。")
             : healthSummary.Length > 0 ? healthSummary : offlineHint is not null ? offlineHint + " · " + normalHint : normalHint;

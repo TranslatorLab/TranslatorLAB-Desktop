@@ -36,6 +36,36 @@ public class TranslationGroupPresentationTests
     }
 
     [Fact]
+    public void GenerationHintCountsOnlyActiveOpenChaptersAndSeparatesVerifiedRows()
+    {
+        var active = Sample with { ActiveChapters = [new(346,478,223,298,false),new(9,14,14,14,true)] };
+        Assert.Equal("第 346 章 · 处理中 75 / 255 行（含复用） · 已有 223 行 · 整章校验后保存",
+            TranslationGroupPresentation.GenerationHint(active,"zh-Hans"));
+        Assert.Equal("第 346 章 · 處理中 75 / 255 行（含重用） · 已有 223 行 · 整章驗證後儲存",
+            TranslationGroupPresentation.GenerationHint(active,"zh-Hant"));
+        Assert.Equal("Chapter 346 · Processing 75 / 255 (incl. reuse) · 223 verified · Saved after chapter checks",
+            TranslationGroupPresentation.GenerationHint(active,"en"));
+        var parallel = Sample;
+        Assert.Equal("Active chapters · 2 · Processing 51 / 92 (incl. reuse) · 18 verified · Saved after chapter checks",
+            TranslationGroupPresentation.GenerationHint(parallel, "en"));
+        Assert.Equal("31,032 / 31,033 lines", TranslationGroupPresentation.Summary(parallel,"en")[4].Count);
+    }
+
+    [Fact]
+    public void GenerationHintTracksOnlyLiveWatermarksAndClearsOnCompletion()
+    {
+        string? Hint(int verified, int done) => TranslationGroupPresentation.GenerationHint(
+            Sample with { ActiveChapters = [new(3,10,verified,done,false)] }, "zh-Hans");
+        Assert.Contains("处理中 0 / 8 行（含复用）", Hint(2,0));
+        Assert.Contains("处理中 8 / 8 行（含复用）", Hint(2,10));
+        Assert.Contains("整章校验后保存", Hint(2,10));
+        Assert.Null(Hint(10,10));
+        Assert.Null(TranslationGroupPresentation.GenerationHint(Sample with { ActiveChapters = [] }, "en"));
+        Assert.Null(TranslationGroupPresentation.GenerationHint(Sample with { IsCatalogInitialized = false }, "en"));
+        Assert.Null(TranslationGroupPresentation.GenerationHint(null, "en"));
+    }
+
+    [Fact]
     public void OnlyActiveChaptersHaveProvisionalProgressAndStoppedViewsDropIt()
     {
         var rows = TranslationGroupPresentation.Chapters(Sample,"zh-Hans",false,false).ToArray();
