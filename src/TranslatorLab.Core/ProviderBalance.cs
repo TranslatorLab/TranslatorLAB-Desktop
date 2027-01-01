@@ -66,7 +66,13 @@ internal static class ProviderBalance
     internal static Task<string?> ReadAsync(string id, string key, CancellationToken token) =>
         ReadAsync(id, key, token, Client);
 
-    internal static async Task<string?> ReadAsync(string id, string key, CancellationToken token, HttpClient client)
+    internal static async Task<string?> ReadAsync(string id, string key, CancellationToken token, HttpClient client) =>
+        (await ReadAllowanceAsync(id,key,token,client).ConfigureAwait(false))?.Text;
+
+    internal static Task<OnlineAllowance?> ReadAllowanceAsync(string id, string key, CancellationToken token) =>
+        ReadAllowanceAsync(id,key,token,Client);
+
+    internal static async Task<OnlineAllowance?> ReadAllowanceAsync(string id, string key, CancellationToken token, HttpClient client)
     {
         token.ThrowIfCancellationRequested();
         if (id != "deepseek" || string.IsNullOrWhiteSpace(key) || key.Length > 4096 ||
@@ -100,7 +106,7 @@ internal static class ProviderBalance
                         CultureInfo.InvariantCulture,out decimal total)) return null;
                 values.Add(code+" "+total.ToString("0.00##########################",CultureInfo.InvariantCulture));
             }
-            return string.Join(" · ",values);
+            return new OnlineAllowance(string.Join(" · ",values),Array.Empty<AllowanceWindow>());
         }
         catch (Exception)
         {

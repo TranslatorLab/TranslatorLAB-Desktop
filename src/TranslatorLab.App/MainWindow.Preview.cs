@@ -134,6 +134,7 @@ private sealed record PreviewBitmapMetrics(
         }
         finally { delivery.Hide(); await deliveryOpen; }
         await ConnectServiceAsync(_selectedProject!,"grok",CancellationToken.None,directory);
+        await PreviewAllowanceAsync(directory,language);
         var serviceError=TranslatorLab.Adapters.ServiceFailure.Reply;
         RenderTranslationProgress(new(42,22,IsCatalogInitialized:true),null,RuntimeUiState.Idle,
             failure:new(20,0,[]){ServiceError=serviceError});

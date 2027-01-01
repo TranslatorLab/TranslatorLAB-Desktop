@@ -21,6 +21,19 @@ public sealed class ProviderBalanceTests
         { Content = new StringContent(json,Encoding.UTF8,"application/json") };
 
     [Fact]
+    public async Task MoneyHasNoPercentageAndUnsupportedServicesHaveNoAllowance()
+    {
+        var mock=new Mock(_=>Json("""{"balance_infos":[{"currency":"USD","total_balance":"0"},{"currency":"CNY","total_balance":"55.67"}]}"""));
+        using var client=new HttpClient(mock);
+        var quota=await ProviderBalance.ReadAllowanceAsync("deepseek",Fake,default,client);
+        Assert.NotNull(quota);
+        Assert.Equal("USD 0.00 · CNY 55.67",quota.Text);
+        Assert.Empty(quota.Windows);
+        Assert.Null(await ProviderBalance.ReadAllowanceAsync("custom",Fake,default,client));
+        Assert.Equal(1,mock.Requests);
+    }
+
+    [Fact]
     public void OfficialLinksOnly()
     {
         foreach(var (id,expected) in new Dictionary<string,string>

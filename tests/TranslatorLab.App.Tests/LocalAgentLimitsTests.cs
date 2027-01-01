@@ -11,6 +11,31 @@ public sealed class CodexLimitsTests
         new StringReader(Hello+response),new StringWriter(),default);
 
     [Fact]
+    public async Task ProgressUsesExactValuesBeforeRoundingTheDisplayText()
+    {
+        const string reply = """{"id":2,"result":{"rateLimitsByLimitId":{"codex":{"primary":{"usedPercent":10.1234,"windowDurationMins":300},"secondary":{"usedPercent":45,"windowDurationMins":10080}}}}}""";
+        var quota=await CodexLimits.ExchangeAllowanceAsync(new StringReader(Hello+reply),new StringWriter(),default);
+        Assert.NotNull(quota);
+        Assert.Equal("5h · 89.88% / 7d · 55%",quota.Text);
+        Assert.Equal(await Read(reply),quota.Text);
+        Assert.Collection(quota.Windows,
+            first=>Assert.Equal(new AllowanceWindow("5h",89.8766),first),
+            second=>Assert.Equal(new AllowanceWindow("7d",55),second));
+    }
+
+    [Fact]
+    public async Task ProgressDistinguishesAnEmptyWindowFromUnavailableInformation()
+    {
+        const string reply = """{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":100,"windowDurationMins":15},"secondary":{"usedPercent":0,"windowDurationMins":60}}}}""";
+        var quota=await CodexLimits.ExchangeAllowanceAsync(new StringReader(Hello+reply),new StringWriter(),default);
+        Assert.NotNull(quota);
+        Assert.Equal(new AllowanceWindow("15m",0),quota.Windows[0]);
+        Assert.Equal(new AllowanceWindow("1h",100),quota.Windows[1]);
+        const string missing = """{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":102,"windowDurationMins":15},"secondary":null}}}""";
+        Assert.Null(await CodexLimits.ExchangeAllowanceAsync(new StringReader(Hello+missing),new StringWriter(),default));
+    }
+
+    [Fact]
     public async Task UsesOnlyInitializationAndReadAndPrefersCodexBucket()
     {
         const string notice = """{"method":"account/rateLimits/updated","params":{}}""";

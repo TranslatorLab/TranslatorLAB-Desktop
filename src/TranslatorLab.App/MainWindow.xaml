@@ -369,6 +369,7 @@
                     <ProgressBar x:Name="PrimaryProgressBar" Grid.Row="1" Grid.ColumnSpan="2" Minimum="0" Maximum="100" Value="0" Height="6" CornerRadius="3" Foreground="{ThemeResource ProgressAccent}" Background="{ThemeResource WorkspaceStroke}" AutomationProperties.Name="机翻完成进度" />
                 </Grid>
                 
+                <Border x:Name="OnlineUsageHost" Visibility="Collapsed" />
                 <TextBlock x:Name="SessionHintTextBlock" Text="开始后显示翻译进度与平均速度。" FontSize="12"
                     Foreground="{ThemeResource WorkspaceMuted}" TextWrapping="Wrap" MaxLines="2" TextTrimming="CharacterEllipsis" />
             </StackPanel>

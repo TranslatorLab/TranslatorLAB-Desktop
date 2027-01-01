@@ -7,7 +7,7 @@ namespace TranslatorLab.Adapters;
 // retries, pauses, starting the game, and later pretranslation of that project.
 internal sealed class ProjectConnection(GameProject project, string id, string name,
     string model, int limit, ITextAdapter adapter, string? effort=null, bool fast=false,
-    string? sample=null, string? balance=null)
+    string? sample=null, OnlineAllowance? balance=null)
 {
     internal string Id { get; } = id;
     internal string Name { get; } = name;
@@ -16,12 +16,21 @@ internal sealed class ProjectConnection(GameProject project, string id, string n
     internal string? Effort { get; } = effort;
     internal bool Fast { get; } = fast;
     internal string? Sample { get; } = sample;
-    internal string? Balance { get; } = balance;
-    internal int Remaining => adapter switch
+    internal string? Balance => Usage.Value?.Text;
+    internal AllowanceStatus Usage {get;}=new(balance,RequestsLeft(adapter,limit));
+    internal bool SupportsUsage => Id is "deepseek" or "codex";
+    internal Task<OnlineAllowance?> ReadUsageAsync(CancellationToken token) => adapter switch
+    {
+        LocalAgentAdapter agent when Id=="codex" => agent.ReadAllowanceAsync(token),
+        ChatAdapter chat when Id=="deepseek" => chat.ReadAllowanceAsync(token),
+        _ => Task.FromResult<OnlineAllowance?>(null)
+    };
+    internal int Remaining => RequestsLeft(adapter,Limit);
+    private static int RequestsLeft(ITextAdapter adapter,int limit) => adapter switch
     {
         LocalAgentAdapter agent => agent.RemainingRequests,
         ChatAdapter chat => chat.RemainingRequests,
-        _ => Limit
+        _ => limit
     };
     internal ServiceFailure? Error => ServiceFailureInfo.For(adapter);
     internal string Label => string.IsNullOrEmpty(Model) ? Name : Name + " · " + Model;

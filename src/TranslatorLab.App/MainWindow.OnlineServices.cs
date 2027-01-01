@@ -40,7 +40,7 @@ public partial class MainWindow
     private string ConnectionResult(ProjectConnection current) =>
         (current.Sample==null ? "" : UiText("接入成功 · The door is open. → {0}",current.Sample)+"\n")+
         RequestStatus(current)+"\n"+(current.Balance!=null
-            ? UiText("试译时账户剩余 · {0}",current.Balance)
+            ? UiText("账户剩余 · {0}",current.Balance)+" · "+UsageTime(current)
             : UiText("未获取到账户额度，可在服务商处查看。"));
 
     private string EffortLabel(string level,string id) => UiText(level switch
@@ -66,6 +66,7 @@ public partial class MainWindow
         try
         {
             var current = CurrentOnline;
+            UpdateAllowanceStrip();
             var enabled = idle && CanUpdate && _selectedProject != null && !_removingProject && !_exportingLanguagePack;
             foreach(var box in new[]{QuickServiceChoice,SettingsServiceChoice})
             {
@@ -89,14 +90,19 @@ public partial class MainWindow
                 ApiSessionButton.Visibility=current == null ? Visibility.Collapsed : Visibility.Visible;
             QuickOnlineSettings.IsEnabled=ApiSessionButton.IsEnabled=enabled;
             if (current == null) return;
-            var detail=current.Label+"\n"+ConnectionResult(current)+"\n"+UiText("当前项目已选择在线翻译。开始翻译后会发送文本，可能产生费用。");
-            QuickOnlineInfo.Text=SettingsOnlineInfo.Text=detail;
-            QuickServiceLabel.Text=current.Name;
-            ModelDot.Fill=new SolidColorBrush(Windows.UI.Color.FromArgb(255,62,145,223));
-            AutomationProperties.SetName(QuickServiceButton,detail);
-            ToolTipService.SetToolTip(QuickServiceButton,detail);
+            RenderOnlineDetail(current);
         }
         finally { _syncingServices=false; }
+    }
+
+    private void RenderOnlineDetail(ProjectConnection current)
+    {
+        var detail=current.Label+"\n"+ConnectionResult(current)+"\n"+UiText("当前项目已选择在线翻译。开始翻译后会发送文本，可能产生费用。");
+        QuickOnlineInfo.Text=SettingsOnlineInfo.Text=detail;
+        QuickServiceLabel.Text=current.Name;
+        ModelDot.Fill=new SolidColorBrush(Windows.UI.Color.FromArgb(255,62,145,223));
+        AutomationProperties.SetName(QuickServiceButton,detail);
+        ToolTipService.SetToolTip(QuickServiceButton,detail);
     }
 
     private async void ServiceChoiceChanged(object sender,SelectionChangedEventArgs e)
@@ -270,7 +276,7 @@ public partial class MainWindow
                             secret.Password=secret.PlaceholderText="";
                             remember.IsChecked=false;
                             forget.Visibility=error.Visibility=Visibility.Collapsed;
-                            if(_online?.Id==id) _online=null;
+                            if(_online?.Id==id) { _online=_justConnected=null;UpdateAllowanceStrip(); }
                         }
                         catch { Error(UiText("无法删除密钥。")); }
                     };
@@ -365,8 +371,8 @@ public partial class MainWindow
                 var translated=await new ApiTranslationProvider(adapter).ProbeAsync(timeout.Token);
                 if(cancel.IsCancellationRequested)return false;
                 Error(UiText("接入成功 · The door is open. → {0}",translated)+"\n"+UiText("正在读取额度…"));
-                var balance=id=="codex" ? await CodexLimits.ReadAsync(executable!,cancel.Token)
-                    : await ProviderBalance.ReadAsync(id,key,cancel.Token);
+                var balance=id=="codex" ? await CodexLimits.ReadAllowanceAsync(executable!,cancel.Token)
+                    : await ProviderBalance.ReadAllowanceAsync(id,key,cancel.Token);
                 if(cancel.IsCancellationRequested)return false;
                 var tested=new ProjectConnection(project,id,name,Model(),count,adapter,level,quick,translated,balance);
                 Error(ConnectionResult(tested)+(tested.Remaining==0 ? "\n"+UiText("本次连接已用完，请提高上限后再试。"):""));

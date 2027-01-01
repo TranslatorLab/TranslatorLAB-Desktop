@@ -65,7 +65,11 @@ public partial class MainWindow
         }
     }
 
-    private void RuntimeUiTick(object? sender, object args) => FlushRuntimeUi();
+    private void RuntimeUiTick(object? sender, object args)
+    {
+        FlushRuntimeUi();
+        if(!_previewMode && !_closingRequested && !_windowClosed)UpdateAllowanceStrip();
+    }
 
     private void FlushRuntimeUi()
     {

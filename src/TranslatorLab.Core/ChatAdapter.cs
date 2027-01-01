@@ -30,6 +30,9 @@ public sealed class ChatAdapter : IGroupedTextAdapter
     internal bool EchoesKey(string value) => _key.Length>=8 && value.Contains(_key,StringComparison.Ordinal);
     private int _remaining;
     private readonly HttpClient _http;
+    internal Task<OnlineAllowance?> ReadAllowanceAsync(CancellationToken token) =>
+        _options?.Id=="deepseek" ? ProviderBalance.ReadAllowanceAsync("deepseek",_key,token) :
+            Task.FromResult<OnlineAllowance?>(null);
     private readonly ServiceOptions? _options;
     internal int RemainingRequests => Math.Max(0,Volatile.Read(ref _remaining));
     internal ChatAdapter(string baseUrl,string model,string key,int limit,ServiceOptions options)

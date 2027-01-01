@@ -10,7 +10,10 @@ namespace TranslatorLab.Adapters;
 // The signed CLI owns authentication. This client never starts a model turn.
 internal static class CodexLimits
 {
-    internal static async Task<string?> ReadAsync(string executable, CancellationToken token)
+    internal static async Task<string?> ReadAsync(string executable, CancellationToken token) =>
+        (await ReadAllowanceAsync(executable,token).ConfigureAwait(false))?.Text;
+
+    internal static async Task<OnlineAllowance?> ReadAllowanceAsync(string executable, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         DirectoryInfo? folder = null;
@@ -41,7 +44,7 @@ internal static class CodexLimits
             try
             {
                 var drain = child.StandardError.BaseStream.CopyToAsync(Stream.Null,ct);
-                var result = await ExchangeAsync(child.StandardOutput,child.StandardInput,ct).ConfigureAwait(false);
+                var result = await ExchangeAllowanceAsync(child.StandardOutput,child.StandardInput,ct).ConfigureAwait(false);
                 child.StandardInput.Close();
                 if (!child.HasExited)
                     await Task.WhenAny(child.WaitForExitAsync(ct), Task.Delay(750,ct)).ConfigureAwait(false);
@@ -88,7 +91,10 @@ internal static class CodexLimits
         return info;
     }
 
-    internal static async Task<string?> ExchangeAsync(TextReader reader,TextWriter writer,CancellationToken token)
+    internal static async Task<string?> ExchangeAsync(TextReader reader,TextWriter writer,CancellationToken token) =>
+        (await ExchangeAllowanceAsync(reader,writer,token).ConfigureAwait(false))?.Text;
+
+    internal static async Task<OnlineAllowance?> ExchangeAllowanceAsync(TextReader reader,TextWriter writer,CancellationToken token)
     {
         async Task Send(string json)
         {
@@ -125,7 +131,7 @@ internal static class CodexLimits
         catch(JsonException) { return null; }
     }
 
-    private static string? Format(JsonElement reply)
+    private static OnlineAllowance? Format(JsonElement reply)
     {
         JsonElement bucket;
         if(reply.TryGetProperty("rateLimitsByLimitId",out var byId) && byId.ValueKind==JsonValueKind.Object &&
@@ -134,7 +140,8 @@ internal static class CodexLimits
         if(bucket.ValueKind!=JsonValueKind.Object ||
             bucket.TryGetProperty("limitId",out var id) && id.ValueKind!=JsonValueKind.Null &&
             (id.ValueKind!=JsonValueKind.String || id.GetString()!="codex")) return null;
-        var windows=new List<string>();
+        var windows=new List<AllowanceWindow>(2);
+        var text=new List<string>(2);
         foreach(string key in new[]{"primary","secondary"})
         {
             if(!bucket.TryGetProperty(key,out var item) || item.ValueKind!=JsonValueKind.Object ||
@@ -143,9 +150,11 @@ internal static class CodexLimits
                 !item.TryGetProperty("windowDurationMins",out var duration) || duration.ValueKind!=JsonValueKind.Number ||
                 !duration.TryGetInt32(out var mins) || mins<=0) continue;
             var (value,unit)=mins%1440==0?(mins/1440,"d"):mins%60==0?(mins/60,"h"):(mins,"m");
-            windows.Add(value.ToString(CultureInfo.InvariantCulture)+unit+" · "+
-                (100m-percent).ToString("0.##",CultureInfo.InvariantCulture)+"%");
+            var label=value.ToString(CultureInfo.InvariantCulture)+unit;
+            var remaining=100m-percent;
+            windows.Add(new AllowanceWindow(label,(double)remaining));
+            text.Add(label+" · "+remaining.ToString("0.##",CultureInfo.InvariantCulture)+"%");
         }
-        return windows.Count==0?null:string.Join(" / ",windows);
+        return windows.Count==0?null:new OnlineAllowance(string.Join(" / ",text),windows.AsReadOnly());
     }
 }

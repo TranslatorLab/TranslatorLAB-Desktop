@@ -97,6 +97,7 @@ public partial class MainWindow : Window
         Closed += (_, _) =>
         {
             _windowClosed = true;
+            _usageStop?.Cancel();
             _inspectHy?.Cancel();
             CancelDlss5CapabilityCheck();
             DetachChapterOverlay();

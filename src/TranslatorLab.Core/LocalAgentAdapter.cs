@@ -27,6 +27,8 @@ internal sealed class LocalAgentAdapter : IGroupedTextAdapter
         "multi_agent_v2", "skill_mcp_dependency_install"
     ];
     private readonly string _executable;
+    internal Task<OnlineAllowance?> ReadAllowanceAsync(CancellationToken token) =>
+        CodexLimits.ReadAllowanceAsync(_executable,token);
     private readonly string _effort;
     private readonly bool _fast;
     private int _remaining;
