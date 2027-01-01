@@ -8,6 +8,7 @@ namespace TranslatorLab.App;
 public sealed record ComparisonRow(string Number, string Source, string Translation, string Status)
 {
     internal TranslationLineDetail? Original { get; init; }
+    public string? Feedback {get;init;}
     public string EditLabel { get; init; } = "";
     public Visibility EditVisibility => Original?.CanCorrect == true ? Visibility.Visible : Visibility.Collapsed;
     public override string ToString() => Number + " " + Status;
@@ -235,6 +236,12 @@ public partial class MainWindow
                         string.IsNullOrEmpty(line.Translation) ? "—" : line.Translation, status)
                     {
                         Original = line,
+                        Feedback = line.Status!=TranslationDetailStatus.Failed ? null :
+                            (_detailsKey!=null && _progressHistory.TryGetValue(_detailsKey,out var memory)
+                                ? memory.Failure?.ServiceError : null) is { } cause
+                                ? ServiceProblem(cause)
+                                : OnlineFor(_detailsProject)?.Error is { } active && _detailsRuntime!=null
+                                    ? ServiceProblem(active) : UiText("请查看运行记录，处理问题后重试。"),
                         EditLabel = UiText("校对译文")
                     };
                     if (index == _lines.Count) _lines.Add(row);

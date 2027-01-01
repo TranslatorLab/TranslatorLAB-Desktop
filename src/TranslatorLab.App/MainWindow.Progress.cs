@@ -32,6 +32,18 @@ public partial class MainWindow
     private void UpdateTranslationProgress(TranslationRuntimeActivitySnapshot? activity)
     {
         if (!_componentsReady || _windowClosed || PrimaryProgressLane is null || _previewMode) return;
+        if (_webStop != null && _webProgress != null)
+        {
+            RenderTranslationProgress(_webProgress, null, RuntimeUiState.Running);
+            return;
+        }
+        if (_runtime == null && _webLease is { } web)
+        {
+            var current = web.Progress;
+            RenderTranslationProgress(new(current.TotalLines, current.CompletedLines, IsCatalogInitialized:true),
+                null, RuntimeUiState.Running, new(current.Enabled,false,false,current.RemainingLines,true,current.IsFinished),current.Failure,false,current.FaultStage);
+            return;
+        }
         if (_runtime == null && _queuedSession is { OwnerStopping: false } session)
         {
             var state = session.Progress;
@@ -135,6 +147,17 @@ public partial class MainWindow
             ring.Visibility = animate ? Visibility.Visible : Visibility.Collapsed;
             icon.Visibility = animate ? Visibility.Collapsed : Visibility.Visible;
             icon.Glyph = stopped ? "\uE71A" : allDone ? "\uE73E" : failed ? "\uE7BA" : offlinePaused ? "\uE769" : waiting ? "\uE823" : "\uE768";
+            var cause = failure?.ServiceError ?? (running && failed ? VisibleOnline?.Error : null);
+            var hint = failed ? cause.HasValue ? ServiceProblem(cause.Value)
+                : failure!=null ? DescribeOfflineFailure(failure) : faultStage.HasValue
+                ? UiText(OfflineProgressPresentation.FaultLabel(faultStage))
+                : UiText("请查看运行记录，处理问题后重试。") : null;
+            if (hint!=null && VisibleOnline is { } online && cause.HasValue) hint+="\n"+RequestStatus(online);
+            foreach(var target in new FrameworkElement[]{PrimaryProgressStatus,icon,phase})
+            {
+                if(!Equals(ToolTipService.GetToolTip(target),hint)) ToolTipService.SetToolTip(target,hint);
+                AutomationProperties.SetHelpText(target,hint??"");
+            }
             completed = Math.Clamp(completed, 0, total);
             var ratio = known && total > 0 ? Math.Clamp(100d * completed / total, 0, 100) : 0;
             // Never round an unfinished lane up to 100%.
@@ -154,10 +177,19 @@ public partial class MainWindow
         }
         RenderLane(translated, primarySpeed, primaryProviders);
 
+        if(_justConnected!=null && (running || starting || !ReferenceEquals(CurrentOnline,_justConnected)))_justConnected=null;
+        if(_justConnected is { } recent && recent.Sample!=null)
+        {
+            SessionHintTextBlock.Text=UiText("接入成功 · The door is open. → {0}",recent.Sample)+" · "+RequestStatus(recent);
+            ToolTipService.SetToolTip(SessionHintTextBlock,ConnectionResult(recent));
+            return;
+        }
+
         if ((failure != null || faultStage.HasValue) && !languagePaused)
         {
             var issue = failure != null ? DescribeOfflineFailure(failure)
                 : UiText(OfflineProgressPresentation.FaultLabel(faultStage));
+            if(failure?.ServiceError is { } reason) issue=ServiceProblem(reason)+" · "+issue;
             SessionHintTextBlock.Text = (retried ? UiText("队列已重试一次") + " · " : "") + issue;
             ToolTipService.SetToolTip(SessionHintTextBlock, SessionHintTextBlock.Text);
             return;

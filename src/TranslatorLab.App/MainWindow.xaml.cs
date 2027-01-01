@@ -365,12 +365,14 @@ public partial class MainWindow : Window
                 CommitButtonText = UiText("添加游戏项目"),
             };
             picker.FileTypeFilter.Add(".exe");
+            picker.FileTypeFilter.Add(".html");
+            picker.FileTypeFilter.Add(".htm");
             var file = await picker.PickSingleFileAsync();
             if (file is not null
                 && !_windowClosed
                 && !_closingRequested)
             {
-                await AddProjectFromPathAsync(file.Path);
+                await AddProjectFromPathAsync(file.Path, checkVersion: !WebGameFiles.IsPage(file.Path));
             }
         }
         catch (OperationCanceledException)
@@ -694,6 +696,11 @@ public partial class MainWindow : Window
             return;
         }
 
+        if (_webStop != null)
+        {
+            _webStop.Cancel();
+            return;
+        }
         if (_chapterRetryTask is { } retry && (_retryRuntime == null || _retryRuntime == _runtime))
         {
             _chapterRetryCancellation?.Cancel();
@@ -964,6 +971,7 @@ public partial class MainWindow : Window
         SaveSettings();
         try
         {
+            if (_webTask is { } webTask) await webTask;
             if (_chapterRetryTask is { } retryTask) await retryTask;
             if (AllOfflineActive) await StopAllOfflineAsync();
             if (_dlss5InstallTask is { } install) await install;

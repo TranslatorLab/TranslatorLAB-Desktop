@@ -2,7 +2,7 @@
 
 ## [⬇ 下载 Windows 版 · Download for Windows](https://github.com/TranslatorLab/TranslatorLAB-Desktop/releases/latest/download/TranslatorLAB-Windows-x64.zip)
 
-**免费 · Windows 10 / 11 x64 · ZIP 811 MB · v1.4.174**　[备用下载页 · Releases](https://github.com/TranslatorLab/TranslatorLAB-Desktop/releases/latest)
+**免费 · Windows 10 / 11 x64 · ZIP 812 MB · v1.4.175**　[备用下载页 · Releases](https://github.com/TranslatorLab/TranslatorLAB-Desktop/releases/latest)
 
 **游戏没有中文？选项看不懂，不知道下一步该选什么？** 用 TranslatorLAB 边玩边翻译剧情对白、分支选项和部分菜单。支持 F95Zone（F95）和 Steam 上常见的 Ren’Py、RPG Maker MV/MZ 等引擎。下载本地模型后即可离线翻译。
 
@@ -59,15 +59,19 @@ Extract the ZIP, open **`TranslatorLAB/TranslatorLAB.exe`** and choose your lang
 
 ## 可选的画面增强 · Optional DLSS5 visual enhancement
 
-**[1.4.174 更新说明 · Release notes](RELEASE_NOTES_v1.4.174.md)**
+**[1.4.175 更新说明 · Release notes](RELEASE_NOTES_v1.4.175.md)**
+
+**本机网页游戏。** 完整解压后，从「添加游戏项目」选择可信游戏目录里的 index.html 或 .htm 入口，源语言选自动或英语。可离线预翻，或在独立网页窗口边玩边译。按 **Ctrl + Shift + L** 显示原文。独立存档与浏览器存档分开。画布、图片文字、外部服务、文件导入导出和依赖服务器的游戏可能无法使用。
+
+**Local HTML games.** Extract a trusted game and add its HTML entry page. Select Auto or English as the source. Pretranslate or play in the separate game window. **Ctrl + Shift + L** toggles translation. Saves are separate from browser saves. Canvas, text in images, external services, file transfers and server-dependent games may be unavailable.
 
 **安装独立 Ren’Py 语言包。** 向导和快速说明默认采用目标语言，向导也可从 38 种语言中切换。只使用可信来源的语言包。退出游戏，右键 ZIP 选择「全部解压」。打开 Install.exe，选择同版本游戏的启动程序并确认。正常启动游戏，在主菜单按 **Ctrl + Shift + L** 切换语言。已安装的不同内容不会被覆盖。没有安装器的旧包可将解压后的 game 目录内容合并到同版本游戏的 game 目录，遇到同名文件先停止。未译部分可能仍显示原文。
 
 **Install a standalone Ren’Py language pack.** Setup and quick instructions use the target language. The wizard supports 38 languages. Use trusted packs only. Close the game, right-click the ZIP and choose **Extract All**. Run Install.exe and select the matching game executable. Confirm, launch the game and press **Ctrl + Shift + L** at the main menu. For older packs without the installer, merge the contents of the extracted game folder into the original game folder. Stop if files conflict. Missing translations may remain in the original language.
 
-**选择翻译服务。** 选中游戏，打开底部模型菜单。默认使用本地 HY。也可以用本机 Codex CLI 登录，或填写 DeepSeek、豆包、Claude、Gemini、OpenAI 等服务的 API 密钥。选择「用于当前项目」后，在线预翻、启动游戏或重译会发送文本，可能产生费用。停止后可切换服务。「全部离线翻译」始终使用 HY。
+**选择翻译服务。** 选中游戏，打开底部模型菜单。默认使用本地 HY。也可以用本机 Codex CLI 登录，或填写 DeepSeek、豆包、Claude、Gemini、Grok、OpenAI 等服务的 API 密钥。选择「试译并接入」将发送一句固定样例，占用一次可能收费的请求。预设默认中度思考，快速模式可能额外计费。连接成功后，在线预翻、启动游戏或重译会发送文本，可能产生费用。停止后可切换服务。「全部离线翻译」始终使用 HY。
 
-**Choose a translation service.** Select a game and open the model menu. Local HY is the default. To translate online, sign in through Codex CLI or enter an API key for DeepSeek, Doubao, Claude, Gemini, OpenAI or a compatible service. Applying the service to this project lets pretranslation, live translation and retries send text to the provider. Charges may apply. Stop before switching. **Translate all offline** always uses HY.
+**Choose a translation service.** Select a game and open the model menu. Local HY is the default. To translate online, sign in through Codex CLI or enter an API key for DeepSeek, Doubao, Claude, Gemini, Grok, OpenAI or a compatible service. **Test and connect** sends one fixed sample and uses one potentially billable request. Presets request Medium reasoning. Fast mode may cost more. Applying the service to this project lets pretranslation, live translation and retries send text to the provider. Charges may apply. Stop before switching. **Translate all offline** always uses HY.
 
 更新日志底部可直接访问 Ko-fi。「更多游戏」会用默认浏览器打开 F95Zone 游戏列表。
 
@@ -242,7 +246,7 @@ The bridge suite also uses Node.js. Some historical probes skip when their optio
 
 ## Privacy and governance
 
-Ordinary launches use local translation. Online model downloads and update checks use the configured public hosts. An API session can send game text, including pretranslation, to a provider you choose and may cost money. API keys stay in memory unless you opt to save a preset key, encrypted for your Windows account. Custom keys are never saved. Codex CLI manages its own sign-in. Do not submit copyrighted game assets, saves or private logs.
+Ordinary launches use local translation. After a successful test, DeepSeek checks account credit and Codex asks the signed CLI for remaining usage limits. Other presets link to usage dashboards. Session request limits are separate from account credit. Online model downloads and update checks use the configured public hosts. An API session can send game text, including pretranslation, to a provider you choose and may cost money. API keys stay in memory unless you opt to save a preset key, encrypted for your Windows account. Custom keys are never saved. Codex CLI manages its own sign-in. Do not submit copyrighted game assets, saves or private logs.
 
 Contributions are reviewed by the maintainer. Donations fund maintenance and testing and are optional. No donation is required to report a bug or contribute code. No contributor payment is promised by opening a pull request.
 

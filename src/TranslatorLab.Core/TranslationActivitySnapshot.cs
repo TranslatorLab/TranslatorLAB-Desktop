@@ -67,6 +67,7 @@ internal sealed record OfflineChapterFailure
 internal sealed record OfflineFailureSummary(int RemainingLines, int FailedChapters,
     IReadOnlyList<OfflineChapterFailure> Chapters)
 {
+    [JsonIgnore] internal TranslatorLab.Adapters.ServiceFailure? ServiceError {get;init;}
     // Only the closed categories from the final cache pass are exported.
     // Unknown provider or plugin labels can contain original text.
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

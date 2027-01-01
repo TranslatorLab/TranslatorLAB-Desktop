@@ -27,13 +27,18 @@ public sealed class ChatAdapter : IGroupedTextAdapter
     public Uri Endpoint { get; }
     public string Model { get; }
     private readonly string _key;
+    internal bool EchoesKey(string value) => _key.Length>=8 && value.Contains(_key,StringComparison.Ordinal);
     private int _remaining;
     private readonly HttpClient _http;
+    private readonly ServiceOptions? _options;
+    internal int RemainingRequests => Math.Max(0,Volatile.Read(ref _remaining));
+    internal ChatAdapter(string baseUrl,string model,string key,int limit,ServiceOptions options)
+        : this(baseUrl,model,key,limit,Http,options) {}
 
     public ChatAdapter(string baseUrl,string model,string key,int limit)
         : this(baseUrl,model,key,limit,Http) {}
 
-    internal ChatAdapter(string baseUrl,string model,string key,int limit,HttpClient http)
+    internal ChatAdapter(string baseUrl,string model,string key,int limit,HttpClient http,ServiceOptions? options=null)
     {
         if(!Uri.TryCreate(baseUrl.TrimEnd('/')+"/",UriKind.Absolute,out var uri) ||
             !string.IsNullOrEmpty(uri.UserInfo) || uri.Query!="" || uri.Fragment!="" ||
@@ -41,7 +46,9 @@ public sealed class ChatAdapter : IGroupedTextAdapter
             model.Length is 0 or >160 || model.Any(char.IsControl) || key.Any(char.IsControl) ||
             key.Length>4096 || limit is <1 or >10000)
             throw new ArgumentException("Invalid endpoint, model or request limit.");
-        Endpoint=new Uri(uri,"chat/completions");
+        options?.Validate(baseUrl,model);
+        _options=options;
+        Endpoint=new Uri(uri,options?.Messages==true ? "messages" : "chat/completions");
         Model=model;
         _key=key;
         _remaining=limit;
@@ -76,16 +83,41 @@ public sealed class ChatAdapter : IGroupedTextAdapter
         if(Interlocked.Decrement(ref _remaining)<0)throw new InvalidOperationException("API request limit reached.");
         var instruction=Instruction(from,to,grouped);
         using var request=new HttpRequestMessage(HttpMethod.Post,Endpoint);
-        request.Content=new StringContent(JsonSerializer.Serialize(new{
-            model=Model,stream=false,messages=new[]{new{role="system",content=instruction},new{role="user",content=text}}
-        }),Encoding.UTF8,"application/json");
-        if(_key.Length!=0)request.Headers.Authorization=new AuthenticationHeaderValue("Bearer",_key);
+        var body=new Dictionary<string,object> { ["model"]=Model,["stream"]=false };
+        if(_options?.Messages==true)
+        {
+            request.Headers.Add("anthropic-version","2023-06-01");
+            request.Headers.Add("x-api-key",_key);
+            body["max_tokens"]=grouped?16384:8192;
+            body["system"]=instruction;
+            body["messages"]=new[]{new{role="user",content=text}};
+        }
+        else
+        {
+            if(_key.Length!=0)request.Headers.Authorization=new AuthenticationHeaderValue("Bearer",_key);
+            body["messages"]=new[]{new{role="system",content=instruction},new{role="user",content=text}};
+        }
+        _options?.Apply(body);
+        request.Content=new StringContent(JsonSerializer.Serialize(body),Encoding.UTF8,"application/json");
         try
         {
             using var response=await _http.SendAsync(request,token).ConfigureAwait(false);
             if(!response.IsSuccessStatusCode)
             {
                 var status=(int)response.StatusCode;
+                if(status==429)
+                {
+                    try
+                    {
+                        using var errorJson=JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync(token).ConfigureAwait(false));
+                        if(errorJson.RootElement is {ValueKind:JsonValueKind.Object} root &&
+                            root.TryGetProperty("error",out var info) && info.ValueKind==JsonValueKind.Object &&
+                            info.TryGetProperty("code",out var code) && code.ValueKind==JsonValueKind.String &&
+                            code.GetString()=="insufficient_quota")
+                            throw new InvalidDataException("API insufficient_quota");
+                    }
+                    catch(JsonException) { }
+                }
                 if(grouped && status is 400 or 413 or 422)
                 {
                     // Never forward raw response text: it can contain game text or echoed credentials.
@@ -97,14 +129,27 @@ public sealed class ChatAdapter : IGroupedTextAdapter
                 throw new InvalidDataException($"API HTTP {status}");
             }
             using var json=JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync(token).ConfigureAwait(false));
-            var choice=json.RootElement.GetProperty("choices")[0];
-            if(choice.TryGetProperty("finish_reason",out var reason) && reason.ValueKind!=JsonValueKind.Null && reason.GetString()!="stop")
-                throw new InvalidDataException(reason.GetString()=="length"
+            string? value;
+            if(_options?.Messages==true)
+            {
+                var reason=json.RootElement.GetProperty("stop_reason").GetString();
+                if(reason!="end_turn")throw new InvalidDataException(reason=="max_tokens"
                     ? "API output token limit reached. Incomplete response discarded."
                     : "API incomplete response discarded.");
-            var value=choice.GetProperty("message").GetProperty("content").GetString()?.Trim();
+                value=string.Concat(json.RootElement.GetProperty("content").EnumerateArray()
+                    .Where(x=>x.GetProperty("type").GetString()=="text").Select(x=>x.GetProperty("text").GetString())).Trim();
+            }
+            else
+            {
+                var choice=json.RootElement.GetProperty("choices")[0];
+                if(choice.TryGetProperty("finish_reason",out var reason) && reason.ValueKind!=JsonValueKind.Null && reason.GetString()!="stop")
+                    throw new InvalidDataException(reason.GetString()=="length"
+                        ? "API output token limit reached. Incomplete response discarded."
+                        : "API incomplete response discarded.");
+                value=choice.GetProperty("message").GetProperty("content").GetString()?.Trim();
+            }
             if(string.IsNullOrEmpty(value) || !grouped && value.Length>32000 || value.Contains('\0') ||
-                (_key.Length>=8 && value.Contains(_key,StringComparison.Ordinal)))
+                EchoesKey(value))
                 throw new InvalidDataException("API invalid translation.");
             return value;
         }
@@ -113,6 +158,8 @@ public sealed class ChatAdapter : IGroupedTextAdapter
         catch(HttpRequestException ex) when(ex.HttpRequestError==HttpRequestError.ConfigurationLimitExceeded)
         {throw new InvalidDataException("API response exceeded the HTTP size limit. No partial result.");}
         catch(InvalidDataException){throw;}
+        catch(Exception ex) when(ex is JsonException or KeyNotFoundException or IndexOutOfRangeException or InvalidOperationException)
+        {throw new InvalidDataException("API invalid response.");}
         catch(Exception){throw new InvalidOperationException("API connection or response failed.");}
     }
 }

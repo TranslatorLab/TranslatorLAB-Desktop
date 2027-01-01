@@ -25,6 +25,7 @@ internal static class ProjectEngineClassifier
     {
         try
         {
+            if (DrivePath(executablePath) && WebGameFiles.IsPage(executablePath)) return ProjectEngine.Html;
             if (!DrivePath(executablePath) ||
                 !string.Equals(Path.GetExtension(executablePath), ".exe", StringComparison.OrdinalIgnoreCase))
                 return ProjectEngine.Unknown;

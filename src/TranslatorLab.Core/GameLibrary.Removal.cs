@@ -40,6 +40,18 @@ internal sealed partial class GameLibrary
             try
             {
                 _leases.Add(LockIndex(_exe));
+                if (WebGameFiles.IsPage(_exe))
+                {
+                    // Hold the index lock while checking every language, including
+                    // writers which have not saved their first translation yet.
+                    foreach(var cache in WebCaches())
+                    {
+                        Guard(cache+".lock");
+                        _leases.Add(new FileStream(cache+".lock",FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None));
+                        if(File.Exists(cache)) _files.Add(cache);
+                    }
+                    return;
+                }
                 var binding = Lookup(_exe);
                 var key = Key(_exe);
                 var libraryId = binding?.Id ?? key;
@@ -76,6 +88,22 @@ internal sealed partial class GameLibrary
             {
                 Dispose();
                 throw;
+            }
+        }
+
+        private IEnumerable<string> WebCaches()
+        {
+            var folder=Path.Combine(Root,"WebGames",Key(_exe));
+            Guard(folder);
+            if(!Directory.Exists(folder))yield break;
+            var seen=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach(var path in Directory.EnumerateFiles(folder))
+            {
+                var name=Path.GetFileName(path);
+                if(!Regex.IsMatch(name,@"\Aen-[a-zA-Z0-9-]+\.json(?:\.lock)?\z"))continue;
+                var cache=name.EndsWith(".lock",StringComparison.Ordinal)?path[..^5]:path;
+                Guard(cache);
+                if(seen.Add(cache))yield return cache;
             }
         }
 
@@ -121,7 +149,8 @@ internal sealed partial class GameLibrary
             ObjectDisposedException.ThrowIf(_disposed, this);
             if (_completed) throw new InvalidOperationException("此操作已确认。");
             foreach (var data in _versions) CheckStopped(data);
-            if (!_files.Order().SequenceEqual(_versions.SelectMany(TranslationFiles).Order()))
+            var files=WebGameFiles.IsPage(_exe)?WebCaches().Where(File.Exists):_versions.SelectMany(TranslationFiles);
+            if (!_files.Order().SequenceEqual(files.Order()))
                 throw new IOException("译文文件已变化，请重新确认。");
             var targets = new List<string>(_files);
             foreach (var data in _versions)

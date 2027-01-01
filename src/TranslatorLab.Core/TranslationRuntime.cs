@@ -1283,7 +1283,8 @@ internal sealed partial class TranslationRuntime : IAsyncDisposable
             if (satisfied < ordered.Count)
                 reportFailure?.Invoke(new(ordered.Count - satisfied, unresolved.Count, unresolved.Values.Take(3).ToArray())
                 {
-                    RemainingByKind = remainingByKind
+                    RemainingByKind = remainingByKind,
+                    ServiceError = TranslatorLab.Adapters.ServiceFailureInfo.For(settings.SessionAdapter)
                 });
             if (satisfied == cached + translated && failed == ordered.Count - satisfied) return;
             int previous = Math.Min(cached, satisfied);

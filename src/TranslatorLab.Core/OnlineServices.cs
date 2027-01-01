@@ -20,6 +20,8 @@ internal static class OnlineServices
             "doubao-seed-2-2-turbo-261215", "https://ark.volcengine.com/region:cn-beijing/apiKey"),
         new("claude", "Claude", "https://api.anthropic.com/v1",
             "claude-haiku-5-5", "https://platform.claude.com/keys/api-keys"),
+        new("grok", "Grok · xAI", "https://api.x.ai/v1",
+            "grok-4.7", "https://console.x.ai/team/default/api-keys"),
         new("gemini", "Gemini", "https://generativelanguage.googleapis.com/v1beta/openai",
             "gemini-3.1-flash-lite", "https://aistudio.google.com/api-keys")
     ]);

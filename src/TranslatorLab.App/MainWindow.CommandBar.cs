@@ -75,7 +75,7 @@ public partial class MainWindow
             if (AllOfflineActive && _selectedProject is { } chosen)
             {
                 bool current = _queuedProject?.Id == chosen.Id;
-                bool starting = current && _queuedSession == null;
+                bool starting = current && _queuedSession == null && _webLease == null;
                 LaunchButton.IsEnabled = CanRequestProject(chosen,offline:false);
                 OfflineTranslationButton.IsEnabled = CanRequestProject(chosen,offline:true) && !starting;
                 OfflineTranslationLabel.Text = UiText(current ? (_manuallyPaused ? "恢复离线" : "暂停离线") : "优先离线翻译");
@@ -116,6 +116,16 @@ public partial class MainWindow
                 StopButton.IsEnabled = true;
                 AutomationProperties.SetName(StopButton, UiText("停止章节重译"));
                 ToolTipService.SetToolTip(StopButton, UiText("停止章节重译"));
+            }
+            if (_webStop != null)
+            {
+                LaunchButton.Visibility = Visibility.Collapsed;
+                StopButton.Visibility = Visibility.Visible;
+                StopButton.IsEnabled = !_webStop.IsCancellationRequested;
+                var close = UiText("关闭网页游戏并停止翻译");
+                AutomationProperties.SetName(StopButton,close);
+                ToolTipService.SetToolTip(StopButton,close);
+                OfflineTranslationButton.IsEnabled = false;
             }
             var compact = CommandBarContainer.ActualWidth > 0 && CommandBarContainer.ActualWidth < 680;
             QuickServiceLabel.MaxWidth = compact ? 90 : 200;

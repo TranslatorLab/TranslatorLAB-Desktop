@@ -133,6 +133,17 @@ private sealed record PreviewBitmapMetrics(
             await CaptureDialogContentAsync(delivery, directory, language+"-delivery.png");
         }
         finally { delivery.Hide(); await deliveryOpen; }
+        await ConnectServiceAsync(_selectedProject!,"grok",CancellationToken.None,directory);
+        var serviceError=TranslatorLab.Adapters.ServiceFailure.Reply;
+        RenderTranslationProgress(new(42,22,IsCatalogInitialized:true),null,RuntimeUiState.Idle,
+            failure:new(20,0,[]){ServiceError=serviceError});
+        AssertPreview("service-warning-"+language,PrimaryProgressIcon.Glyph=="\uE7BA" &&
+            Equals(ToolTipService.GetToolTip(PrimaryProgressIcon),ServiceProblem(serviceError)) &&
+            SessionHintTextBlock.Text.Contains(ServiceProblem(serviceError)),
+            "An ended job retains a localized, actionable warning on the icon and hint.");
+        RenderTranslationProgress(null,null,RuntimeUiState.Idle);
+        AssertPreview("service-clear-"+language,ToolTipService.GetToolTip(PrimaryProgressIcon)==null,
+            "A new project clears stale warning feedback.");
         var dialog = CreateAboutDialog();
         var shown = dialog.ShowAsync();
         try
@@ -146,10 +157,10 @@ private sealed record PreviewBitmapMetrics(
                 && MoreGamesButton.ActualWidth > 80 && MoreGamesButton.ActualHeight >= 28 &&
                 GamesListUri.Fragment == "#/cat=games/page=1/prefixes=7,18/noprefixes=22/sort=rating",
                 "Localized sidebar link with embedded image and preserved filters. No browser launch.");
-            AssertPreview("service-choice-"+language, SettingsServiceChoice.Items.Count==8 &&
-                QuickServiceChoice.Items.Count==8 && CurrentOnline == null &&
+            AssertPreview("service-choice-"+language, SettingsServiceChoice.Items.Count==9 &&
+                QuickServiceChoice.Items.Count==9 && QuickServiceChoice.Items.OfType<ComboBoxItem>().Any(i => i.Tag is "grok") && CurrentOnline == null &&
                 QuickServiceChoice.SelectedIndex==0 && SettingsServiceChoice.SelectedIndex==0,
-                "Both model menus start on local HY and include six online services plus a custom API.");
+                "Both model menus start on local HY and include seven online services plus a custom API.");
             var originalProject = _selectedProject!;
             try
             {

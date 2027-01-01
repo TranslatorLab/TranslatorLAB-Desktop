@@ -8,6 +8,18 @@ internal sealed class ApiTranslationProvider(ITextAdapter adapter) : ITranslatio
     ITranslationProviderCapacity,ITranslationProviderResultQuality
 {
     public string DisplayName=>"API";
+
+    internal async Task<string> ProbeAsync(CancellationToken token)
+    {
+        // Use the same grouped JSON and validation as pretranslation. No game
+        // files, glossary, selected lines or user configuration enter the probe.
+        var result=await SendGroupAsync(["The door is open."],"",new AppSettings
+        { SourceLanguage="en", TargetLanguage="zh-CN" },token,"ui",true).ConfigureAwait(false);
+        if(result[0].Length>80 || result[0].Any(char.IsControl) ||
+            !result[0].Any(c=>c is >= '\u3400' and <= '\u9fff'))
+            throw new InvalidDataException("API invalid translation.");
+        return result[0];
+    }
     public TranslationResultQuality DefaultResultQuality=>TranslationResultQuality.MachineDraft;
     public int MaximumBatchItems=>adapter is IGroupedTextAdapter ? int.MaxValue : 1;
     public long MaximumBatchUtf8Bytes=>adapter is IGroupedTextAdapter ? long.MaxValue : 12000;
@@ -46,6 +58,7 @@ internal sealed class ApiTranslationProvider(ITextAdapter adapter) : ITranslatio
                     offset=end;
                 }
             }
+            ServiceFailureInfo.Record(adapter,null);
             return results;
         }
         catch(OperationCanceledException) when(token.IsCancellationRequested){throw;}
@@ -57,7 +70,12 @@ internal sealed class ApiTranslationProvider(ITextAdapter adapter) : ITranslatio
     {
         // The non-streaming transport has no verified intermediate line count.
         // The coordinator owns progress before dispatch and after atomic validation.
-        try { return await SendGroupAsync(texts,terms,settings,token).ConfigureAwait(false); }
+        try
+        {
+            var translated=await SendGroupAsync(texts,terms,settings,token).ConfigureAwait(false);
+            ServiceFailureInfo.Record(adapter,null);
+            return translated;
+        }
         catch(OperationCanceledException) when(token.IsCancellationRequested){throw;}
         catch(Exception ex){throw RequestFailure(ex);}
     }
@@ -81,14 +99,14 @@ internal sealed class ApiTranslationProvider(ITextAdapter adapter) : ITranslatio
     }
 
     private async Task<string[]> SendGroupAsync(IReadOnlyList<string> texts,string terms,
-        AppSettings settings,CancellationToken token,string kind="story")
+        AppSettings settings,CancellationToken token,string kind="story",bool probe=false)
     {
         token.ThrowIfCancellationRequested();
         if (texts.Count==0) return [];
         if (texts.Any(t=>string.IsNullOrWhiteSpace(t) || t.Contains('\0')))
             throw new InvalidDataException("API invalid source line.");
         if (texts.Count==1 && (adapter is not IGroupedTextAdapter ||
-            (kind is "ui" or "story") && string.IsNullOrEmpty(terms) && texts[0].Length<=16000 && !Variables.IsMatch(texts[0])))
+            !probe && (kind is "ui" or "story") && string.IsNullOrEmpty(terms) && texts[0].Length<=16000 && !Variables.IsMatch(texts[0])))
         {
             var single=await adapter.TranslateAsync(texts[0],settings.SourceLanguage,settings.TargetLanguage,token).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
@@ -113,6 +131,8 @@ internal sealed class ApiTranslationProvider(ITextAdapter adapter) : ITranslatio
                 || !id.TryGetInt32(out var number) || number!=index+1
                 || !row.TryGetProperty("text",out var text) || text.ValueKind!=JsonValueKind.String)
                 throw new InvalidDataException($"API invalid row or line order at {index+1}. Entire translation discarded.");
+            if(adapter is ChatAdapter chat && chat.EchoesKey(text.GetString()!))
+                throw new InvalidDataException("API invalid response.");
             result[index]=ValidateLine(texts[index],text.GetString()!,settings.TargetLanguage,index+1);
             index++;
         }
@@ -132,9 +152,13 @@ internal sealed class ApiTranslationProvider(ITextAdapter adapter) : ITranslatio
 
     // Capacity errors would trigger recursive splitting in the regular queue.
     // A rejected or truncated API request must remain a single billable attempt.
-    private static TranslationProviderException RequestFailure(Exception ex) => new(
+    private TranslationProviderException RequestFailure(Exception ex)
+    {
+        ServiceFailureInfo.Record(adapter,ex);
+        return new(
         ex is InvalidDataException or InvalidOperationException && ex.Message.StartsWith("API ",StringComparison.Ordinal)
             ? ex.Message : ex is JsonException ? "API invalid JSON. Entire translation discarded." : "API translation failed.",
         false,"API_REQUEST",isConfigurationError:true,
         failureKind:TranslationProviderFailureKind.RequestRejected,providerIdentity:"API");
+    }
 }

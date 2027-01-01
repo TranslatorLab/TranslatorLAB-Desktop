@@ -21,15 +21,16 @@
     <PublishSingleFile>false</PublishSingleFile>
     <PublishTrimmed>false</PublishTrimmed>
     <PublishAot>false</PublishAot>
-    <Version>1.4.174</Version>
-    <AssemblyVersion>1.4.174.0</AssemblyVersion>
-    <FileVersion>1.4.174.0</FileVersion>
-    <InformationalVersion>1.4.174-project-workspace</InformationalVersion>
+    <Version>1.4.175</Version>
+    <AssemblyVersion>1.4.175.0</AssemblyVersion>
+    <FileVersion>1.4.175.0</FileVersion>
+    <InformationalVersion>1.4.175-project-workspace</InformationalVersion>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <UnityPluginBuildPath>$(MSBuildThisFileDirectory)..\TranslatorLab.UnityPlugin\bin\$(Configuration)\netstandard2.1\TranslatorLab.UnityPlugin.dll</UnityPluginBuildPath>
   </PropertyGroup>
 
   <ItemGroup>
+    <EmbeddedResource Include="..\..\bridge\web\web-bridge.js" LogicalName="TranslatorLab.WebBridge.js" />
     <EmbeddedResource Include="Assets\F95Zone.ico" LogicalName="TranslatorLab.F95Zone.ico" />
     <Content Include="Assets\Logo.png" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="..\TranslatorLab.Launcher\Logo.ico" Link="Assets\Logo.ico" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />

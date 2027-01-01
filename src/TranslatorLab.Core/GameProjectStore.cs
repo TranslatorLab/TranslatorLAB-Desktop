@@ -104,7 +104,9 @@ internal sealed class GameProjectStore
         {
             Id = Guid.NewGuid().ToString("N"),
             ExecutablePath = path,
-            DisplayName = Path.GetFileNameWithoutExtension(path),
+            DisplayName = WebGameFiles.IsPage(path) && Path.GetFileNameWithoutExtension(path).Equals("index", StringComparison.OrdinalIgnoreCase)
+                ? GameProjectTitle.FromWindow(Path.GetFileName(Path.GetDirectoryName(path))) ?? "HTML"
+                : Path.GetFileNameWithoutExtension(path),
             SourceLanguage = NormalizeLanguage(sourceLanguage, allowAuto: true),
             TargetLanguage = NormalizeLanguage(targetLanguage, allowAuto: false),
             LastOpened = opened,
@@ -341,10 +343,10 @@ internal sealed class GameProjectStore
             }
         }
 
-        if (!string.Equals(Path.GetExtension(path), ".exe", StringComparison.OrdinalIgnoreCase)
+        if ((!string.Equals(Path.GetExtension(path), ".exe", StringComparison.OrdinalIgnoreCase) && !WebGameFiles.IsPage(path))
             || string.IsNullOrWhiteSpace(Path.GetFileNameWithoutExtension(path)))
         {
-            throw new ArgumentException("游戏项目需要指向 EXE 文件。", nameof(executablePath));
+            throw new ArgumentException("请选择游戏 EXE 或 HTML 入口文件。", nameof(executablePath));
         }
 
         return path;

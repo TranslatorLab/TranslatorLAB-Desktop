@@ -22,6 +22,7 @@ public sealed class OnlineServicesTests : IDisposable
             ["deepseek"] = ("https://api.deepseek.com/chat/completions", "platform.deepseek.com"),
             ["ark"] = ("https://ark.cn-beijing.volces.com/api/v3/chat/completions", "ark.volcengine.com"),
             ["claude"] = ("https://api.anthropic.com/v1/chat/completions", "platform.claude.com"),
+            ["grok"] = ("https://api.x.ai/v1/chat/completions", "console.x.ai"),
             ["gemini"] = ("https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", "aistudio.google.com")
         };
         foreach (var service in OnlineServices.All)

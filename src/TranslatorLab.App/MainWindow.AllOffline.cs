@@ -34,10 +34,11 @@ public partial class MainWindow
         var filter = ListFilter;
         var visible = _visibleProjectItems.Count;
         var loading = filter.Engine.HasValue && IdentifyingEngines;
-        var canStart = !loading && !filter.LabelOnly && visible > 0;
+        var labelOnly = IsLabelOnly(filter);
+        var canStart = !loading && !labelOnly && visible > 0;
         AllOfflineButton.IsEnabled = !_closingRequested && !stopping && (AllOfflineActive || canStart);
         AllOfflineButtonText.Text = stopping ? UiText("正在停止…") : AllOfflineActive ? UiText("停止全部")
-            : filter.LabelOnly ? UiText("暂不支持离线翻译")
+            : labelOnly ? UiText("暂不支持离线翻译")
             : loading ? UiText("正在识别引擎…")
             : filter.Engine.HasValue ? UiText("离线翻译 {0} · {1}", EngineName(filter.Engine), visible)
             : filter.Scoped ? UiText("离线翻译筛选结果 · {0}", visible)
@@ -45,7 +46,7 @@ public partial class MainWindow
         AllOfflineIcon.Glyph = AllOfflineActive ? "\uE71A" : "\uE8B7";
         var hint = _queueOnline != null ? _queueOnline.Name + " · " + UiText("停止在线预翻")
             : AllOfflineActive ? UiText("停止全部离线翻译，保留已有译文。")
-            : filter.LabelOnly ? UiText("仅识别游戏引擎，当前不支持该引擎的离线翻译。")
+            : labelOnly ? UiText("仅识别游戏引擎，当前不支持该引擎的离线翻译。")
             : filter.Scoped ? UiText("仅翻译列表中的 {0} 个项目，启动后切换筛选不会改变队列。", visible)
             : UiText("依次扫描已添加的游戏，跳过已有译文，最后重试未完成项目一次。不会启动游戏。");
         AutomationProperties.SetName(AllOfflineButton, AllOfflineButtonText.Text);
@@ -73,8 +74,10 @@ public partial class MainWindow
         if (!CommitSelectedProjectSettings()) return;
         // Search and engine selection share a single snapshot with the visible list.
         var filter = ListFilter;
-        if (filter.LabelOnly || filter.Engine.HasValue && IdentifyingEngines) return;
+        if (IsLabelOnly(filter) || filter.Engine.HasValue && IdentifyingEngines) return;
         var projects = filter.Select(_projects, _projectEngines);
+        if (filter.Engine == ProjectEngine.Html)
+            projects = projects.Where(p => WebGameFiles.IsPage(p.ExecutablePath)).ToArray();
         if (projects.Length == 0) { UpdateStatus(UiText("没有匹配的项目")); return; }
         await StartQueueAsync(projects, manual: false, filtered: filter.Scoped);
     }
@@ -255,6 +258,17 @@ public partial class MainWindow
         if (reserve) Interlocked.Increment(ref _queueAcceleratorOwners);
         try
         {
+            if (WebGameFiles.IsPage(project.ExecutablePath))
+            {
+                var web = await Task.Run(() => WebGameTranslation.Open(settings, token), token);
+                try
+                {
+                    if (settings.SessionAdapter == null && web.Completed < web.Total)
+                        await PrepareHyModelAsync(((IProgress<string>)progress).Report,token,HyModels.Read(HyRoot));
+                    return new WebOfflineLease(this, project, web, reserved:reserve);
+                }
+                catch { await web.DisposeAsync(); throw; }
+            }
             if (_manualQueue && settings.SessionAdapter == null) await PrepareHyModelAsync(((IProgress<string>)progress).Report,token,HyModels.Read(HyRoot));
             var runtime = await Task.Run(() => TranslationRuntime.StartOfflineAsync(settings, progress, token), token);
             return new QueuedSession(this,project,runtime,reserved:reserve);

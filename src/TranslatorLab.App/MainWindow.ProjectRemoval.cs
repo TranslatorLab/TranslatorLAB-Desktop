@@ -16,7 +16,7 @@ public partial class MainWindow
 
     private void UpdateRemovalButton(GameProjectViewItem item)
     {
-        var busy = AllOfflineActive || item.Project.Id == _runningProjectId || item.Project.Id == _retryProjectId;
+        var busy = _webStop!=null || AllOfflineActive || item.Project.Id == _runningProjectId || item.Project.Id == _retryProjectId;
         item.UpdateRemoval(!_removingProject && !_previewMode && !_projectStoreBlocked && !busy,
             AllOfflineActive ? UiText("请先停止全部离线翻译。")
                 : UiText(busy ? "请先停止 {0} 的翻译" : "删除 {0} 的译文，无译文时移除项目", item.DisplayName));
@@ -27,7 +27,7 @@ public partial class MainWindow
         // Bind to the actual row, never the selected project: users can clear a
         // different game while keeping their selection and active session.
         if (sender is not Button { DataContext: GameProjectViewItem row } || !row.CanRemove
-            || _removingProject || _previewMode || _filePickerOpen || _exportingLanguagePack
+            || _webStop!=null || _removingProject || _previewMode || _filePickerOpen || _exportingLanguagePack
             || _windowClosed || _closingRequested || _projectStoreBlocked || _gameProjectStore == null)
             return;
         var project = _projects.FirstOrDefault(p => p.Id == row.Project.Id);

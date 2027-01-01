@@ -19,6 +19,8 @@ public partial class MainWindow
             || _exportingLanguagePack && _languagePackExportProjectId == project.Id
             || !_projects.Any(p=>p.Id == project.Id)) return false;
         if (_chapterRetryTask != null && _retryRuntime == null) return false;
+        if (WebGameFiles.IsPage(project.ExecutablePath) &&
+            (_uiState != RuntimeUiState.Idle || (!offline && AllOfflineActive))) return false;
         if (AllOfflineActive && _queueOnline != null && !_queueOnline.Matches(project)) return false;
         if (AllOfflineActive && !offline && OnlineFor(project) != null && _queueOnline == null) return false;
         if (offline && AllOfflineActive && _filteredQueue && !_queueIds.Contains(project.Id)) return false;
@@ -45,6 +47,15 @@ public partial class MainWindow
                 {
                     if (_queuedProject?.Id == selected.Id)
                     {
+                        if (_webLease is { } webLease)
+                        {
+                            _manuallyPaused = !_manuallyPaused;
+                            webLease.SetPaused(_manuallyPaused);
+                            AllOfflineSummary.Text = QueueStatus;
+                            SetProjectIndicator(selected.Id, _manuallyPaused ? ProjectIndicatorState.Paused : ProjectIndicatorState.Translating);
+                            SyncCommandBarSettings();
+                            return;
+                        }
                         if (_queuedSession is not { } current) return;
                         _pausePending = true;
                         bool pause = !_manuallyPaused;
@@ -89,6 +100,12 @@ public partial class MainWindow
                 await Task.Delay(100);
             if (!CanRequestProject(project,false) || _selectedProject?.Id != project.Id ||
                 !ReferenceEquals(requested, RequestedService(project))) return;
+            if (WebGameFiles.IsPage(project.ExecutablePath))
+            {
+                if (_selectedProject != null && CommitSelectedProjectSettings())
+                    await LaunchWebGameAsync(_selectedProject, requested);
+                return;
+            }
             if (_queuedProject?.Id == project.Id && _queuedSession is { } currentSession && _runtime == null)
             {
                 if (_runtimeGate.CurrentCount == 0 || _uiState != RuntimeUiState.Idle) return;
