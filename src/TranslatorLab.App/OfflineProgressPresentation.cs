@@ -6,6 +6,21 @@ internal sealed record OfflineProgressPresentation(bool Enabled, bool IsScanning
     // Counts may reach the total before the final cache flush has settled.
     internal bool CanShowCompletion => !OfflineOnly || Enabled && IsFinished;
 
+    // A manual queue can grow when another game is prioritized. Show only a
+    // category in the sidebar. The exception may contain a user's local path.
+    internal static string? SingleOpenFailureLabel(bool manual, int total, OfflineProjectResult[] results)
+    {
+        if (!manual || total != 1 || results is not [{ Outcome: OfflineProjectOutcome.Failed } result])
+            return null;
+        return result.FaultStage switch
+        {
+            OfflineFaultStage.Open => "无法打开游戏项目",
+            OfflineFaultStage.MissingGame or OfflineFaultStage.LiveOnly or OfflineFaultStage.UnityCrashHandler
+                => FaultLabel(result.FaultStage),
+            _ => null
+        };
+    }
+
     internal static string FaultLabel(OfflineFaultStage? stage) => stage switch
     {
         OfflineFaultStage.MissingGame => "找不到已登记的游戏文件，请检查项目路径",

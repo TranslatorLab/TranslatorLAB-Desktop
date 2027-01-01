@@ -286,6 +286,8 @@ internal static class UiStrings
         ["仅游戏内翻译 {0}"] = ("僅遊戲內翻譯 {0}", "In-game only {0}"),
         ["当前版本或语言仅支持游戏内翻译"] = ("目前版本或語言僅支援遊戲內翻譯", "Only in-game translation is available for this version or language."),
         ["选中的是 Unity 崩溃报告工具，请选择游戏主程序"] = ("選取的是 Unity 當機回報工具，請選取遊戲主程式", "Unity crash reporter selected. Choose the game executable."),
+        ["无法打开游戏项目"] = ("無法開啟遊戲專案", "Could not open the game project"),
+        ["点击查看详情"] = ("點選查看詳情", "Click for details"),
         ["离线文本扫描失败"] = ("離線文字掃描失敗", "Offline text scan failed"),
         ["离线翻译失败"] = ("離線翻譯失敗", "Offline translation failed"),
         ["离线译文保存失败"] = ("離線譯文儲存失敗", "Failed to save offline translations"),

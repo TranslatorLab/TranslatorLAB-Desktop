@@ -170,6 +170,9 @@ public partial class MainWindow
                 if (missing > 0) _allOfflineLabel += " · " + UiText("其中 {0} 个项目找不到游戏文件", missing);
                 var live = final.Count(r => r.FaultStage == OfflineFaultStage.LiveOnly);
                 if (live > 0) _allOfflineLabel += " · " + UiText("仅游戏内翻译 {0}", live);
+                if (!stopped && failure == null
+                    && OfflineProgressPresentation.SingleOpenFailureLabel(_manualQueue, _queueIds.Count, final) is { } reason)
+                    _allOfflineLabel = UiText(reason) + " · " + UiText("点击查看详情");
                 if (final.Any(r => r.Retry))
                     _allOfflineLabel += " · " + UiText("队列已重试一次");
                 if (failure != null) _allOfflineLabel += " · " + failure;

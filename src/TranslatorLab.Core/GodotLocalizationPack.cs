@@ -9,7 +9,8 @@ internal static class GodotLocalizationPack
     private const uint Magic=0x43504447;
     internal static Dictionary<string,byte[]> Read(string file,CancellationToken token)=>Read(file,token,out _);
 
-    internal static Dictionary<string,byte[]> Read(string file,CancellationToken token,out string[]? originals,GodotCompiledCatalog? compiled=null)
+    internal static Dictionary<string,byte[]> Read(string file,CancellationToken token,out string[]? originals,GodotCompiledCatalog? compiled=null,
+        string? csvResource=null)
     {
         token.ThrowIfCancellationRequested();
         if(File.GetAttributes(file).HasFlag(FileAttributes.ReparsePoint))
@@ -17,7 +18,7 @@ internal static class GodotLocalizationPack
         using var input=File.OpenRead(file);
         try
         {
-            var tables=Read(input,token,out originals,compiled:compiled);
+            var tables=Read(input,token,out originals,compiled:compiled,csvResource:csvResource);
             var dir=Path.GetDirectoryName(Path.GetFullPath(file))!;
             if(Path.Exists(Path.Combine(dir,"override.cfg")) || Path.Exists(Path.Combine(dir,"TranslatorLAB")))originals=null;
             return tables;
@@ -41,7 +42,8 @@ internal static class GodotLocalizationPack
         return paths==null ? null : check.Version;
     }
 
-    private static Dictionary<string,byte[]> Read(Stream input,CancellationToken token,out string[]? originals,LiveCheck? live=null,GodotCompiledCatalog? compiled=null)
+    private static Dictionary<string,byte[]> Read(Stream input,CancellationToken token,out string[]? originals,LiveCheck? live=null,GodotCompiledCatalog? compiled=null,
+        string? csvResource=null)
     {
         using var reader=new BinaryReader(input,Encoding.UTF8,true);
         long end=input.Length;
@@ -134,7 +136,10 @@ internal static class GodotLocalizationPack
                 input.Position=resume;
             }
             if(live!=null || !name.EndsWith(".csv",StringComparison.OrdinalIgnoreCase))continue;
-            if(!names.Add(name))throw new InvalidDataException("Ambiguous CSV resource.");
+            // The live adapter must match the exact resource used by the game.
+            // Editor imports retain their existing all-tables behavior.
+            if(csvResource!=null && resource!=csvResource)continue;
+            if(!names.Add(csvResource ?? name))throw new InvalidDataException("Ambiguous CSV resource.");
             if(flags!=0 || size==0)continue;
             if(tables.Count>=100 || size<0 || size>budget || relative<0 || relative>dataEnd-data-size)
                 throw new InvalidDataException("Invalid or oversized CSV resource.");
@@ -156,7 +161,7 @@ internal static class GodotLocalizationPack
             tables.Add(leaf,bytes);
         }
         if(collision)originals=null;
-        if(live==null && compiled==null && tables.Count==0)throw new InvalidDataException("No plain CSV found. Select a localization CSV from the editor.");
+        if(live==null && compiled==null && csvResource==null && tables.Count==0)throw new InvalidDataException("No plain CSV found. Select a localization CSV from the editor.");
         return tables;
     }
 }

@@ -70,6 +70,49 @@ public sealed class GodotLiveTests:IDisposable
         return File.ReadAllBytes(path);
     }
 
+    // Keep the test lightweight even on file systems without sparse files.
+    private sealed class LargeExport(byte[] header, long size) : MemoryStream(header)
+    {
+        public override long Length => size;
+    }
+
+    [Theory]
+    [InlineData(true, 2147483648L)]
+    [InlineData(true, 2295980448L)]
+    [InlineData(true, 4294967296L)]
+    [InlineData(false, 2295980448L)]
+    public void LargeEmbeddedPackOnlyNeedsThePlayerHeaders(bool player, long size)
+    {
+        Header(player);
+        var bytes = File.ReadAllBytes(exe);
+        BitConverter.GetBytes(unchecked((int)0x83000000u)).CopyTo(bytes, 128 + 24 + 240 + 16);
+        using var stream = new LargeExport(bytes, size);
+        Assert.Equal(player, GodotGameAdapter.HasPackSection(stream));
+        Assert.InRange(stream.Position, 1, bytes.Length);
+    }
+
+    [Theory]
+    [InlineData("content_local/text.csv")]
+    [InlineData("res://content_local/text.csv")]
+    public void LocalTextReadsOnlyTheVerifiedResource(string path)
+    {
+        Fixture(true, extra:path);
+        var tables = GodotLocalizationPack.Read(exe, default, out _, csvResource:"content_local/text.csv");
+        Assert.Equal(new byte[] { 1 }, tables["text.csv"]);
+    }
+
+    [Fact]
+    public void UnrelatedCsvCannotStandInForLocalText()
+    {
+        Fixture(true, extra:"res://examples/text.csv");
+        var game = GameDetector.Detect(exe);
+        Assert.False(GodotGameAdapter.UsesLocalText(exe));
+        Assert.Null(StaticAdapterCatalog.For(game, new AppSettings { SourceLanguage="auto", TargetLanguage="zh-CN" }, root.FullName));
+        var adapter = new StaticAdapterCatalog(GameEngineKind.Godot, "scope");
+        Assert.Throws<OfflineLiveOnlyException>(() => adapter.Read(game, default));
+        Assert.True(GodotLocalizationPack.Read(exe, default).ContainsKey("text.csv"));
+    }
+
     [Theory]
     [InlineData(false,4)]
     [InlineData(true,4)]

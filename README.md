@@ -2,7 +2,7 @@
 
 ## [⬇ 下载 Windows 版 · Download for Windows](https://github.com/TranslatorLab/TranslatorLAB-Desktop/releases/latest/download/TranslatorLAB-Windows-x64.zip)
 
-**免费 · Windows 10 / 11 x64 · ZIP 811 MB · v1.4.170**　[备用下载页 · Releases](https://github.com/TranslatorLab/TranslatorLAB-Desktop/releases/latest)
+**免费 · Windows 10 / 11 x64 · ZIP 811 MB · v1.4.171**　[备用下载页 · Releases](https://github.com/TranslatorLab/TranslatorLAB-Desktop/releases/latest)
 
 **游戏没有中文？选项看不懂，不知道下一步该选什么？** 用 TranslatorLAB 边玩边翻译剧情对白、分支选项和部分菜单。支持 F95Zone（F95）和 Steam 上常见的 Ren’Py、RPG Maker MV/MZ 等引擎。下载本地模型后即可离线翻译。
 
@@ -59,7 +59,11 @@ Extract the ZIP, open **`TranslatorLAB/TranslatorLAB.exe`** and choose your lang
 
 ## 可选的画面增强 · Optional DLSS5 visual enhancement
 
-**[1.4.170 更新说明 · Release notes](RELEASE_NOTES_v1.4.170.md)**
+**[1.4.171 更新说明 · Release notes](RELEASE_NOTES_v1.4.171.md)**
+
+**Godot 离线翻译。** 修复部分超过 2 GB 的游戏主程序无法读取的问题。Asmodeus’ Desire 0.1.2 可直接从已有项目开始离线翻译。使用 1.4.170 时，打开「帮助 → 检查更新」即可升级。
+
+**Godot offline translation.** Fixed project loading for Godot executables over 2 GB. Select the existing Asmodeus’ Desire 0.1.2 project to translate offline. From 1.4.170, use **Help → Check for updates**.
 
 **RPG Maker MV/MZ 翻译修复。** 改善画面上的事件标题、确认问句和咒语翻译，保留原有编号。长章漏句或跨行错位时，软件会重译相关行。翻译分组会区分单行失败和整章未写入。
 
@@ -129,7 +133,7 @@ When translation is stopped, open **Edit → DLSS5 visual enhancement → Instal
 
 **Upgrading from 1.4.169 or earlier?** [Download the one-time upgrader](https://github.com/TranslatorLab/TranslatorLAB-Desktop/releases/download/v1.4.170/TranslatorLAB-Upgrade-1.4.170.exe). Close TranslatorLAB and related games, then confirm your existing installation folder. Your library, translation history, models and settings stay in place. This step switches to the new signing key for future in-app updates. [Supported versions and verification](tools/Upgrade170/README.md)
 
-**检查后续更新** 打开「帮助 → 检查更新」。Getting an update? Open **Help → Check for updates**. [更新内容 · What's new](RELEASE_NOTES_v1.4.170.md)
+**检查后续更新** 打开「帮助 → 检查更新」。Getting an update? Open **Help → Check for updates**. [更新内容 · What's new](RELEASE_NOTES_v1.4.171.md)
 
 从 1.4.140 起，「帮助 → 检查更新」还能修复损坏的程序文件。下载中断后可以续传。 [Update and recovery guide](tools/RECOVERY.md)
 

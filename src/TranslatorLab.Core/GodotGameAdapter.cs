@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Reflection.PortableExecutable;
 using System.Security.Cryptography;
 using System.Text;
 
@@ -10,10 +11,24 @@ internal static class GodotGameAdapter
     internal const int BridgeRevision = 3;
     private const uint PackMagic = 0x43504447; // GDPC
 
+    private const string LocalTextProduct = "Asmodeus' Desire";
+
+    // Static CSV support is independent of the game's custom drawing API.
+    internal static bool UsesLocalText(string executable) =>
+        FileVersionInfo.GetVersionInfo(executable).ProductName == LocalTextProduct;
+
     internal static bool HasCustomParagraph(string executable)
     {
         var version=FileVersionInfo.GetVersionInfo(executable);
-        return version.ProductName=="Asmodeus' Desire" && version.ProductVersion=="0.1.0.1";
+        return version.ProductName == LocalTextProduct && version.ProductVersion is "0.1.0.1" or "0.1.2.0";
+    }
+
+    internal static bool HasPackSection(Stream executable)
+    {
+        // The appended PCK can take the file beyond Int32.MaxValue. Only
+        // inspect PE headers here. The PCK reader uses the full 64-bit stream.
+        var header = new PEHeaders(executable, (int)Math.Min(executable.Length, int.MaxValue));
+        return header.SectionHeaders.Any(section => section.Name == "pck");
     }
 
     internal static string? PackPath(string executable)
@@ -40,8 +55,7 @@ internal static class GodotGameAdapter
 
             // A matching filename alone cannot establish that this is a Godot player.
             using var stream=File.OpenRead(executable);
-            using var pe=new System.Reflection.PortableExecutable.PEReader(stream);
-            if(!pe.PEHeaders.SectionHeaders.Any(s=>s.Name=="pck") &&
+            if(!HasPackSection(stream) &&
                 FileVersionInfo.GetVersionInfo(executable).ProductName!="Godot Engine")return null;
             var version=GodotLocalizationPack.LiveVersion(pack);
             return version==null ? null : new GameInfo(GameEngineKind.Godot,executable,root,root,version);

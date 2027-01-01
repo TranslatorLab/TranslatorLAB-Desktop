@@ -104,6 +104,31 @@ public sealed class OfflineProjectQueueTests
     }
 
     [Fact]
+    public async Task SingleManualOpenFailureUsesLocalizedCategoryWithoutPrivateDetails()
+    {
+        const string path = @"C:\private\game.exe";
+        await Run(new(), (_, _) => throw new IOException(path), default, "game");
+        var result = _results[^1];
+        Assert.True(result.Retry);
+        Assert.Equal(path, result.Detail);
+        var label = OfflineProgressPresentation.SingleOpenFailureLabel(true, 1, [result]);
+        Assert.Equal("无法打开游戏项目", label);
+        Assert.Equal("無法開啟遊戲專案", UiStrings.Translate(label!, "zh-Hant"));
+        Assert.Equal("Could not open the game project", UiStrings.Translate(label!, "en"));
+        Assert.Equal("Click for details", UiStrings.Translate("点击查看详情", "en"));
+        Assert.Equal("點選查看詳情", UiStrings.Translate("点击查看详情", "zh-Hant"));
+        Assert.Null(OfflineProgressPresentation.SingleOpenFailureLabel(false, 1, [result]));
+        Assert.Null(OfflineProgressPresentation.SingleOpenFailureLabel(true, 2, [result]));
+        Assert.Null(OfflineProgressPresentation.SingleOpenFailureLabel(true, 1,
+            [result with { FaultStage = OfflineFaultStage.Translate }]));
+        Assert.Null(OfflineProgressPresentation.SingleOpenFailureLabel(true, 1,
+            [result with { Outcome = OfflineProjectOutcome.Stalled }]));
+        foreach (var stage in new[] { OfflineFaultStage.LiveOnly, OfflineFaultStage.MissingGame, OfflineFaultStage.UnityCrashHandler })
+            Assert.Equal(OfflineProgressPresentation.FaultLabel(stage),
+                OfflineProgressPresentation.SingleOpenFailureLabel(true, 1, [result with { FaultStage = stage }]));
+    }
+
+    [Fact]
     public async Task CachedSkippedAndOnlyProblemsRetriedOnceAfterOtherGames()
     {
         var order = new List<string>();

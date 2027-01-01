@@ -20,7 +20,7 @@ internal sealed record StaticAdapterCatalog(GameEngineKind Engine, string Contex
             || HyLanguageCatalog.Find(settings.TargetLanguage) is not { Code: not "en", GameTarget: true } target) return null;
         if (game.Engine == GameEngineKind.Godot)
         {
-            if (!GodotGameAdapter.HasCustomParagraph(game.ExecutablePath)) return null;
+            if (!GodotGameAdapter.UsesLocalText(game.ExecutablePath)) return null;
         }
         else if (game.Engine != GameEngineKind.UnityIl2Cpp
             || !Path.GetFileName(game.ExecutablePath).Equals("Mode [LIFE].exe", StringComparison.OrdinalIgnoreCase))
@@ -34,9 +34,13 @@ internal sealed record StaticAdapterCatalog(GameEngineKind Engine, string Contex
         token.ThrowIfCancellationRequested();
         IReadOnlyList<CatalogEntry> entries = [];
         if (Engine == GameEngineKind.Godot && game.Engine == Engine
-            && GodotGameAdapter.PackPath(game.ExecutablePath) is { } pack
-            && GodotLocalizationPack.Read(pack, token).TryGetValue("text.csv", out var table))
+            && GodotGameAdapter.PackPath(game.ExecutablePath) is { } pack)
+        {
+            var tables = GodotLocalizationPack.Read(pack, token, out _, csvResource: "content_local/text.csv");
+            if (!tables.TryGetValue("text.csv", out var table))
+                throw new OfflineLiveOnlyException("未找到兼容的 Godot 语言表，请使用游戏内实时翻译。");
             entries = CreatorCsv.ReadStaticGodot(table, Context, token, Target);
+        }
         else if (Engine == GameEngineKind.UnityIl2Cpp && game.Engine == Engine)
             entries = ReadModeLife(game.DataDirectory, token);
         token.ThrowIfCancellationRequested();
