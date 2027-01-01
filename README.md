@@ -2,7 +2,7 @@
 
 ## [⬇ 下载 Windows 版 · Download for Windows](https://github.com/TranslatorLab/TranslatorLAB-Desktop/releases/latest/download/TranslatorLAB-Windows-x64.zip)
 
-**免费 · Windows 10 / 11 x64 · ZIP 811 MB · v1.4.171**　[备用下载页 · Releases](https://github.com/TranslatorLab/TranslatorLAB-Desktop/releases/latest)
+**免费 · Windows 10 / 11 x64 · ZIP 811 MB · v1.4.172**　[备用下载页 · Releases](https://github.com/TranslatorLab/TranslatorLAB-Desktop/releases/latest)
 
 **游戏没有中文？选项看不懂，不知道下一步该选什么？** 用 TranslatorLAB 边玩边翻译剧情对白、分支选项和部分菜单。支持 F95Zone（F95）和 Steam 上常见的 Ren’Py、RPG Maker MV/MZ 等引擎。下载本地模型后即可离线翻译。
 
@@ -59,11 +59,11 @@ Extract the ZIP, open **`TranslatorLAB/TranslatorLAB.exe`** and choose your lang
 
 ## 可选的画面增强 · Optional DLSS5 visual enhancement
 
-**[1.4.171 更新说明 · Release notes](RELEASE_NOTES_v1.4.171.md)**
+**[1.4.172 更新说明 · Release notes](RELEASE_NOTES_v1.4.172.md)**
 
-**Godot 离线翻译。** 修复部分超过 2 GB 的游戏主程序无法读取的问题。Asmodeus’ Desire 0.1.2 可直接从已有项目开始离线翻译。使用 1.4.170 时，打开「帮助 → 检查更新」即可升级。
+**Godot 离线翻译。** Asmodeus’ Desire 0.1.2 新增商店、背包和技能树等离线文本，启动游戏时加载已有译文。升级后，请在原项目再运行一次「离线翻译」，完成后重新启动游戏。
 
-**Godot offline translation.** Fixed project loading for Godot executables over 2 GB. Select the existing Asmodeus’ Desire 0.1.2 project to translate offline. From 1.4.170, use **Help → Check for updates**.
+**Godot offline translation.** Asmodeus’ Desire 0.1.2 now loads saved translations at startup and includes more shop, inventory and skill tree text. Run **Offline translation** once more on the existing project and relaunch the game.
 
 **RPG Maker MV/MZ 翻译修复。** 改善画面上的事件标题、确认问句和咒语翻译，保留原有编号。长章漏句或跨行错位时，软件会重译相关行。翻译分组会区分单行失败和整章未写入。
 

@@ -10,7 +10,7 @@ internal static class GodotLocalizationPack
     internal static Dictionary<string,byte[]> Read(string file,CancellationToken token)=>Read(file,token,out _);
 
     internal static Dictionary<string,byte[]> Read(string file,CancellationToken token,out string[]? originals,GodotCompiledCatalog? compiled=null,
-        string? csvResource=null)
+        string? csvResource=null, GodotSupplementalText? supplemental=null)
     {
         token.ThrowIfCancellationRequested();
         if(File.GetAttributes(file).HasFlag(FileAttributes.ReparsePoint))
@@ -18,7 +18,7 @@ internal static class GodotLocalizationPack
         using var input=File.OpenRead(file);
         try
         {
-            var tables=Read(input,token,out originals,compiled:compiled,csvResource:csvResource);
+            var tables=Read(input,token,out originals,compiled:compiled,csvResource:csvResource,supplemental:supplemental);
             var dir=Path.GetDirectoryName(Path.GetFullPath(file))!;
             if(Path.Exists(Path.Combine(dir,"override.cfg")) || Path.Exists(Path.Combine(dir,"TranslatorLAB")))originals=null;
             return tables;
@@ -43,7 +43,7 @@ internal static class GodotLocalizationPack
     }
 
     private static Dictionary<string,byte[]> Read(Stream input,CancellationToken token,out string[]? originals,LiveCheck? live=null,GodotCompiledCatalog? compiled=null,
-        string? csvResource=null)
+        string? csvResource=null, GodotSupplementalText? supplemental=null)
     {
         using var reader=new BinaryReader(input,Encoding.UTF8,true);
         long end=input.Length;
@@ -123,6 +123,14 @@ internal static class GodotLocalizationPack
                     originals=CreatorGodot.OriginalPaths(reader.ReadBytes((int)size),live!=null);
                     input.Position=resume;
                 }
+            }
+            if(supplemental!=null && GodotSupplementalText.Supports(resource) && flags==0 &&
+                size>0 && size<=dataEnd-data && relative>=0 && relative<=dataEnd-data-size)
+            {
+                long resume=input.Position;
+                input.Position=data+relative;
+                supplemental.Read(input,size,token,resource);
+                input.Position=resume;
             }
             if(compiled!=null && GodotCompiledCatalog.Supports(name) && flags==0 && size>0)
             {

@@ -36,10 +36,16 @@ internal sealed record StaticAdapterCatalog(GameEngineKind Engine, string Contex
         if (Engine == GameEngineKind.Godot && game.Engine == Engine
             && GodotGameAdapter.PackPath(game.ExecutablePath) is { } pack)
         {
-            var tables = GodotLocalizationPack.Read(pack, token, out _, csvResource: "content_local/text.csv");
+            var supplemental = new GodotSupplementalText();
+            var tables = GodotLocalizationPack.Read(pack, token, out _, csvResource: "content_local/text.csv",
+                supplemental: supplemental);
             if (!tables.TryGetValue("text.csv", out var table))
                 throw new OfflineLiveOnlyException("未找到兼容的 Godot 语言表，请使用游戏内实时翻译。");
-            entries = CreatorCsv.ReadStaticGodot(table, Context, token, Target);
+            entries = CreatorCsv.ReadStaticGodot(table, Context, token, Target, supplemental.Messages);
+            if (supplemental.HasLogToggle && entries.Count > 0)
+                entries = [.. entries,
+                    new("ui", "Log  ▾", Context, GodotSupplementalText.BattleLog, "log.collapsed"),
+                    new("ui", "Log  ▴", Context, GodotSupplementalText.BattleLog, "log.expanded")];
         }
         else if (Engine == GameEngineKind.UnityIl2Cpp && game.Engine == Engine)
             entries = ReadModeLife(game.DataDirectory, token);
@@ -173,7 +179,7 @@ internal static partial class CreatorCsv
         RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
 
     internal static IReadOnlyList<CatalogEntry> ReadStaticGodot(byte[] bytes, string context, CancellationToken token,
-        string target = "zh-CN")
+        string target = "zh-CN", IReadOnlyDictionary<string, string>? supplemental = null)
     {
         token.ThrowIfCancellationRequested();
         var csv = Utf8.GetString(bytes.AsSpan(bytes.AsSpan().StartsWith(Encoding.UTF8.Preamble) ? 3 : 0));
@@ -186,13 +192,15 @@ internal static partial class CreatorCsv
         var ambiguous = new Ambiguity(rows, layout, token);
         var entries = new List<CatalogEntry>();
         var scenes = new Dictionary<string, int>(StringComparer.Ordinal);
+        var csvKeys = new HashSet<string>(StringComparer.Ordinal);
         foreach (var row in rows.Skip(1))
         {
             token.ThrowIfCancellationRequested();
             if (row.Fields.Length == 1 && row.Fields[0].Value == "") continue;
             if (row.Fields.Length != header.Length) throw new InvalidDataException("游戏语言表列数不一致。");
-            if (ambiguous.Contains(row.Fields)) continue;
             var key = row.Fields[layout.Key].Value;
+            csvKeys.Add(key);
+            if (ambiguous.Contains(row.Fields)) continue;
             var value = row.Fields[layout.From].Value;
             if (value.Length > 12000 || key.Length > 512) continue;
             // Match the Godot CSV importer's escaping, not CSV spelling.
@@ -200,7 +208,7 @@ internal static partial class CreatorCsv
             {
                 'n' => "\n", 'r' => "\r", 't' => "\t", _ => m.Value[1].ToString()
             }));
-            if (!StaticAdapterCatalog.Visible(text, 6000) || text.Contains('{') || text.Contains('}')) continue;
+            if (!GodotLaunchText.Translatable(text)) continue;
             var scene = StoryScene.Match(key);
             var source = scene.Success ? "text.csv#" + scene.Groups[1].Value : "text.csv#ui";
             if (scene.Success) scenes.TryAdd(source, scenes.Count + 1);
@@ -208,6 +216,16 @@ internal static partial class CreatorCsv
             {
                 StoryChapter = scenes.GetValueOrDefault(source), StorySequence = entries.Count + 1
             });
+        }
+        if (supplemental != null)
+        {
+            foreach (var (key, value) in supplemental)
+            {
+                token.ThrowIfCancellationRequested();
+                var text = TextIdentity.Canonicalize(value);
+                if (csvKeys.Contains(key) || !GodotLaunchText.Translatable(text)) continue;
+                entries.Add(new("ui", text, context, "data/sylva_tree.json", key) { StorySequence = entries.Count + 1 });
+            }
         }
         return entries;
     }

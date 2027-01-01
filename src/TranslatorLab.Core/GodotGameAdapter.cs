@@ -8,7 +8,7 @@ namespace TranslatorLab.App;
 /// <summary>Loads an autoload on a private copy of a self-contained Godot export.</summary>
 internal static class GodotGameAdapter
 {
-    internal const int BridgeRevision = 3;
+    internal const int BridgeRevision = 4;
     private const uint PackMagic = 0x43504447; // GDPC
 
     private const string LocalTextProduct = "Asmodeus' Desire";

@@ -921,7 +921,11 @@ internal sealed partial class TranslationRuntime : IAsyncDisposable
                 process = new GameLauncher().Launch(library.Launch, port, _settings, _cache.Path,
                     null,
                     _launchLanguagePlan?.RuntimeSourceLanguage,
-                    this._dlss5Session?.LaunchConfiguration, library.Source, _launchLanguagePlan?.Selection);
+                    this._dlss5Session?.LaunchConfiguration, library.Source, _launchLanguagePlan?.Selection,
+                    _coordinator.AdapterCatalog is { Engine: GameEngineKind.Godot } godot
+                        ? GodotLaunchText.Build(godot, _catalogEntries ?? [], _cache, _settings,
+                            _coordinator.ConfiguredResultQuality, cancellationToken)
+                        : null);
             }
             CompleteStartupStage();
             this.AttachedToExistingGame = existingGameProcess is not null;

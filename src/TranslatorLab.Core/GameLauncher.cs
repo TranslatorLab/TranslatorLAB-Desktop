@@ -6,10 +6,17 @@ namespace TranslatorLab.App;
 internal sealed class GameLauncher
 {
     public Process Launch(GameInfo game, int port, AppSettings settings, string cachePath, string? nativeLanguage = null,
-        string? sourceRenPyLanguage = null, Dlss5LaunchConfiguration? dlss5 = null, GameInfo? original = null, RenPyAutoLanguageInfo? selection = null)
+        string? sourceRenPyLanguage = null, Dlss5LaunchConfiguration? dlss5 = null, GameInfo? original = null, RenPyAutoLanguageInfo? selection = null,
+        GodotLaunchText? godotText = null)
     {
         GameLaunchPreflight.Validate(game);
         var startInfo = CreateStartInfo(game, port, settings, cachePath, nativeLanguage, sourceRenPyLanguage, dlss5, selection:selection);
+        if (game.Engine == GameEngineKind.Godot && startInfo.Environment.ContainsKey("EN_CN_LT_GODOT_PROFILE"))
+        {
+            // Always replace the snapshot, even on failed scans or a change of language.
+            GameLibrary.Atomic(Path.Combine(startInfo.WorkingDirectory, "live_translator_text.json"),
+                godotText ?? new GodotLaunchText(settings.TargetLanguage));
+        }
         RenPyDialogueCapture.Configure(startInfo,original ?? game);
         try
         {
