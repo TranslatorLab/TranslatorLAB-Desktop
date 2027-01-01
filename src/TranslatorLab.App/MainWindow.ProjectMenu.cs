@@ -21,15 +21,18 @@ public partial class MainWindow
         if (target.Current is not { } project) return;
 
         var menu = new MenuFlyout();
+        var service = RequestedService(project);
         MenuFlyoutItem ActionItem(string text, string glyph, bool offline)
         {
             var action = new MenuFlyoutItem
             {
-                Text = UiText(text), Icon = new FontIcon { Glyph = glyph },
+                Text = service == null ? UiText(text) : UiText(offline ? "在线预翻" : text) + " · " + service.Name,
+                Icon = new FontIcon { Glyph = glyph },
                 IsEnabled = !_previewMode && CanRequestMenuAction(project, offline)
             };
             action.Click += async (_, _) =>
             {
+                if (target.Current is not { } current || !ReferenceEquals(service, RequestedService(current))) return;
                 try { await target.RequestAsync(offline, CanRequestMenuAction, RequestProjectAsync); }
                 catch (OperationCanceledException) { }
                 catch (Exception ex)

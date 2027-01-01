@@ -87,21 +87,6 @@ public partial class MainWindow
         }
     }
 
-    private async void StartApiClicked(object sender,RoutedEventArgs args)
-    {
-        if(_previewMode || !CanUpdate || _preparingHy)return;
-        if(_selectedProject==null){UpdateStatus(UiText("先添加一个游戏项目"));return;}
-        var project=_selectedProject.Id;
-        try
-        {
-            var adapter=await AskApiAsync(_selectedProject.Title,false);
-            if(adapter==null || !CanUpdate || _selectedProject?.Id!=project)return;
-            SettingsOverlay.Visibility=Visibility.Collapsed;
-            await StartSessionAsync(false,adapter);
-        }
-        catch(Exception){if(!_windowClosed)UpdateStatus("API · "+UiText("请求失败"));}
-    }
-
     private async Task<ChatAdapter?> AskApiAsync(string title,bool creator)
     {
         var endpoint=new TextBox{Header="API Base URL",PlaceholderText="http://127.0.0.1:11434/v1",MaxLength=512};

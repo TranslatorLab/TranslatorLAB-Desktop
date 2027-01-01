@@ -45,6 +45,8 @@ public partial class MainWindow
             var launchHint = _runtime?.SessionMode == TranslationSessionMode.OfflineOnly
                 ? UiText("启动 {0} 并继续当前离线会话", _runningProjectName ?? "")
                 : UiText("开始当前项目翻译");
+            if (CurrentOnline is { } service && (!AllOfflineActive || _queueOnline != null))
+                launchHint += " · " + service.Name;
             ToolTipService.SetToolTip(LaunchButton, launchHint);
             AutomationProperties.SetName(LaunchButton, launchHint);
             OfflineTranslationButton.IsEnabled = commands.OfflineEnabled;
@@ -84,7 +86,8 @@ public partial class MainWindow
                 {
                     StopButton.Visibility = Visibility.Visible;
                     StopButton.IsEnabled = _allOfflineCancellation?.IsCancellationRequested == false;
-                    var name = UiText("停止全部离线翻译，保留已有译文。");
+                    var name = _queueOnline == null ? UiText("停止全部离线翻译，保留已有译文。")
+                        : UiText("停止在线预翻") + " · " + _queueOnline.Name;
                     AutomationProperties.SetName(StopButton,name);
                     ToolTipService.SetToolTip(StopButton,name);
                 }
@@ -94,6 +97,25 @@ public partial class MainWindow
             {
                 OfflineTranslationButton.IsEnabled = true;
                 OfflineTranslationLabel.Text = UiText("离线翻译");
+            }
+            if (CurrentOnline is { } online && (!AllOfflineActive || _queueOnline != null))
+            {
+                OfflineTranslationLabel.Text = _queueOnline == null ? UiText("在线预翻")
+                    : UiText(_manuallyPaused ? "恢复预翻" : "暂停预翻");
+                var hint = online.Name + " · " + UiText("使用在线服务预翻当前项目，无需启动游戏。");
+                ToolTipService.SetToolTip(OfflineTranslationButton,hint);
+                AutomationProperties.SetName(OfflineTranslationButton,OfflineTranslationLabel.Text + " · " + hint);
+                if (_runtime?.UsesApi == true && _queueOnline == null && _selectedProject is { } active)
+                    OfflineTranslationButton.IsEnabled = CanRequestProject(active, offline:true);
+            }
+            if (_chapterRetryTask != null && _retryRuntime == null && _uiState == RuntimeUiState.Idle && !AllOfflineActive)
+            {
+                LaunchButton.Visibility = Visibility.Collapsed;
+                OfflineTranslationButton.IsEnabled = false;
+                StopButton.Visibility = Visibility.Visible;
+                StopButton.IsEnabled = true;
+                AutomationProperties.SetName(StopButton, UiText("停止章节重译"));
+                ToolTipService.SetToolTip(StopButton, UiText("停止章节重译"));
             }
             var compact = CommandBarContainer.ActualWidth > 0 && CommandBarContainer.ActualWidth < 680;
             QuickServiceLabel.MaxWidth = compact ? 90 : 200;

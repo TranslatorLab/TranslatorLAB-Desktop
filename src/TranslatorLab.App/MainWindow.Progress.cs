@@ -96,7 +96,7 @@ public partial class MainWindow
         var starting = state == RuntimeUiState.Starting;
         var stopping = state is RuntimeUiState.Stopping or RuntimeUiState.Closing;
         var history = progress is not null;
-        PrimaryProgressLabel.Text = _runtime?.UsesApi==true?"API":UiText("HY 翻译");
+        PrimaryProgressLabel.Text = VisibleOnline?.Name ?? (_runtime?.UsesApi==true?"API":UiText("HY 翻译"));
         var translated = progress?.TranslatedLines ?? 0;
         var primarySpeed = progress?.AverageLinesPerSecond ?? 0;
         var primaryProviders = activity?.Providers.ToArray() ?? [];

@@ -147,10 +147,16 @@ public partial class MainWindow
 
     private async void NewsClicked(object sender,RoutedEventArgs args) => await CheckReleaseAsync(false,true);
 
-    private ScrollViewer NewsContent(ReleaseBulletin bulletin,string? hint=null)
+    private Grid NewsContent(ReleaseBulletin bulletin,string? hint=null)
     {
-        var body=new StackPanel {Spacing=18, MaxWidth=480};
-        if(hint!=null) body.Children.Add(new TextBlock{Text=hint,TextWrapping=TextWrapping.Wrap,Opacity=0.78});
+        // Give the hint and the support action their own rows. Only history scrolls.
+        var panel=new Grid {MaxWidth=480,MaxHeight=496};
+        panel.RowDefinitions.Add(new RowDefinition{Height=GridLength.Auto});
+        panel.RowDefinitions.Add(new RowDefinition{Height=new GridLength(1,GridUnitType.Star)});
+        panel.RowDefinitions.Add(new RowDefinition{Height=GridLength.Auto});
+        if(hint!=null) panel.Children.Add(new TextBlock{Text=hint,TextWrapping=TextWrapping.Wrap,
+            Opacity=0.78,Margin=new Thickness(0,0,0,12)});
+        var body=new StackPanel {Spacing=18,Margin=new Thickness(0,0,12,0)};
         bool first=true;
         foreach(var entry in bulletin.Recent())
         {
@@ -174,9 +180,40 @@ public partial class MainWindow
             body.Children.Add(section);
             first=false;
         }
-        body.Children.Add(new HyperlinkButton {Content=UiText("打开 Ko-fi 留言与赞助")+" ↗",NavigateUri=SupportPage});
-        return new ScrollViewer {Content=body,MaxHeight=Math.Clamp(RootGrid.ActualHeight-240,160,440),
-            HorizontalScrollMode=ScrollMode.Disabled,VerticalScrollBarVisibility=ScrollBarVisibility.Auto};
+        var history=new ScrollViewer {Content=body,IsTabStop=true,HorizontalScrollMode=ScrollMode.Disabled,
+            HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,VerticalScrollBarVisibility=ScrollBarVisibility.Auto};
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(history,UiText("更新公告"));
+        Grid.SetRow(history,1);
+        panel.Children.Add(history);
+
+        var divider=new Border{Height=1,Opacity=0.2,Background=LanguageSummaryTextBlock.Foreground,
+            VerticalAlignment=VerticalAlignment.Top,Margin=new Thickness(0,12,0,0)};
+        Grid.SetRow(divider,2);
+        panel.Children.Add(divider);
+        var label=UiText("打开 Ko-fi 留言与赞助");
+        var support=new HyperlinkButton
+        {
+            Content=new TextBlock{Text=label+" ↗",TextWrapping=TextWrapping.Wrap,TextAlignment=TextAlignment.Center},
+            NavigateUri=SupportPage,IsTabStop=true,HorizontalAlignment=HorizontalAlignment.Center,
+            Margin=new Thickness(0,18,0,0),Padding=new Thickness(12,6,12,6)
+        };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(support,label);
+        ToolTipService.SetToolTip(support,UiText("在浏览器中打开")+"  "+SupportPage.AbsoluteUri);
+        Grid.SetRow(support,2);
+        panel.Children.Add(support);
+        panel.Loaded+=(_,_)=>{
+            // Constrain the star row to WinUI's available content height, even after a resize.
+            // Do not let the dialog template scroll the entire panel and hide the link.
+            for(var parent=Microsoft.UI.Xaml.Media.VisualTreeHelper.GetParent(panel);parent!=null;
+                parent=Microsoft.UI.Xaml.Media.VisualTreeHelper.GetParent(parent))
+            {
+                if(parent is not ScrollViewer {Name:"ContentScrollViewer"} host) continue;
+                host.VerticalScrollMode=ScrollMode.Disabled;
+                host.VerticalScrollBarVisibility=ScrollBarVisibility.Disabled;
+                break;
+            }
+        };
+        return panel;
     }
 
     // Keep one small diagnostic per trigger, without URLs or error details.

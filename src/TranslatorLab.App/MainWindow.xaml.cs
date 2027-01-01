@@ -694,13 +694,26 @@ public partial class MainWindow : Window
             return;
         }
 
+        if (_chapterRetryTask is { } retry && (_retryRuntime == null || _retryRuntime == _runtime))
+        {
+            _chapterRetryCancellation?.Cancel();
+            if (_runtime == null && !AllOfflineActive && _startupTask == null)
+            {
+                await retry;
+                return;
+            }
+        }
         if (AllOfflineActive && _runtime == null && _startupTask == null)
         {
             await StopAllOfflineAsync();
             return;
         }
+        // Cancel the online queue before releasing a shared foreground lease.
+        var queueStop = _queueOnline != null && _runtime != null && _queuedSession?.Runtime == _runtime
+            ? StopAllOfflineAsync() : Task.CompletedTask;
         await StopRuntimeAsync(
             "后台翻译与文字桥已停止；已经运行的游戏不会被强制关闭，已载入译文仍可继续使用。");
+        await queueStop;
     }
 
     private void RuntimeStatusChanged(
@@ -1021,7 +1034,7 @@ public partial class MainWindow : Window
         LanguageSummaryTextBlock.Text = _runningLanguageSummary ?? (SelectedLabel(SourceLanguageComboBox, "英语")
                                         + " → "
                                         + SelectedLabel(TargetLanguageComboBox, "简体中文"));
-        TranslationModeSummaryTextBlock.Text = UiText("HY-MT3 · 本地翻译");
+        TranslationModeSummaryTextBlock.Text = VisibleOnline?.Label ?? UiText("HY-MT3 · 本地翻译");
         var state = UiText(_uiState switch
         {
             RuntimeUiState.Running when _liveAttachmentTask is not null => "正在连接游戏",

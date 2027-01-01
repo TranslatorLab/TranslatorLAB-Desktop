@@ -91,7 +91,7 @@ public partial class MainWindow
         bool idle=_uiState==RuntimeUiState.Idle && !_closingRequested && _setupCancellation==null && !_preparingHy;
         ModelChoices.IsEnabled=idle;
         ModelCatalogButton.IsEnabled=idle;
-        ApiSessionButton.IsEnabled=idle;
+        RenderServiceChoice(idle);
         TestOfflineButton.Content=UiText(idle && Candidate!=_activeHy?"试译并切换":action);
         TestOfflineButton.IsEnabled=idle || downloading;
         QuickModelAction.Content=UiText(action);

@@ -25,7 +25,7 @@ public partial class MainWindow
     private int _queueAcceleratorOwners;
     private string _allOfflineLabel = "";
     private string QueueStatus => _manuallyPaused && _allOfflineCancellation?.IsCancellationRequested == false
-        ? UiText("离线已暂停") + " · " + _allOfflineLabel : _allOfflineLabel;
+        ? UiText(_queueOnline == null ? "离线已暂停" : "预翻已暂停") + " · " + _allOfflineLabel : _allOfflineLabel;
 
     private void SyncAllOfflineButton()
     {
@@ -43,7 +43,8 @@ public partial class MainWindow
             : filter.Scoped ? UiText("离线翻译筛选结果 · {0}", visible)
             : UiText("全部离线翻译");
         AllOfflineIcon.Glyph = AllOfflineActive ? "\uE71A" : "\uE8B7";
-        var hint = AllOfflineActive ? UiText("停止全部离线翻译，保留已有译文。")
+        var hint = _queueOnline != null ? _queueOnline.Name + " · " + UiText("停止在线预翻")
+            : AllOfflineActive ? UiText("停止全部离线翻译，保留已有译文。")
             : filter.LabelOnly ? UiText("仅识别游戏引擎，当前不支持该引擎的离线翻译。")
             : filter.Scoped ? UiText("仅翻译列表中的 {0} 个项目，启动后切换筛选不会改变队列。", visible)
             : UiText("依次扫描已添加的游戏，跳过已有译文，最后重试未完成项目一次。不会启动游戏。");
@@ -81,6 +82,10 @@ public partial class MainWindow
     private async Task StartQueueAsync(GameProject[] projects, bool manual, bool filtered = false)
     {
         if (projects.Length == 0 || AllOfflineActive || _closingRequested || _windowClosed) return;
+        // A connected service is authorized for one project only. The
+        // bulk offline command never acquires a remote provider.
+        _queueOnline = TranslatorLab.Adapters.ProjectConnection.ForQueue(_online, manual, projects);
+        if (_queueOnline != null) filtered = true;
         _manualQueue = manual;
         _filteredQueue = filtered;
         _manuallyPaused = false;
@@ -124,6 +129,8 @@ public partial class MainWindow
             _offlineQueue = new OfflineProjectQueue
             {
                 RestrictToInitialProjects = _filteredQueue,
+                // A project-level restart can cause additional paid requests.
+                RetryUnfinished = _queueOnline == null,
                 PausedByUser = () => _manuallyPaused,
                 ActiveChapterRetry = project => string.Equals(_retryProjectId, project.Id,
                     StringComparison.OrdinalIgnoreCase) ? _chapterRetryTask : null,
@@ -151,6 +158,7 @@ public partial class MainWindow
             _allOfflineTask = null;
             stop.Dispose();
             _offlineQueue = null;
+            _queueOnline = null;
             _filteredQueue = false;
             _queueReport = null;
             _queuedProject = null;
@@ -205,7 +213,8 @@ public partial class MainWindow
 
     private void UpdateQueuedProjectLabel(GameProject project)
     {
-        _allOfflineLabel = UiText(_queuedRetry ? "重试 {0}/{1} · {2}" : "离线 {0}/{1} · {2}",
+        _allOfflineLabel = _queueOnline != null ? _queueOnline.Name + " · " + UiText("在线预翻") + " · " + project.Title
+            : UiText(_queuedRetry ? "重试 {0}/{1} · {2}" : "离线 {0}/{1} · {2}",
             _queuedNumber, _queuedTotal, project.Title);
         AllOfflineSummary.Text = QueueStatus;
     }
@@ -223,7 +232,7 @@ public partial class MainWindow
         token.ThrowIfCancellationRequested();
         if (_runningProjectId == project.Id && _runtime is { } foreground)
         {
-            if (foreground.UsesApi) throw new InvalidOperationException(UiText("需要处理"));
+            if (!foreground.UsesAdapter(_queueOnline?.AdapterFor(project))) throw new InvalidOperationException(UiText("需要处理"));
             return new QueuedSession(this,project,foreground,shared:true);
         }
         var settings = ReadSettings();
@@ -232,6 +241,8 @@ public partial class MainWindow
         settings.SourceLanguage = project.SourceLanguage;
         settings.TargetLanguage = project.TargetLanguage;
         settings.UseHyTranslation();
+        if (_queueOnline != null)
+            settings.SessionAdapter = _queueOnline.AdapterFor(project);
         if (_runtime is { CpuOnly: false } || _uiState is RuntimeUiState.Starting or RuntimeUiState.Stopping
             || _stopTask != null || Volatile.Read(ref _queueAcceleratorOwners) != 0)
             settings.OfflineTranslationDevice = "cpu";
@@ -240,11 +251,11 @@ public partial class MainWindow
             if (_queuedProject?.Id == project.Id && _runtime == null && !_closingRequested)
                 SessionHintTextBlock.Text = text;
         });
-        bool reserve = !string.Equals(settings.OfflineTranslationDevice, "cpu", StringComparison.OrdinalIgnoreCase);
+        bool reserve = settings.SessionAdapter == null && !string.Equals(settings.OfflineTranslationDevice, "cpu", StringComparison.OrdinalIgnoreCase);
         if (reserve) Interlocked.Increment(ref _queueAcceleratorOwners);
         try
         {
-            if (_manualQueue) await PrepareHyModelAsync(((IProgress<string>)progress).Report,token,HyModels.Read(HyRoot));
+            if (_manualQueue && settings.SessionAdapter == null) await PrepareHyModelAsync(((IProgress<string>)progress).Report,token,HyModels.Read(HyRoot));
             var runtime = await Task.Run(() => TranslationRuntime.StartOfflineAsync(settings, progress, token), token);
             return new QueuedSession(this,project,runtime,reserved:reserve);
         }

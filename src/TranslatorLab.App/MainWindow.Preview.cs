@@ -128,6 +128,39 @@ private sealed record PreviewBitmapMetrics(
             var link = body.Children.OfType<HyperlinkButton>().Single(x=>x.NavigateUri==SupportPage);
             _hyState=HyState.Downloading;_hyReceived=HyModelDownload.Bytes/2;_hySpeed=2.5;
             RenderHyStatus();
+            AssertPreview("more-games-"+language, MoreGamesIcon.Source != null && MoreGamesIconTile.ActualWidth >= 20 && MoreGamesLabel.Text == UiText("更多游戏")
+                && MoreGamesButton.ActualWidth > 80 && MoreGamesButton.ActualHeight >= 28 &&
+                GamesListUri.Fragment == "#/cat=games/page=1/prefixes=7,18/noprefixes=22/sort=rating",
+                "Localized sidebar link with embedded image and preserved filters. No browser launch.");
+            AssertPreview("service-choice-"+language, SettingsServiceChoice.Items.Count==8 &&
+                QuickServiceChoice.Items.Count==8 && CurrentOnline == null &&
+                QuickServiceChoice.SelectedIndex==0 && SettingsServiceChoice.SelectedIndex==0,
+                "Both model menus start on local HY and include six online services plus a custom API.");
+            var originalProject = _selectedProject!;
+            try
+            {
+                _online = new(originalProject, "deepseek", "DeepSeek", "preview", 20,
+                    new TranslatorLab.Adapters.ChatAdapter("http://127.0.0.1", "preview", "", 20));
+                SyncCommandBarSettings();
+                AssertPreview("service-online-"+language, QuickServiceLabel.Text == "DeepSeek" &&
+                    QuickServiceChoice.SelectedItem is ComboBoxItem { Tag: "deepseek" } &&
+                    SettingsServiceChoice.SelectedItem is ComboBoxItem { Tag: "deepseek" } &&
+                    QuickLocalOptions.Visibility == Visibility.Collapsed &&
+                    OfflineTranslationLabel.Text == UiText("在线预翻") && RequestedService(originalProject) == _online,
+                    "The selected project shows the service in both selectors and the command bar.");
+                _selectedProject = originalProject with { Id = "other-preview-project" };
+                SyncCommandBarSettings();
+                AssertPreview("service-other-"+language, QuickServiceChoice.SelectedIndex == 0 &&
+                    SettingsServiceChoice.SelectedIndex == 0 && CurrentOnline == null &&
+                    QuickLocalOptions.Visibility == Visibility.Visible && RequestedService(_selectedProject) == null,
+                    "Selecting another project restores local controls without sharing the adapter.");
+            }
+            finally
+            {
+                _online = null;
+                _selectedProject = originalProject;
+                SyncCommandBarSettings();
+            }
             AssertPreview("model-progress-"+language, ModelBar.Value==50 && QuickModelBar.Value==50 &&
                 QuickModelAction.Content.ToString()==UiText("暂停下载") && ModelStatus.Text.Contains("MB/s"), "Model progress and pause action");
             _hyState=HyState.Paused; RenderHyStatus();
@@ -137,17 +170,6 @@ private sealed record PreviewBitmapMetrics(
             _hyState=HyState.Ready; RenderHyStatus();
             AssertPreview("model-ready-"+language, ModelStatus.Text.Contains(DefaultHy) && ModelBar.Visibility==Visibility.Collapsed,"Verified model shown");
             _hyState=HyState.Missing;RenderHyStatus();
-            var feed=new ReleaseBulletin("preview",1,2,"1.4.84","preview",new())
-            {
-                History=[new("1.4.83","2026-12-17",new(){["en"]=["previous"]}),
-                         new("1.4.84","2026-12-17",new(){[language]=[language]})]
-            };
-            var scroll=NewsContent(feed);
-            var latest=(StackPanel)((StackPanel)scroll.Content).Children[0];
-            AssertPreview("update-news-"+language,
-                ((TextBlock)((StackPanel)latest.Children[0]).Children[0]).Text=="v1.4.84" &&
-                ((TextBlock)((Grid)latest.Children[1]).Children[1]).Text==language &&
-                scroll.VerticalScrollBarVisibility==ScrollBarVisibility.Auto,"Latest first, localized and scrollable.");
             AssertPreview("language-menu-"+language,LanguageMenu.Title=="Language"
                 && LanguageMenu.Items.OfType<ToggleMenuFlyoutItem>().Single(i=>i.IsChecked).Tag.ToString()==language
                 && LanguageSimplified.Text=="简体中文" && LanguageTraditional.Text=="繁體中文" && LanguageEnglish.Text=="English"
@@ -171,6 +193,67 @@ private sealed record PreviewBitmapMetrics(
         {
             dialog.Hide();
             await shown;
+        }
+        await PreviewUpdateNewsAsync(directory,language);
+    }
+
+    private async Task PreviewUpdateNewsAsync(string directory,string language)
+    {
+        var feed=new ReleaseBulletin("preview",1,2,"1.4.84","preview",new())
+        {
+            History=Enumerable.Range(61,24).Select(version=>new NewsEntry("1.4."+version,"2026-12-17",
+                new(){[language]=[version==84?language:UiText("更新公告")]})).ToArray()
+        };
+        foreach(var mode in new[]{"manual","automatic","offer"})
+        {
+            string? hint=mode switch
+            {
+                "automatic"=>UiText("当前没有可用的增量更新。"),
+                "offer"=>UiText("仅下载变化的数据。安装时将退出并重新启动翻译器。"),
+                _=>null
+            };
+            var panel=NewsContent(feed,hint);
+            if(mode=="automatic")panel.MaxHeight=240;
+            var scroll=panel.Children.OfType<ScrollViewer>().Single();
+            var link=panel.Children.OfType<HyperlinkButton>().Single();
+            var latest=(StackPanel)((StackPanel)scroll.Content).Children[0];
+            var dialog=UpdateDialog(UiText(mode=="offer"?"发现新版本":"更新公告"),panel,mode=="offer"?"下载更新":null);
+            var shown=dialog.ShowAsync();
+            try
+            {
+                await SettlePreviewLayoutAsync();
+                ScrollViewer? host=null;
+                for(var p=VisualTreeHelper.GetParent(panel);p!=null;p=VisualTreeHelper.GetParent(p))
+                    if(p is ScrollViewer {Name:"ContentScrollViewer"} outer){host=outer;break;}
+                UIElement viewport=host is null?panel:host;
+                double Top(FrameworkElement item)=>item.TransformToVisual(viewport).TransformPoint(new Point()).Y;
+                var suffix=mode+"-"+language;
+                var label=UiText("打开 Ko-fi 留言与赞助");
+                if(mode=="manual")
+                    AssertPreview("update-news-"+language,
+                        ((TextBlock)((StackPanel)latest.Children[0]).Children[0]).Text=="v1.4.84" &&
+                        ((TextBlock)((Grid)latest.Children[1]).Children[1]).Text==language &&
+                        scroll.VerticalScrollBarVisibility==ScrollBarVisibility.Auto,"Latest first, localized and scrollable.");
+                double before=Top(link);
+                AssertPreview("update-link-"+suffix,
+                    link.NavigateUri==SupportPage && link.Content is TextBlock text && text.Text==label+" ↗" &&
+                    Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(link)==label &&
+                    link.ActualWidth>0 && link.ActualHeight>0 && link.IsTabStop && link.IsEnabled &&
+                    scroll.ScrollableHeight>0 && scroll.ViewportHeight>0 && scroll.VerticalOffset<1 &&
+                    Top(scroll)+scroll.ActualHeight<=before+1 &&
+                    before+link.ActualHeight<=(host?.ActualHeight??panel.ActualHeight)+1,
+                    "The localized Ko-fi link is visible above the dialog buttons before scrolling.");
+                if(mode=="manual")await CaptureDialogContentAsync(dialog,directory,language+"-news.png");
+                scroll.ChangeView(null,scroll.ScrollableHeight,null,true);
+                await SettlePreviewLayoutAsync();
+                AssertPreview("update-link-fixed-"+suffix,
+                    scroll.VerticalOffset>0 && Math.Abs(scroll.VerticalOffset-scroll.ScrollableHeight)<2 &&
+                    Math.Abs(Top(link)-before)<1 && (host==null || host.VerticalOffset<1 && host.ScrollableHeight<2)
+                    && link.Focus(FocusState.Keyboard),
+                    "Only release history moves. Ko-fi stays in view and accepts keyboard focus without navigation.");
+                if(mode=="automatic")await CaptureDialogContentAsync(dialog,directory,language+"-news-compact-end.png");
+            }
+            finally {dialog.Hide();await shown;}
         }
     }
 
@@ -245,7 +328,7 @@ private sealed record PreviewBitmapMetrics(
                 AssertPreview("hy-ui-" + language, RootGrid.FindName("AccountButton") is null
                     && RootGrid.FindName("TranslationEngineComboBox") is null
                     && OfflineDeviceComboBox.Items.Count == 3 && QuickServiceLabel.Text == UiText("未安装模型"),
-                    "Only HY and three local device choices are exposed; no login or provider selector exists.");
+                    "Local HY remains the default with three device choices.");
             }
             AssertPreview("localized-hy-ui", SettingsPanelTitle.Text == "HY translation and settings"
                 && PrimaryProgressLabel.Text == "HY translation" && PrimaryProgressPhase.Text == "Ready",

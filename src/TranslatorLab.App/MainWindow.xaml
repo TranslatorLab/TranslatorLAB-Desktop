@@ -179,7 +179,21 @@
                     </ListView>
                     <StackPanel Grid.Row="4" Spacing="8">
                         <TextBlock x:Name="ProjectStoreStatusTextBlock" Style="{StaticResource Description}" FontSize="12" Margin="10,0" Visibility="Collapsed" />
-                        <TextBlock x:Name="WorkspaceVersionTextBlock" FontSize="11" Foreground="{ThemeResource WorkspaceMuted}" Margin="10,0" />
+                        <Grid ColumnSpacing="4">
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                            <TextBlock x:Name="WorkspaceVersionTextBlock" FontSize="11" Foreground="{ThemeResource WorkspaceMuted}"
+                                TextTrimming="CharacterEllipsis" Margin="10,0,0,0" VerticalAlignment="Center" />
+                            <Button x:Name="MoreGamesButton" Grid.Column="1" Click="MoreGamesClicked"
+                                Padding="9,4" CornerRadius="8" MinHeight="30" HorizontalAlignment="Right">
+                                <StackPanel Orientation="Horizontal" Spacing="6">
+                                    <Border x:Name="MoreGamesIconTile" Background="#FFF9F9F9" Padding="2" CornerRadius="4" VerticalAlignment="Center">
+                                        <Image x:Name="MoreGamesIcon" Width="16" Height="16" Loaded="LoadMoreGamesIcon" />
+                                    </Border>
+                                    <TextBlock x:Name="MoreGamesLabel" FontSize="12" Text="更多游戏" VerticalAlignment="Center" />
+                                    <FontIcon Glyph="&#xE8A7;" FontSize="10" Opacity="0.72" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+                        </Grid>
                         
                     </StackPanel>
                 </Grid>
@@ -394,12 +408,17 @@
                 <Button x:Name="QuickServiceButton" Grid.Column="3" Height="36" Padding="9,4" CornerRadius="10" Background="Transparent" BorderThickness="0" AutomationProperties.Name="HY 模型与设备">
   <Button.Flyout><Flyout x:Name="QuickSettingsFlyout" Opened="QuickSettingsOpened" Placement="TopEdgeAlignedLeft">
     <StackPanel Width="300" Spacing="14">
+      <ComboBox x:Name="QuickServiceChoice" Header="翻译服务" HorizontalAlignment="Stretch" SelectionChanged="ServiceChoiceChanged" />
+      <TextBlock x:Name="QuickOnlineInfo" Visibility="Collapsed" TextWrapping="Wrap" />
+      <Button x:Name="QuickOnlineSettings" Visibility="Collapsed" Click="StartApiClicked" Content="连接设置" />
+      <StackPanel x:Name="QuickLocalOptions" Spacing="12">
       <TextBlock Text="HY-MT3 · 本地翻译" FontSize="18" FontWeight="SemiBold" />
       <TextBlock x:Name="QuickModelStatus" TextWrapping="Wrap" />
       <ProgressBar x:Name="QuickModelBar" Visibility="Collapsed" Maximum="100" />
       <Button x:Name="QuickModelAction" Click="ModelActionClicked" />
       <ComboBox x:Name="QuickDeviceComboBox" Header="运算设备" SelectionChanged="QuickSettingsSelectionChanged" />
       <TextBlock x:Name="QuickConfigurationHintTextBlock" TextWrapping="Wrap" Foreground="{ThemeResource WorkspaceMuted}" />
+      </StackPanel>
     </StackPanel>
   </Flyout></Button.Flyout>
   <StackPanel Orientation="Horizontal" Spacing="6"><Ellipse x:Name="ModelDot" Width="8" Height="8" VerticalAlignment="Center" /><TextBlock x:Name="QuickServiceLabel" Text="HY-MT3" FontSize="13" TextTrimming="CharacterEllipsis" /><FontIcon Glyph="&#xE70D;" FontSize="10" /></StackPanel>
@@ -462,6 +481,10 @@
                             </Border>
                             <Border x:Name="OfflineSettingsPanel" Style="{StaticResource SettingsSection}">
   <StackPanel Spacing="14">
+    <ComboBox x:Name="SettingsServiceChoice" Header="翻译服务" HorizontalAlignment="Stretch" SelectionChanged="ServiceChoiceChanged" />
+    <TextBlock x:Name="SettingsOnlineInfo" Visibility="Collapsed" TextWrapping="Wrap" />
+    <Button x:Name="ApiSessionButton" Content="连接设置" Click="StartApiClicked" Visibility="Collapsed" />
+    <StackPanel x:Name="LocalModelOptions" Spacing="12">
     <TextBlock Text="HY-MT3 · 本地翻译" FontSize="18" FontWeight="SemiBold" />
     <TextBlock x:Name="ModelStatus" TextWrapping="Wrap" FontWeight="SemiBold" />
     <ProgressBar x:Name="ModelBar" Visibility="Collapsed" Maximum="100" />
@@ -471,15 +494,13 @@
       <Button Content="打开模型目录" Click="OpenModelsClicked" />
       <Button Content="刷新列表" Click="RefreshModelsClicked" />
     </StackPanel>
-    <Grid ColumnSpacing="8">
-      <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
-      <Button x:Name="ModelCatalogButton" Content="GitHub · GGUF" Click="BrowseModelsClicked" HorizontalAlignment="Stretch" />
-      <Button x:Name="ApiSessionButton" Grid.Column="1" Content="API · Chat Completions" Click="StartApiClicked" HorizontalAlignment="Stretch"/>
-    </Grid>
+    <Button x:Name="ModelCatalogButton" Content="GitHub · GGUF" Click="BrowseModelsClicked" HorizontalAlignment="Stretch" />
+    </StackPanel>
     <StackPanel Spacing="2">
       <CheckBox x:Name="SequentialTranslationCheckBox" IsChecked="True" Content="顺序翻译" Click="SequentialTranslationClicked" />
       <TextBlock Margin="32,0,0,0" Text="先翻译角色名，再翻译菜单与界面、对话选项、其他文本和剧情。同组可并行，切换时已提交的章节会继续翻译。" TextWrapping="Wrap" Foreground="{ThemeResource WorkspaceMuted}" />
     </StackPanel>
+    <StackPanel x:Name="LocalDeviceOptions" Spacing="12">
     <ComboBox x:Name="OfflineDeviceComboBox" Header="运算设备" SelectionChanged="SettingsChanged">
       <ComboBoxItem Tag="auto" Content="自动（优先 NVIDIA GPU）" />
       <ComboBoxItem Tag="cuda" Content="NVIDIA GPU" />
@@ -489,6 +510,7 @@
     <StackPanel Orientation="Horizontal" Spacing="10">
       <Button x:Name="TestOfflineButton" Click="TestHyModelClicked" />
       <Button x:Name="CancelSetupButton" Content="取消检测" Click="CancelSetupClicked" Visibility="Collapsed" />
+    </StackPanel>
     </StackPanel>
     <TextBlock x:Name="ServiceSetupStatusTextBlock" Text="" TextWrapping="Wrap" Foreground="{ThemeResource WorkspaceMuted}" />
   </StackPanel>

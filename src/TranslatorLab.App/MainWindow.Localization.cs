@@ -194,6 +194,9 @@ public sealed partial class MainWindow
         ActivityTab.Text = UiText("运行记录");
         ChapterDetailTitle.Text = UiText("章节明细");
         SettingsPanelTitle.Text = UiText(_settingsPanelTitleSource);
+        MoreGamesLabel.Text = UiText("更多游戏");
+        AutomationProperties.SetName(MoreGamesButton,MoreGamesLabel.Text+" · F95Zone");
+        ToolTipService.SetToolTip(MoreGamesButton,UiText("在默认浏览器中打开 F95Zone 游戏列表"));
         WorkspaceVersionTextBlock.Text = UiText("本地工作区 · {0}", typeof(MainWindow).Assembly.GetName().Version?.ToString(3) ?? "");
         foreach (var selected in selectedLabels)
         {

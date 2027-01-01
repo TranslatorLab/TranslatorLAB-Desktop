@@ -81,15 +81,20 @@ public partial class MainWindow
         TranslationGroupDetails previous, TranslationChapterIdentity identity, CancellationToken token)
     {
         // A history retry owns a short offline writer lease. Do not start the
-        // background producer, attach to a game, or inherit cloud credentials.
+        // background producer or attach to a game. Honor only a connection
+        // explicitly selected for this project and the current language pair.
         var settings = ReadSettings();
         settings.GameExecutable = project.ExecutablePath;
         settings.SourceLanguage = previous.SourceLanguage;
         settings.TargetLanguage = previous.TargetLanguage;
         settings.UseHyTranslation();
+        if (!AllOfflineActive && _runtime == null && _uiState == RuntimeUiState.Idle &&
+            project.Id == _selectedProject?.Id && previous.SourceLanguage == project.SourceLanguage &&
+            previous.TargetLanguage == project.TargetLanguage)
+            settings.SessionAdapter = OnlineFor(project)?.AdapterFor(project);
         if (_runtime is { CpuOnly: false } || _uiState != RuntimeUiState.Idle ||
             Volatile.Read(ref _queueAcceleratorOwners) > 0) settings.OfflineTranslationDevice = "cpu";
-        bool reserve = !string.Equals(settings.OfflineTranslationDevice,"cpu",StringComparison.OrdinalIgnoreCase);
+        bool reserve = settings.SessionAdapter == null && !string.Equals(settings.OfflineTranslationDevice,"cpu",StringComparison.OrdinalIgnoreCase);
         if (reserve) Interlocked.Increment(ref _queueAcceleratorOwners);
         try
         {

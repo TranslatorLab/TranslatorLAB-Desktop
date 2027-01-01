@@ -8,7 +8,7 @@ internal static class LocalTranslationScheduling
     internal static readonly TimeSpan SettleDelay = TimeSpan.FromMilliseconds(50);
     internal static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(50);
     internal static readonly TimeSpan CacheSaveDelay = TimeSpan.FromMilliseconds(60);
-    internal static bool IsLocal(AppSettings settings) => settings.PrimaryTranslationEngine == "offline";
+    internal static bool IsLocal(AppSettings settings) => settings.SessionAdapter == null && settings.PrimaryTranslationEngine == "offline";
     internal static int TextHorizon(AppSettings settings) => IsLocal(settings) ? Ahead : RuntimeRouteBufferWindow.MaximumAhead;
 
     // Only unstructured UI queues use this limit. Story requests bypass

@@ -2,7 +2,7 @@
 
 ## [⬇ 下载 Windows 版 · Download for Windows](https://github.com/TranslatorLab/TranslatorLAB-Desktop/releases/latest/download/TranslatorLAB-Windows-x64.zip)
 
-**免费 · Windows 10 / 11 x64 · ZIP 811 MB · v1.4.172**　[备用下载页 · Releases](https://github.com/TranslatorLab/TranslatorLAB-Desktop/releases/latest)
+**免费 · Windows 10 / 11 x64 · ZIP 811 MB · v1.4.173**　[备用下载页 · Releases](https://github.com/TranslatorLab/TranslatorLAB-Desktop/releases/latest)
 
 **游戏没有中文？选项看不懂，不知道下一步该选什么？** 用 TranslatorLAB 边玩边翻译剧情对白、分支选项和部分菜单。支持 F95Zone（F95）和 Steam 上常见的 Ren’Py、RPG Maker MV/MZ 等引擎。下载本地模型后即可离线翻译。
 
@@ -59,11 +59,15 @@ Extract the ZIP, open **`TranslatorLAB/TranslatorLAB.exe`** and choose your lang
 
 ## 可选的画面增强 · Optional DLSS5 visual enhancement
 
-**[1.4.172 更新说明 · Release notes](RELEASE_NOTES_v1.4.172.md)**
+**[1.4.173 更新说明 · Release notes](RELEASE_NOTES_v1.4.173.md)**
 
-**Godot 离线翻译。** Asmodeus’ Desire 0.1.2 新增商店、背包和技能树等离线文本，启动游戏时加载已有译文。升级后，请在原项目再运行一次「离线翻译」，完成后重新启动游戏。
+**选择翻译服务。** 选中游戏，打开底部模型菜单。默认使用本地 HY。也可以用本机 Codex CLI 登录，或填写 DeepSeek、豆包、Claude、Gemini、OpenAI 等服务的 API 密钥。选择「用于当前项目」后，在线预翻、启动游戏或重译会发送文本，可能产生费用。停止后可切换服务。「全部离线翻译」始终使用 HY。
 
-**Godot offline translation.** Asmodeus’ Desire 0.1.2 now loads saved translations at startup and includes more shop, inventory and skill tree text. Run **Offline translation** once more on the existing project and relaunch the game.
+**Choose a translation service.** Select a game and open the model menu. Local HY is the default. To translate online, sign in through Codex CLI or enter an API key for DeepSeek, Doubao, Claude, Gemini, OpenAI or a compatible service. Applying the service to this project lets pretranslation, live translation and retries send text to the provider. Charges may apply. Stop before switching. **Translate all offline** always uses HY.
+
+更新日志底部可直接访问 Ko-fi。「更多游戏」会用默认浏览器打开 F95Zone 游戏列表。
+
+The Ko-fi link stays visible below update news. **More games** opens the F95Zone game list in your default browser.
 
 **RPG Maker MV/MZ 翻译修复。** 改善画面上的事件标题、确认问句和咒语翻译，保留原有编号。长章漏句或跨行错位时，软件会重译相关行。翻译分组会区分单行失败和整章未写入。
 
@@ -234,7 +238,7 @@ The bridge suite also uses Node.js. Some historical probes skip when their optio
 
 ## Privacy and governance
 
-Ordinary launches use local translation. Online model downloads and update checks use the configured public hosts. An API session can send game text, including pretranslation, to a provider you choose and may cost money. Keys are session-only. Do not submit copyrighted game assets, saves or private logs.
+Ordinary launches use local translation. Online model downloads and update checks use the configured public hosts. An API session can send game text, including pretranslation, to a provider you choose and may cost money. API keys stay in memory unless you opt to save a preset key, encrypted for your Windows account. Custom keys are never saved. Codex CLI manages its own sign-in. Do not submit copyrighted game assets, saves or private logs.
 
 Contributions are reviewed by the maintainer. Donations fund maintenance and testing and are optional. No donation is required to report a bug or contribute code. No contributor payment is promised by opening a pull request.
 

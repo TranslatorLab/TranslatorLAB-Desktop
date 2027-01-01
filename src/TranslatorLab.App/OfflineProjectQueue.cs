@@ -49,6 +49,7 @@ internal sealed class OfflineProjectQueue
     internal Func<long> Timestamp { get; init; } = () => Environment.TickCount64;
     internal Func<CancellationToken, Task> Poll { get; init; } = ct => Task.Delay(500, ct);
 
+    internal bool RetryUnfinished { get; init; } = true;
     internal bool RestrictToInitialProjects { get; init; }
     private readonly object _gate = new();
     private RunState? _run;
@@ -207,7 +208,7 @@ internal sealed class OfflineProjectQueue
                 {
                     // Keep the current ID occupied until detach and durable release.
                     run.ActiveId = null;
-                    if (!retry && result.NeedsRetry && !stop.IsCancellationRequested)
+                    if (RetryUnfinished && !retry && result.NeedsRetry && !stop.IsCancellationRequested)
                         run.Add(project, retry: true);
                 }
                 finished(result);

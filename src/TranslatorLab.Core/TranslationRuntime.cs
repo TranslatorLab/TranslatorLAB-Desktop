@@ -62,6 +62,8 @@ internal sealed partial class TranslationRuntime : IAsyncDisposable
     private readonly TranslationCache _cache;
     private readonly AppSettings _settings;
     internal bool UsesApi=>_settings.SessionAdapter!=null;
+    internal bool UsesAdapter(TranslatorLab.Adapters.ITextAdapter? adapter) =>
+        ReferenceEquals(_settings.SessionAdapter, adapter);
     internal bool CpuOnly => string.Equals(_settings.OfflineTranslationDevice, "cpu", StringComparison.OrdinalIgnoreCase);
     private readonly CancellationTokenSource _runtimeMissMonitorCancellation = new();
     private readonly CancellationTokenSource _catalogPretranslationCancellation = new();

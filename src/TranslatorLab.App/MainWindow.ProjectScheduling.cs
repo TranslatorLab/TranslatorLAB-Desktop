@@ -4,6 +4,9 @@ public partial class MainWindow
 {
     private bool _pausePending;
 
+    private TranslatorLab.Adapters.ProjectConnection? RequestedService(GameProject project) =>
+        !AllOfflineActive ? OnlineFor(project) : _queueOnline?.Matches(project) == true ? _queueOnline : null;
+
     private bool CanRequestMenuAction(GameProject project, bool offline) =>
         CanRequestProject(project, offline) && (!offline || _queuedProject?.Id != project.Id);
 
@@ -15,13 +18,17 @@ public partial class MainWindow
             || _uiState is RuntimeUiState.Stopping or RuntimeUiState.Closing
             || _exportingLanguagePack && _languagePackExportProjectId == project.Id
             || !_projects.Any(p=>p.Id == project.Id)) return false;
+        if (_chapterRetryTask != null && _retryRuntime == null) return false;
+        if (AllOfflineActive && _queueOnline != null && !_queueOnline.Matches(project)) return false;
+        if (AllOfflineActive && !offline && OnlineFor(project) != null && _queueOnline == null) return false;
         if (offline && AllOfflineActive && _filteredQueue && !_queueIds.Contains(project.Id)) return false;
         if ((offline && _pausePending) || (_retryRuntime == null && project.Id == _retryProjectId)) return false;
         if (!offline) return _uiState == RuntimeUiState.Idle ||
             _uiState == RuntimeUiState.Running && _runtime?.SessionMode == TranslationSessionMode.OfflineOnly
             && _runningProjectId == project.Id;
         return (_uiState != RuntimeUiState.Starting || AllOfflineActive)
-            && (_runningProjectId != project.Id || _runtime?.UsesApi != true);
+            && (_runningProjectId != project.Id || _runtime?.UsesApi != true ||
+                _runtime.UsesAdapter(RequestedService(project)?.AdapterFor(project)));
     }
 
     private async Task RequestProjectAsync(GameProject project, bool offline)
@@ -73,13 +80,15 @@ public partial class MainWindow
                 return;
             }
 
+            var requested = RequestedService(project);
             if (_selectedProject?.Id != project.Id) await SelectProjectAsync(project);
             // The queue owns the writer while a project opens or flushes. Wait
             // for its handoff, never race it with a second launch/open.
             while ((_preparingHy || _queuedProject?.Id == project.Id && _queuedSession == null) &&
                    CanRequestProject(project,false) && _selectedProject?.Id == project.Id)
                 await Task.Delay(100);
-            if (!CanRequestProject(project,false) || _selectedProject?.Id != project.Id) return;
+            if (!CanRequestProject(project,false) || _selectedProject?.Id != project.Id ||
+                !ReferenceEquals(requested, RequestedService(project))) return;
             if (_queuedProject?.Id == project.Id && _queuedSession is { } currentSession && _runtime == null)
             {
                 if (_runtimeGate.CurrentCount == 0 || _uiState != RuntimeUiState.Idle) return;
@@ -101,7 +110,7 @@ public partial class MainWindow
                     else await StopRuntimeAsync("游戏已退出，翻译会话已结束。");
                 }
             }
-            else await StartSessionAsync(offline:false);
+            else await StartSessionAsync(offline:false, adapter:requested?.AdapterFor(project));
         }
         catch (Exception ex)
         {

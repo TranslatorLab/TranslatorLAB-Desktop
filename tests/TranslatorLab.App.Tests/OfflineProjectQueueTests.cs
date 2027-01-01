@@ -17,6 +17,7 @@ public sealed class OfflineProjectQueueTests
         public OfflineTranslationSnapshot Progress => read();
         public int CachedLines => cached;
         public bool Attached, Detached;
+        public bool OwnerStopping { get; init; }
         public void Attach() => Attached = true;
         public void Detach() => Detached = true;
         public TaskCompletionSource Disposed = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -32,6 +33,25 @@ public sealed class OfflineProjectQueueTests
         CancellationToken stop = default, params string[] names) =>
         queue.RunAsync(names.Select(P).ToArray(), start, (_, _, _, _) => { }, _results.Add, stop)
             .WaitAsync(TimeSpan.FromSeconds(5));
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task OnlineQueueNeverReopensAfterSharedStopOrUnfinishedWork(bool ownerStopping)
+    {
+        var queue = new OfflineProjectQueue { RetryUnfinished = false, RestrictToInitialProjects = true };
+        int opens = 0;
+        await Run(queue, (_, _) =>
+        {
+            opens++;
+            return Task.FromResult<IOfflineProjectSession>(new Fake(() => Done with { CompletedLines = 8 })
+                { OwnerStopping = ownerStopping });
+        }, default, "one");
+        var result = Assert.Single(_results);
+        Assert.Equal(ownerStopping ? OfflineProjectOutcome.Paused : OfflineProjectOutcome.Incomplete, result.Outcome);
+        Assert.False(result.Retry);
+        Assert.Equal(1,opens);
+    }
 
     [Fact]
     public async Task MissingExecutableIsClassifiedBeforeSetupAndCanReturnOnTheRetry()
