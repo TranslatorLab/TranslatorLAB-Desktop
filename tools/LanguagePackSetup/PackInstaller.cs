@@ -86,6 +86,7 @@ namespace TranslatorLab.LanguagePackSetup
                 "Installer-source/SetupText.cs", "Installer-source/PackInstaller.cs", "Installer-source/Program.cs", "Installer-source/Build.proj",
                 "Installer-source/app.manifest", tl + "zz_live_translator_source_fallback.rpy",
                 "game/zz_translatorlab_preferences.rpy", // Optional so pre-1.4.178 packs still install.
+                "game/zz_translatorlab_interpolation.rpy", tl + "live_translator/zz_translatorlab_supplement.rpy",
                 Fonts + "NotoSans-Regular.ttf", Fonts + "NotoSans-OFL.txt"
             };
             foreach (string path in required)

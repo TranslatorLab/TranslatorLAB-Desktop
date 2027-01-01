@@ -16,7 +16,10 @@ internal sealed record RenPyNativeSaveDiagnostics(
 internal sealed record RenPyStandaloneFile(string RelativePath, byte[] Contents);
 internal sealed record RenPyStandaloneSnapshot(
     IReadOnlyList<RenPyStandaloneFile> Files,
-    RenPyNativeSaveDiagnostics Diagnostics);
+    RenPyNativeSaveDiagnostics Diagnostics)
+{
+    internal string? ScreenChoicesScript { get; init; }
+}
 
 internal sealed record RenPyNativeTranslationSnapshot(
     Dictionary<string, string> Entries,
@@ -223,9 +226,10 @@ internal sealed class RenPyNativeTranslationStore
             var bytes = ReadOwnedSource();
             if (bytes is null) return new(Array.Empty<RenPyStandaloneFile>(), new());
             var parsed = Parse(bytes);
-            var clean = Render(parsed.Entries, parsed.Snapshot.Revision, includeMetadata: false);
+            var choices = new SortedDictionary<string, string>(StringComparer.Ordinal);
+            var clean = Render(parsed.Entries, parsed.Snapshot.Revision, includeMetadata: false, choices);
             return new(new[] { new RenPyStandaloneFile($"game/tl/{LanguageName}/live_translator/{FileName}", Utf8.GetBytes(clean)) },
-                Describe(parsed.Entries));
+                Describe(parsed.Entries)) { ScreenChoicesScript = RenderScreenChoices(choices) };
         }
         finally { _gate.Release(); }
     }
@@ -399,7 +403,8 @@ internal sealed class RenPyNativeTranslationStore
         return new Parsed(new(resultEntries, qualities, shared, revision), records, strings);
     }
 
-    private string Render(List<Entry> records, long revision, bool includeMetadata)
+    private string Render(List<Entry> records, long revision, bool includeMetadata,
+        SortedDictionary<string, string>? screenChoices = null)
     {
         var builder = new StringBuilder();
         builder.AppendLine(includeMetadata ? Header : StandaloneHeader);
@@ -415,7 +420,7 @@ internal sealed class RenPyNativeTranslationStore
                 builder.Append(EntryPrefix).Append(encoded).Append('\n');
             }
         }
-        var selections = SelectStrings(records, out _, out _);
+        var selections = SelectStrings(records, out _, out _, screenChoices);
         var rendered = selections.ToDictionary(item => item.Source, item => item.Translation, StringComparer.Ordinal);
         var inherited = new Dictionary<string, string>(StringComparer.Ordinal);
         if (ResolveSourceLayer() is { } layer)
@@ -448,7 +453,40 @@ internal sealed class RenPyNativeTranslationStore
         return builder.ToString();
     }
 
-    private List<Selection> SelectStrings(List<Entry> records, out int conflicts, out int skipped)
+    private string? RenderScreenChoices(SortedDictionary<string, string> choices)
+    {
+        if (choices.Count == 0) return null;
+        var script = new StringBuilder("init 916 python in _lt_native_languages:\n    _tl_screen_choices[")
+            .Append(Quote(LanguageName)).Append("] = {\n");
+        foreach (var (source, translation) in choices)
+            script.Append("        ").Append(Quote(source)).Append(": ").Append(Quote(translation)).Append(",\n");
+        return script.Append("    }\n").ToString();
+    }
+
+    // Only a verified UI substitution can use this disambiguation. A conflict
+    // still has no global old/new pair, even if a screen can resolve it.
+    private static string? ScreenChoice(string source, Entry[] winners)
+    {
+        string? ui = null, layer = null;
+        bool dialogue = false;
+        foreach (var winner in winners)
+        {
+            var parts = winner.Key.Split('\u001e');
+            if (winner.SharedUi || parts[2] is not ("ui" or "dialogue")) return null;
+            var language = "";
+            if (parts.Length == 5 && parts[3].StartsWith(RenPyNativeLanguageContext.Prefix, StringComparison.Ordinal)
+                && !RenPyNativeLanguageContext.TryRead(parts[3], out language, out _)) return null;
+            layer ??= language;
+            if (language != layer) return null;
+            if (parts[2] == "dialogue") dialogue = true;
+            else if (ui is null) ui = winner.Translation;
+            else if (ui != winner.Translation) return null;
+        }
+        return dialogue && ui != null && source.Trim() != ui.Trim() ? ui : null;
+    }
+
+    private List<Selection> SelectStrings(List<Entry> records, out int conflicts, out int skipped,
+        SortedDictionary<string, string>? screenChoices = null)
     {
         conflicts = 0;
         skipped = records.Count(entry => !CanRender(entry));
@@ -460,7 +498,13 @@ internal sealed class RenPyNativeTranslationStore
             var highestQuality = candidates.Max(entry => entry.Quality);
             var winners = candidates.Where(entry => entry.Quality == highestQuality).ToArray();
             var translations = winners.Select(entry => entry.Translation).Distinct(StringComparer.Ordinal).ToArray();
-            if (translations.Length != 1) { conflicts++; continue; }
+            if (translations.Length != 1)
+            {
+                conflicts++;
+                if (screenChoices != null && ScreenChoice(group.Key, winners) is { } choice)
+                    screenChoices.Add(group.Key, choice);
+                continue;
+            }
             selected.Add(new(group.Key, translations[0], winners));
         }
         return selected.OrderBy(item => item.Source, StringComparer.Ordinal).ToList();

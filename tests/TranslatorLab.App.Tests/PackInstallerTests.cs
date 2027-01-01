@@ -15,6 +15,7 @@ public sealed class PackInstallerTests
     private const string Metadata = "TranslatorLAB-pack.txt";
     private const string Hashes = "SHA256SUMS.txt";
     private const string Shortcut = "game/zz_translatorlab_switch.rpy";
+    private const string Interpolation = "game/zz_translatorlab_interpolation.rpy";
     private const string Preferences = "game/zz_translatorlab_preferences.rpy";
     private const string Strings = "game/tl/" + Language + "/live_translator/strings.rpy";
     private const string Font = "game/fonts/live_translator/NotoSansCJKsc-Regular.otf";
@@ -49,6 +50,7 @@ public sealed class PackInstallerTests
         Assert.Contains("你好", File.ReadAllText(f.Destination(Strings)));
         Assert.Equal(RenPyNativePackageService.StandaloneSwitch, File.ReadAllText(f.Destination(Shortcut)));
         Assert.Equal(Digest(f.Source(Preferences)), Digest(f.Destination(Preferences)));
+        Assert.Equal(Digest(f.Source(Interpolation)), Digest(f.Destination(Interpolation)));
         Assert.False(File.Exists(f.Destination("Install.exe")));
         Assert.False(Directory.Exists(f.Destination("Installer-source")));
         var timestamp = new DateTime(2015, 2, 3, 4, 5, 6, DateTimeKind.Utc);
@@ -87,6 +89,33 @@ public sealed class PackInstallerTests
     }
 
     [Fact]
+    public async Task AddsOnlyMissingScreenFilesToOlderInstallation()
+    {
+        using var f = new Fixture();
+        await f.ExportAsync(false);
+        const string supplement = "game/tl/" + Language + "/live_translator/zz_translatorlab_supplement.rpy";
+        var script = File.ReadAllBytes(f.Source(Interpolation));
+        var hashes = File.ReadAllLines(f.Source(Hashes));
+        File.Delete(f.Source(Interpolation));
+        File.WriteAllLines(f.Source(Hashes), hashes.Where(row => !row.EndsWith("  " + Interpolation, StringComparison.Ordinal)));
+        Assert.True(PackInstaller.Install(f.Package, f.Game) > 0);
+        f.Write(Strings + "c", "existing compiled file");
+        var before = f.Snapshot();
+        File.WriteAllBytes(f.Source(Interpolation), script);
+        File.WriteAllText(f.Source(supplement), "# test");
+        File.WriteAllLines(f.Source(Hashes), hashes.Append(Digest(f.Source(supplement)) + "  " + supplement));
+        Assert.Equal(2, PackInstaller.Install(f.Package, f.Game));
+        Assert.Equal(0, PackInstaller.Install(f.Package, f.Game));
+        var after = f.Snapshot();
+        foreach (string path in new[] { Interpolation, supplement })
+        {
+            Assert.Equal(Digest(f.Source(path)), Digest(f.Destination(path)));
+            Assert.True(after.Remove(Path.GetRelativePath(f.Game, f.Destination(path))));
+        }
+        Assert.Equal(before, after);
+    }
+
+    [Fact]
     public void RejectsUnrelatedOrIncompleteSelections()
     {
         using var f = new Fixture();
@@ -122,6 +151,7 @@ public sealed class PackInstallerTests
     [Theory]
     [InlineData(Shortcut)]
     [InlineData(Preferences)]
+    [InlineData(Interpolation)]
     [InlineData(Strings)]
     [InlineData(Font)]
     [InlineData("Install.exe")]

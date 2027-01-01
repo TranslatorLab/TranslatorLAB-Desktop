@@ -170,6 +170,9 @@ internal sealed class RenPyNativePackageService
             files.Add("TranslatorLAB-report.txt",Utf8.GetBytes(creatorReport));
         files.Add("game/zz_translatorlab_switch.rpy",Utf8.GetBytes(StandaloneSwitch));
         files.Add("game/zz_translatorlab_preferences.rpy",Utf8.GetBytes(RenPyStandalonePreferences.Script));
+        files.Add("game/zz_translatorlab_interpolation.rpy", Utf8.GetBytes(RenPyStandaloneInterpolation.Script));
+        if (snapshot.ScreenChoicesScript is { } choices)
+            files.Add($"game/tl/{store.LanguageName}/live_translator/zz_translatorlab_supplement.rpy", Utf8.GetBytes(choices));
         files.Add("README.txt", Utf8.GetBytes(readme));
         files.Add("SHA256SUMS.txt", Utf8.GetBytes(string.Concat(files.Select(pair => Hash(pair.Value) + "  " + pair.Key + "\n"))));
 
@@ -511,6 +514,7 @@ internal sealed class RenPyNativePackageService
         Merge the contents of the extracted game folder into the original game's game folder. Example
           <Game>/game/zz_translatorlab_switch.rpy
           <Game>/game/zz_translatorlab_preferences.rpy
+          <Game>/game/zz_translatorlab_interpolation.rpy
           <Game>/game/tl/{languageName}/live_translator/strings.rpy
         不应出现 game/game。遇到同名文件请停止，不要替换现有文件。
         Avoid a nested game/game directory. Stop if asked to replace existing files.

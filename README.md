@@ -2,7 +2,7 @@
 
 ## [⬇ 下载 Windows 版 · Download for Windows](https://github.com/TranslatorLab/TranslatorLAB-Desktop/releases/latest/download/TranslatorLAB-Windows-x64.zip)
 
-**免费 · Windows 10 / 11 x64 · ZIP 812 MB · v1.4.178**　[备用下载页 · Releases](https://github.com/TranslatorLab/TranslatorLAB-Desktop/releases/latest)
+**免费 · Windows 10 / 11 x64 · ZIP 812 MB · v1.4.179**　[备用下载页 · Releases](https://github.com/TranslatorLab/TranslatorLAB-Desktop/releases/latest)
 
 **游戏没有中文？选项看不懂，不知道下一步该选什么？** 用 TranslatorLAB 边玩边翻译剧情对白、分支选项和部分菜单。支持 F95Zone（F95）和 Steam 上常见的 Ren’Py、RPG Maker MV/MZ 等引擎。下载本地模型后即可离线翻译。
 
@@ -59,7 +59,7 @@ Extract the ZIP, open **`TranslatorLAB/TranslatorLAB.exe`** and choose your lang
 
 ## 可选的画面增强 · Optional DLSS5 visual enhancement
 
-**[1.4.178 更新说明 · Release notes](RELEASE_NOTES_v1.4.178.md)**
+**[1.4.179 更新说明 · Release notes](RELEASE_NOTES_v1.4.179.md)**
 
 **查看剩余额度。** 试译成功后，Codex 按返回的时间窗口显示剩余百分比。DeepSeek 显示余额和币种。主界面单独显示本次连接剩余请求。发生翻译请求后每分钟最多自动查询一次，手动刷新不发送试译。
 
