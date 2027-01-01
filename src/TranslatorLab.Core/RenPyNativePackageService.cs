@@ -169,6 +169,7 @@ internal sealed class RenPyNativePackageService
         if (creatorReport != null)
             files.Add("TranslatorLAB-report.txt",Utf8.GetBytes(creatorReport));
         files.Add("game/zz_translatorlab_switch.rpy",Utf8.GetBytes(StandaloneSwitch));
+        files.Add("game/zz_translatorlab_preferences.rpy",Utf8.GetBytes(RenPyStandalonePreferences.Script));
         files.Add("README.txt", Utf8.GetBytes(readme));
         files.Add("SHA256SUMS.txt", Utf8.GetBytes(string.Concat(files.Select(pair => Hash(pair.Value) + "  " + pair.Key + "\n"))));
 
@@ -493,22 +494,23 @@ internal sealed class RenPyNativePackageService
         1. 完全退出游戏。右键 ZIP 选「全部解压」。请不要在压缩包内直接运行安装器。
         2. 在解压后的文件夹里双击 Install.exe。选择平时打开同版本游戏的 EXE。
         3. 核对游戏目录并点「安装语言包」。若提示文件冲突，请换用干净的游戏副本。
-        4. 正常启动游戏，在主菜单按 Ctrl + Shift + L。看到菜单或对话切换为目标语言即生效。
-        再按可轮换或还原。无响应时请检查游戏设置里的语言列表。若仍无效，请查看下方手动安装路径。
+        4. 启动游戏，在「设置 → 语言」中选择「{DisplayName(targetLanguage)}」。找不到选项时，在主菜单按 Ctrl + Shift + L。
+        在同一菜单选择原文，或重复按快捷键切换。图片按钮可能保留原文，请在设置页或对白中核对。
         未译、冲突或游戏未开放翻译的内容可能保留原文。请把整个 ZIP 发给收件人。
 
         Windows setup (trusted packs only, no TranslatorLAB or network needed)
         1. Exit the game. Right-click the ZIP and choose Extract All. Keep the extracted files together.
         2. Open Install.exe and select the EXE used to launch the same version of the game.
         3. Confirm the game folder and click Install. If files conflict, use a clean copy of the game.
-        4. Launch the game normally. Press Ctrl + Shift + L at the main menu and check a menu or dialogue line.
-        Press again to cycle back. If the shortcut is unavailable, check the game's language settings.
+        4. Launch the game and select {DisplayName(targetLanguage)} in Settings → Language. If unavailable, press Ctrl + Shift + L at the main menu.
+        Use the same menu or repeat the shortcut to switch back. Check settings or dialogue as image buttons may stay unchanged.
         Missing translations may stay in the original language. Share the entire ZIP.
 
         手动安装 / Manual setup
         选中解压后的 game 文件夹里的内容，合并到原游戏的 game 目录。正确位置示例
         Merge the contents of the extracted game folder into the original game's game folder. Example
           <Game>/game/zz_translatorlab_switch.rpy
+          <Game>/game/zz_translatorlab_preferences.rpy
           <Game>/game/tl/{languageName}/live_translator/strings.rpy
         不应出现 game/game。遇到同名文件请停止，不要替换现有文件。
         Avoid a nested game/game directory. Stop if asked to replace existing files.

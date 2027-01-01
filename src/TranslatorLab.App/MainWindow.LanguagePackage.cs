@@ -125,7 +125,7 @@ public partial class MainWindow
             Add(UiText("Windows 安装方法"), true);
             Add(UiText("1. 关闭游戏，右键 ZIP 选择「全部解压」。") + "\n" +
                 UiText("2. 双击 Install.exe，选择同版本游戏的启动程序，确认安装。") + "\n" +
-                UiText("3. 打开游戏，在主菜单按 Ctrl + Shift + L。再次按可切换或还原。"));
+                UiText("3. 打开游戏，在「设置 → 语言」选择已安装的语言。找不到选项时，在主菜单按 Ctrl + Shift + L 切换或还原。"));
             Add(UiText("收件人无需安装翻译器。手动安装和开发者说明见 README.txt。"));
         }
         else Add(UiText("没有可安装的译文。请检查项目、语言和翻译进度，暂时不要分发此文件。"));

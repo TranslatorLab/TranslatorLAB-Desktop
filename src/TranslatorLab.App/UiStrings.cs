@@ -675,7 +675,7 @@ internal static class UiStrings
         ["Windows 安装方法"] = ("Windows 安裝方式", "Install on Windows"),
         ["1. 关闭游戏，右键 ZIP 选择「全部解压」。"] = ("1. 關閉遊戲，右鍵按 ZIP，選取「全部解壓縮」。", "1. Close the game. Right-click the ZIP and choose Extract All."),
         ["2. 双击 Install.exe，选择同版本游戏的启动程序，确认安装。"] = ("2. 按兩下 Install.exe，選擇同版本遊戲的啟動程式，確認安裝。", "2. Open Install.exe, choose the EXE of the same game version and confirm."),
-        ["3. 打开游戏，在主菜单按 Ctrl + Shift + L。再次按可切换或还原。"] = ("3. 開啟遊戲，在主選單按 Ctrl + Shift + L。再按可切換或還原。", "3. Start the game. Press Ctrl + Shift + L at the main menu. Press again to cycle or switch back."),
+        ["3. 打开游戏，在「设置 → 语言」选择已安装的语言。找不到选项时，在主菜单按 Ctrl + Shift + L 切换或还原。"] = ("3. 開啟遊戲，在「設定 → 語言」選擇已安裝的語言。找不到選項時，在主選單按 Ctrl + Shift + L 切換或還原。", "3. Start the game and select the installed language in Settings → Language. If unavailable, press Ctrl + Shift + L at the main menu to cycle or switch back."),
         ["收件人无需安装翻译器。手动安装和开发者说明见 README.txt。"] = ("收件人無需安裝翻譯器。手動安裝和開發者說明請見 README.txt。", "Players do not need TranslatorLAB. See README.txt for manual setup and developer instructions."),
         ["没有可安装的译文。请检查项目、语言和翻译进度，暂时不要分发此文件。"] = ("沒有可安裝的譯文。請檢查專案、語言和翻譯進度，暫時不要散發此檔案。", "No installable translations. Check your project, languages and progress before sharing."),
         ["在文件夹中显示"] = ("在資料夾中顯示", "Show in folder"),

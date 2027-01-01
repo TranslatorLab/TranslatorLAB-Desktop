@@ -407,18 +407,22 @@ public sealed class RenPyNativePackageServiceTests
 
         Assert.Equal(2, result.TranslatedStrings);
         Assert.Equal(1, result.ConflictingSources);
-        Assert.Equal(18, result.FileCount);
+        Assert.Equal(19, result.FileCount);
         Assert.Equal(Path.GetFullPath(output), result.Path);
         Assert.Equal(legacyBefore, File.ReadAllBytes(fixture.CachePath));
         Assert.True(File.Exists(Path.Combine(fixture.Store.ManagedDirectory, "strings.rpy")));
         using var archive = ZipFile.OpenRead(output);
-        Assert.Equal(18, archive.Entries.Count);
+        Assert.Equal(19, archive.Entries.Count);
         Assert.NotNull(archive.GetEntry("Install.exe"));
         Assert.NotNull(archive.GetEntry("Installer-source/Build.proj"));
         Assert.Contains("Install.exe", Read(archive, "README.txt"));
         Assert.Equal(RenPyNativePackageService.StandaloneSwitch,Read(archive,"game/zz_translatorlab_switch.rpy"));
         Assert.Contains("Ctrl + Shift + L", Read(archive,"README.txt"));
         Assert.False(File.Exists(fixture.GameFile("zz_translatorlab_switch.rpy")));
+        Assert.Equal(RenPyStandalonePreferences.Script, Read(archive, "game/zz_translatorlab_preferences.rpy"));
+        Assert.False(File.Exists(fixture.GameFile("zz_translatorlab_preferences.rpy")));
+        Assert.Contains("设置 → 语言", Read(archive, "README.txt"));
+        Assert.Contains("Settings → Language", Read(archive, "README.txt"));
         Assert.Contains("GNU GENERAL PUBLIC LICENSE", Read(archive, "LANGUAGE-PACK-LICENSE.txt"), StringComparison.Ordinal);
         Assert.NotEmpty(Read(archive, "LANGUAGE-PACK-NOTICE.txt"));
         Assert.All(archive.Entries, entry => Assert.DoesNotContain("..", entry.FullName, StringComparison.Ordinal));

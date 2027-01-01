@@ -15,6 +15,7 @@ public sealed class PackInstallerTests
     private const string Metadata = "TranslatorLAB-pack.txt";
     private const string Hashes = "SHA256SUMS.txt";
     private const string Shortcut = "game/zz_translatorlab_switch.rpy";
+    private const string Preferences = "game/zz_translatorlab_preferences.rpy";
     private const string Strings = "game/tl/" + Language + "/live_translator/strings.rpy";
     private const string Font = "game/fonts/live_translator/NotoSansCJKsc-Regular.otf";
 
@@ -47,6 +48,7 @@ public sealed class PackInstallerTests
         foreach (var relative in payload) Assert.Equal(Digest(f.Source(relative)), installed[relative]);
         Assert.Contains("你好", File.ReadAllText(f.Destination(Strings)));
         Assert.Equal(RenPyNativePackageService.StandaloneSwitch, File.ReadAllText(f.Destination(Shortcut)));
+        Assert.Equal(Digest(f.Source(Preferences)), Digest(f.Destination(Preferences)));
         Assert.False(File.Exists(f.Destination("Install.exe")));
         Assert.False(Directory.Exists(f.Destination("Installer-source")));
         var timestamp = new DateTime(2015, 2, 3, 4, 5, 6, DateTimeKind.Utc);
@@ -55,6 +57,33 @@ public sealed class PackInstallerTests
         Assert.Equal(0, PackInstaller.Install(f.Package, f.Game));
         Assert.Equal(timestamp, File.GetLastWriteTimeUtc(f.Destination(Strings)));
         Assert.Equal("engine-generated file", File.ReadAllText(f.Destination(Strings + "c")));
+    }
+
+    [Fact]
+    public async Task UpgradingLegacyPackOnlyAddsPreferencesAndKeepsCompiledScripts()
+    {
+        using var f = new Fixture();
+        await f.ExportAsync();
+        var script = File.ReadAllBytes(f.Source(Preferences));
+        var sums = File.ReadAllBytes(f.Source(Hashes));
+        var legacy = File.ReadAllLines(f.Source(Hashes))
+            .Where(line => !line.EndsWith("  " + Preferences, StringComparison.Ordinal)).ToArray();
+        File.Delete(f.Source(Preferences));
+        File.WriteAllLines(f.Source(Hashes), legacy);
+        Assert.True(PackInstaller.Install(f.Package, f.Game) > 0);
+        Assert.False(File.Exists(f.Destination(Preferences)));
+        f.Write(Shortcut + "c", "compiled switch");
+        f.Write(Strings + "c", "compiled translations");
+        var before = f.Snapshot();
+
+        File.WriteAllBytes(f.Source(Preferences), script);
+        File.WriteAllBytes(f.Source(Hashes), sums);
+        Assert.Equal(1, PackInstaller.Install(f.Package, f.Game));
+        Assert.Equal(script, File.ReadAllBytes(f.Destination(Preferences)));
+        var installed = f.Snapshot();
+        Assert.True(installed.Remove(Path.GetRelativePath(f.Game, f.Destination(Preferences))));
+        Assert.Equal(before, installed);
+        Assert.Equal(0, PackInstaller.Install(f.Package, f.Game));
     }
 
     [Fact]
@@ -92,6 +121,7 @@ public sealed class PackInstallerTests
 
     [Theory]
     [InlineData(Shortcut)]
+    [InlineData(Preferences)]
     [InlineData(Strings)]
     [InlineData(Font)]
     [InlineData("Install.exe")]
@@ -155,11 +185,15 @@ public sealed class PackInstallerTests
     [InlineData("edited")]
     [InlineData("directory")]
     [InlineData("compiled")]
+    [InlineData("preferences")]
+    [InlineData("compiled-preferences")]
     public async Task RefusesConflictsAndLeavesUserContentAlone(string conflict)
     {
         using var f = new Fixture();
         await f.ExportAsync();
         if (conflict == "directory") Directory.CreateDirectory(f.Destination(Shortcut));
+        else if (conflict == "preferences" || conflict == "compiled-preferences")
+            f.Write(conflict == "preferences" ? Preferences : Preferences + "c", "preexisting content");
         else f.Write(conflict == "compiled" ? Strings + "c" : Shortcut, "preexisting content");
         f.ExpectNoChanges();
         if (conflict == "directory") Assert.True(Directory.Exists(f.Destination(Shortcut)));
